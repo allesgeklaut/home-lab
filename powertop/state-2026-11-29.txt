@@ -1,0 +1,27 @@
+Live power-management state of the B550 host, captured 2026-11-29 via sysfs.
+State = after `sudo powertop --auto-tune` + the manual G203 delay fix.
+Machine: Gigabyte B550M AORUS ELITE AX, Pop!_OS 24.04, kernel 7.2.15-76070215-generic, powertop 2.15.
+
+sysctl (powertop-set, reverted on reboot without setup.sh):
+  kernel.nmi_watchdog = 0
+  vm.dirty_writeback_centisecs = 1500
+
+audio:
+  /sys/module/snd_hda_intel/parameters/power_save = 1
+
+USB devices (control / autosuspend_delay_ms / runtime_status):
+  1-10 048d:5702 ITE Device               auto 2000    suspended
+  1-9  0bda:0852 Bluetooth Radio          auto 2000    suspended
+  3-1  046d:c092 G203 LIGHTSYNC mouse     auto 900000  suspended   <- manual fix (kernel default delay: 2000)
+  3-2  28de:1304 Steam Controller Puck     on   -       active     <- deliberate (wake reliability)
+
+SATA hosts (powertop shows these "Bad"; kernel refuses min_power on this kernel):
+  host0..host5 proc_name=ahci link_power_management_policy=max_performance
+  populated port: sda = CT500MX500SSD1, NCQ enabled (queue_depth 32)
+  controller: AMD 500 Series Chipset SATA [1022:43eb], driver ahci
+
+PCI runtime PM: all 41 devices at control=auto (set by powertop --auto-tune)
+
+NOT captured on purpose:
+  - powertop.service exists (shipped, disabled) — stays disabled
+  - Wake-on-LAN / USB wakeup settings were not touched by this setup
