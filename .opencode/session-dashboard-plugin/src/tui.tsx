@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { isTestedVersion, missingFunctions, TESTED_WITH } from "./shared/compat.js"
+import { missingFunctions } from "./shared/compat.js"
 import type { DashboardOptions } from "./shared/types.js"
 import { CompactFooter } from "./tui/compact.js"
 import { DashboardPanel, PANEL_NAME } from "./tui/dashboard.js"
@@ -27,15 +27,6 @@ export default Plugin.define({
         variant: "error",
       })
       return
-    }
-
-    if (!isTestedVersion(context.app?.version)) {
-      context.ui.toast?.show?.({
-        title: "Session dashboard",
-        message: `OpenCode ${context.app?.version || "unknown"} is outside the tested range ${TESTED_WITH}; some panel data may be missing.`,
-        variant: "warning",
-        duration: 8000,
-      })
     }
 
     const disposers: Array<() => void> = []

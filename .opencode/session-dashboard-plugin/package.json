@@ -40,8 +40,5 @@
     "@opentui/solid": ">=0.8.4",
     "effect": "^4.0.0",
     "solid-js": ">=1.9.0"
-  },
-  "opencode": {
-    "testedWith": ">=2.3.0 <2.4.0"
   }
 }

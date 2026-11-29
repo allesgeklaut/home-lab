@@ -173,13 +173,11 @@ is wrong.
 
 ## Compatibility
 
-- `@opencode/plugin` is pinned to `2.3.0`; the package declares
-  `"opencode": { "testedWith": ">=2.3.0 <2.4.0" }`.
-- Both entrypoints check the host version at setup and warn on an untested
-  version when the host supports toasts. Setup guards check key UI APIs; the
-  GUI checks its registries and session-selection, layout, tab, and appearance
-  methods before registering. These checks do not validate the complete data
-  API, so an incompatible future host may still fail when rendering.
+- `@opencode/plugin` is pinned to `2.3.0`.
+- Setup guards check key UI APIs; the GUI checks its registries and
+  session-selection, layout, tab, and appearance methods before registering.
+  These checks do not validate the complete data API, so an incompatible
+  future host may still fail when rendering.
 - The GUI part is experimental by OpenCode's own naming
   (`./gui-experimental`). A GUI API break cannot disable the TUI.
 - `effect`, `solid-js`, `@opentui/*`, and `@opencode/plugin` are peer

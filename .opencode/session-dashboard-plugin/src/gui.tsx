@@ -7,7 +7,7 @@ import {
   Style,
 } from "@opencode/plugin/gui"
 import type { PanelProps, PanelTab } from "@opencode/plugin/gui"
-import { isTestedVersion, missingFunctions, TESTED_WITH } from "./shared/compat.js"
+import { missingFunctions } from "./shared/compat.js"
 import { formatCost, formatPercent, formatTokens } from "./shared/format.js"
 import type { DashboardOptions } from "./shared/types.js"
 import { Dashboard } from "./gui/dashboard.js"
@@ -38,15 +38,6 @@ export default Plugin.define({
         persistent: true,
       })
       return
-    }
-
-    if (!isTestedVersion(ctx.app?.version)) {
-      ctx.toast?.show?.({
-        title: "Session dashboard",
-        description: `OpenCode ${ctx.app?.version || "unknown"} is outside the tested range ${TESTED_WITH}; the GUI panel may be limited.`,
-        variant: "default",
-        duration: 8000,
-      })
     }
 
     const options = (ctx.options ?? {}) as DashboardOptions
