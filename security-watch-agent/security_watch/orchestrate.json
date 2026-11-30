@@ -1,0 +1,34 @@
+{
+  "host_alias": "main",
+  "state_dir": "~/.local/state/security-watch",
+  "remote_hosts_file": "/opt/secrets/security-watch-hosts.json",
+  "retention_days": 30,
+  "ntfy_url": "http://127.0.0.1:10000/backup-popos",
+  "ntfy_token_file": "/opt/secrets/ntfy-backup.token",
+  "exposure": {
+    "open-webui": "Cloudflare Access; single user",
+    "mcpo": "internal only; used by Open WebUI",
+    "open-terminal": "internal only; used by Open WebUI",
+    "audiobookshelf": "Cloudflare Access; mobile app via service token",
+    "storyteller": "Cloudflare Access; web UI interactive, /api bypassed for mobile app"
+  },
+  "host_packages": [
+    "openssl", "libssl3t64", "openssh-server", "sudo", "curl", "libc6",
+    "systemd", "docker-ce", "containerd.io", "python3", "nodejs", "libbrotli1", "tailscale"
+  ],
+  "host_package_prefixes": ["linux-image"],
+  "python_containers": [
+    "open-webui", "mcpo", "open-terminal", "litellm",
+    "paperless-webserver-1", "calibre-web"
+  ],
+  "deadline_seconds": 3600,
+  "max_components": 50,
+  "news_queries": [
+    "recent CVE advisories",
+    "security advisories this week",
+    "supply chain attack",
+    "malicious package npm PyPI",
+    "CISA known exploited vulnerabilities",
+    "exploited in the wild"
+  ]
+}

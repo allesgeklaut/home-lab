@@ -1,0 +1,124 @@
+{
+  "collected_at": "2026-11-30T06:00:00+00:00",
+  "host": {
+    "alias": "main",
+    "distribution": "pop",
+    "release": "24.04",
+    "base_release": "noble",
+    "kernel": "7.2.15-76070215-generic",
+    "packages": [
+      {"name": "openssl", "version": "3.0.13-0ubuntu3.16"},
+      {"name": "libc6:amd64", "version": "2.39-0ubuntu8.12"},
+      {"name": "libc6:i386", "version": "2.39-0ubuntu8.12"},
+      {"name": "linux-image-6.1.0", "version": "6.1.0-1"},
+      {"name": "systemd", "version": "255.4-1ubuntu8.15"}
+    ],
+    "pending_updates_from_local_cache": []
+  },
+  "components": [
+    {
+      "id": "web-app",
+      "image": "ghcr.io/acme/web-app:2.4.1",
+      "state": "running",
+      "version": "2.4.1",
+      "version_source": "image tag (may not be application version)",
+      "exposure": "Cloudflare Access; single user"
+    },
+    {
+      "id": "worker",
+      "image": "acme/worker:1.0.0",
+      "state": "running",
+      "version": "1.0.0",
+      "version_source": "image tag (may not be application version)",
+      "exposure": "unpublished; proxy/tunnel access unknown"
+    },
+    {
+      "id": "edge:remote-app",
+      "image": "ghcr.io/acme/remote-app:5.0.0",
+      "state": "running",
+      "version": "5.0.0",
+      "version_source": "image tag (may not be application version)",
+      "exposure": "network-published; external reachability unknown"
+    },
+    {
+      "id": "unknown-app",
+      "image": "acme/unknown-app:latest",
+      "state": "running",
+      "version": "unknown",
+      "version_source": "image tag (may not be application version)",
+      "exposure": "unpublished; proxy/tunnel access unknown"
+    },
+    {
+      "id": "stopped-app",
+      "image": "acme/stopped-app:3.0.0",
+      "state": "exited",
+      "version": "3.0.0",
+      "version_source": "image tag (may not be application version)",
+      "exposure": "unpublished; proxy/tunnel access unknown"
+    },
+    {
+      "id": "local-tool",
+      "image": "private-image",
+      "state": "running",
+      "version": "1.2.3",
+      "version_source": "runtime binary --version",
+      "exposure": "loopback-published; proxy/tunnel access unknown"
+    }
+  ],
+  "packages": [
+    {
+      "component": "web-app",
+      "ecosystem": "PyPI",
+      "name": "cryptography",
+      "version": "48.0.1",
+      "source": "runtime Python metadata"
+    },
+    {
+      "component": "worker",
+      "ecosystem": "PyPI",
+      "name": "cryptography",
+      "version": "50.0.0",
+      "source": "runtime Python metadata"
+    },
+    {
+      "component": "web-app",
+      "ecosystem": "PyPI",
+      "name": "fastapi",
+      "version": "0.136.3",
+      "source": "runtime Python metadata"
+    },
+    {
+      "component": "worker",
+      "ecosystem": "npm",
+      "name": "left-pad",
+      "version": "1.3.0",
+      "source": "running npm process"
+    }
+  ],
+  "package_probes": [],
+  "coverage_gaps": [
+    "Selected host/Python packages and MCP direct dependencies only; no full image/transitive scan.",
+    "edge: Custom application dependencies and host services outside Docker are not fully inventoried."
+  ],
+  "collection_errors": [
+    "stale-host: SSH inventory failed (connection, authentication, host-key, timeout or collector error)."
+  ],
+  "remote_hosts": [
+    {
+      "alias": "edge",
+      "collected_at": "2026-11-30T06:00:00+00:00",
+      "host": {
+        "alias": "edge",
+        "distribution": "debian",
+        "release": "12",
+        "base_release": "bookworm",
+        "kernel": "6.1.0",
+        "packages": [
+          {"name": "openssh-server", "version": "9.2p1-2"},
+          {"name": "docker.io", "version": "20.10.24"},
+          {"name": "linux-image-6.1.0", "version": "6.1.0-1"}
+        ]
+      }
+    }
+  ]
+}

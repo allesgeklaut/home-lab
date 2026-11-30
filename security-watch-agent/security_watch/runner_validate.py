@@ -58,6 +58,7 @@ class Reconstruction:
     successful: int = 0
     unattributed: int = 0
     no_result_urls: int = 0
+    successful_queries: list[str] = field(default_factory=list)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -71,6 +72,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--report", required=True, help="report.json path")
     parser.add_argument("--inventory", required=True, help="sanitized inventory JSON path")
     parser.add_argument("--events", help="runner events JSONL path (optional)")
+    parser.add_argument(
+        "--mandate",
+        action="append",
+        default=[],
+        help="required substring of a successful news search query (repeatable)",
+    )
     return parser
 
 
@@ -286,11 +293,13 @@ def _reconstruct(
 
         recorded.add(call_id)
         reconstruction.successful += 1
+        query = queries.get(call_id, "")
+        reconstruction.successful_queries.append(query)
         results = _results(_text_content(data.get("content")))
         if not results:
             reconstruction.no_result_urls += 1
         reconstruction.ledger.record_success(
-            queries.get(call_id, ""),
+            query,
             results,
             component_id=components[call_id],
         )
@@ -304,6 +313,18 @@ def _reconstruct(
             component_id=components[call_id],
         )
     return reconstruction
+
+
+def missing_mandates(mandates: list[str], queries: list[str]) -> list[str]:
+    """Return each mandated substring absent from every successful query."""
+
+    folded = [query.casefold() for query in queries if query]
+    missing: list[str] = []
+    for mandate in mandates:
+        needle = mandate.strip().casefold()
+        if not needle or not any(needle in query for query in folded):
+            missing.append(mandate)
+    return missing
 
 
 def _rebind_ids(sources: list[object], by_url: dict[str, str]) -> list[str] | None:
@@ -414,21 +435,25 @@ def main(argv: list[str] | None = None) -> int:
     except ReportValidationError as error:
         errors = _errors(error)
 
-    print(
-        json.dumps(
-            {
-                "valid": not errors,
-                "errors": errors,
-                "searches_attempted": reconstruction.attempted,
-                "searches_successful": reconstruction.successful,
-                "evidence_entries": len(reconstruction.ledger.evidence),
-                "rebound_evidence_ids": rebound,
-                "unattributed_searches": reconstruction.unattributed,
-                "degraded": _degraded(events is not None, reconstruction),
-            },
-            ensure_ascii=False,
-        )
-    )
+    mandates = list(args.mandate)
+    missing = missing_mandates(mandates, reconstruction.successful_queries)
+    if mandates:
+        errors += [f"mandated news search missing: {mandate}" for mandate in missing]
+
+    payload = {
+        "valid": not errors,
+        "errors": errors,
+        "searches_attempted": reconstruction.attempted,
+        "searches_successful": reconstruction.successful,
+        "evidence_entries": len(reconstruction.ledger.evidence),
+        "rebound_evidence_ids": rebound,
+        "unattributed_searches": reconstruction.unattributed,
+        "degraded": _degraded(events is not None, reconstruction),
+    }
+    if mandates:
+        payload["mandated_queries"] = mandates
+        payload["missing_mandates"] = missing
+    print(json.dumps(payload, ensure_ascii=False))
     return 0 if not errors else 1
 
 

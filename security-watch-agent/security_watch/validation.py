@@ -175,6 +175,28 @@ def validate_report(
             errors.append(f"finding {index} duplicates an earlier finding")
         seen_findings.add(identity)
 
+        for field in (
+            "advisory",
+            "installed_version",
+            "affected_versions",
+            "fixed_version",
+        ):
+            value = getattr(finding, field)
+            if value is not None and not value.strip():
+                errors.append(f"finding {index} has a blank {field}")
+        if finding.exploited is not None and finding.exploited not in {
+            "yes",
+            "no",
+            "unknown",
+        }:
+            errors.append(f"finding {index} has an invalid exploited value")
+        if finding.confidence is not None and finding.confidence not in {
+            "high",
+            "medium",
+            "low",
+        }:
+            errors.append(f"finding {index} has an invalid confidence value")
+
     if errors:
         raise ReportValidationError("; ".join(errors[:6]))
     return report

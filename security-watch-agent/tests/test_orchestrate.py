@@ -1,0 +1,1043 @@
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
+from security_watch import orchestrate
+from security_watch.models import Inventory, SecurityReport
+from security_watch.validation import ReportValidationError
+
+from .helpers import URL1, URL2, report, report_payload
+
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "legacy_inventory.json"
+DASHBOARD_REPORT = Path("/opt/stacks/dashboard/app/security_report.py")
+
+
+def dashboard_module():
+    assert DASHBOARD_REPORT.exists(), (
+        "dashboard security_report.py is missing; compatibility is fail-closed"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "security_watch_dashboard_contract", DASHBOARD_REPORT
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+CLEAN_INVENTORY = {
+    "collected_at": "2026-11-30T06:00:00+00:00",
+    "host": {
+        "alias": "main",
+        "packages": [{"name": "openssl", "version": "3.0.13"}],
+    },
+    "components": [
+        {
+            "id": "web-app",
+            "image": "ghcr.io/acme/web-app:2.4.1",
+            "state": "running",
+            "version": "2.4.1",
+            "version_source": "image tag (may not be application version)",
+            "exposure": "internal only",
+        }
+    ],
+    "packages": [
+        {
+            "component": "web-app",
+            "ecosystem": "PyPI",
+            "name": "cryptography",
+            "version": "48.0.1",
+        }
+    ],
+    "package_probes": [],
+    "coverage_gaps": [],
+    "collection_errors": [],
+    "remote_hosts": [],
+}
+
+
+def config(tmp_path: Path, **overrides) -> dict:
+    value = {
+        "host_alias": "main",
+        "remote_hosts_file": str(tmp_path / "hosts.json"),
+        "exposure": {},
+        "host_packages": [],
+        "host_package_prefixes": ["linux-image"],
+        "python_containers": [],
+        "state_dir": str(tmp_path / "state"),
+        "retention_days": 30,
+        "ntfy_url": "http://127.0.0.1:1/topic",
+        "ntfy_token_file": str(tmp_path / "token"),
+        "deadline_seconds": 5,
+        "max_components": 50,
+        "news_queries": ["recent CVE advisories", "supply chain attack"],
+    }
+    value.update(overrides)
+    return value
+
+
+def collected(inventory: dict | None = None, checks: dict | None = None, **kwargs) -> orchestrate.Collected:
+    return orchestrate.Collected(
+        json.loads(json.dumps(inventory if inventory is not None else CLEAN_INVENTORY)),
+        json.loads(json.dumps(checks if checks is not None else {"errors": []})),
+        kwargs.get("dependabot", []),
+        kwargs.get("gap"),
+    )
+
+
+def fake_legacy(
+    inventory: dict | None = None,
+    checks: dict | None = None,
+    dependabot: list | None = None,
+    gap: str | None = None,
+):
+    state = {"notify": []}
+
+    def notify(cfg, body, urgent=False):
+        state["notify"].append({"body": body, "urgent": urgent})
+
+    module = SimpleNamespace(
+        collect_inventory=lambda cfg: json.loads(
+            json.dumps(inventory if inventory is not None else CLEAN_INVENTORY)
+        ),
+        advisory_checks=lambda inv: json.loads(
+            json.dumps(checks if checks is not None else {"errors": []})
+        ),
+        collect_dependabot=lambda: (list(dependabot or []), gap),
+        notify=notify,
+    )
+    return module, state
+
+
+def fake_runner(calls: list | None = None, summary: dict | None = None):
+    calls = calls if calls is not None else []
+
+    def runner(cfg, inventory_path: Path, run_dir: Path, **kwargs) -> dict:
+        calls.append((inventory_path, run_dir, kwargs))
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "report.json").write_text("{}")
+        (run_dir / "events.jsonl").write_text("")
+        (run_dir / "runner.log").write_text("")
+        return summary or {
+            "ok": True,
+            "searches": 2,
+            "report": str(run_dir / "report.json"),
+            "session": "ses_test",
+            "elapsed_ms": 10,
+        }
+
+    return runner
+
+
+def fake_validator(value: SecurityReport | None = None, degraded: list | None = None, calls: list | None = None):
+    calls = calls if calls is not None else []
+    value = value or report()
+    degraded = list(degraded or [])
+
+    def validator(
+        report_path: Path,
+        inventory_path: Path,
+        events_path: Path,
+        mandated_queries: list[str] | None = None,
+    ) -> orchestrate.Validated:
+        calls.append((report_path, inventory_path, events_path, mandated_queries))
+        return orchestrate.Validated(
+            report=value,
+            searches_attempted=2,
+            searches_successful=2,
+            evidence_entries=2,
+            rebound_evidence_ids=2,
+            unattributed_searches=0,
+            degraded=degraded,
+            searched_component_ids=["web-app"],
+        )
+
+    return validator
+
+
+def finding_report(**overrides) -> SecurityReport:
+    payload = report_payload()
+    payload["findings"][0].update(overrides)
+    return SecurityReport.model_validate(payload)
+
+
+def run_once(
+    tmp_path: Path,
+    *,
+    notify: bool = False,
+    inventory: dict | None = None,
+    checks: dict | None = None,
+    dependabot: list | None = None,
+    gap: str | None = None,
+    value: SecurityReport | None = None,
+    degraded: list | None = None,
+    notifier=None,
+):
+    cfg = config(tmp_path)
+    legacy, state = fake_legacy(inventory, checks, dependabot, gap)
+    runner = fake_runner()
+    validator = fake_validator(value, degraded)
+    code = orchestrate.run(
+        cfg,
+        notify,
+        legacy=legacy,
+        runner=runner,
+        validator=validator,
+        notifier=notifier or legacy.notify,
+    )
+    return code, cfg, state
+
+
+def test_config_ports_collection_values() -> None:
+    cfg = orchestrate.load_config(orchestrate.DEFAULT_CONFIG)
+    assert cfg["host_alias"] == "main"
+    assert cfg["state_dir"] == "~/.local/state/security-watch"
+    assert cfg["max_components"] == 50
+    assert cfg["deadline_seconds"] > 0
+    assert len(cfg["news_queries"]) >= 5
+    assert "ntfy_token_file" in cfg
+
+
+def test_map_inventory_containers_packages_and_os_packages(tmp_path: Path) -> None:
+    source = json.loads(FIXTURE.read_text())
+    mapped = orchestrate.map_inventory(collected(source), config(tmp_path))
+    components = {component.id: component for component in mapped.inventory.components}
+
+    assert list(components)[:4] == ["web-app", "worker", "remote-app", "local-tool"]
+    assert components["web-app"].ecosystem == "container"
+    assert components["web-app"].notes == "Cloudflare Access; single user"
+    assert components["remote-app"].name == "remote-app"
+    assert components["local-tool"].name == "local-tool"
+    assert "unknown-app" not in components
+    assert "stopped-app" not in components
+    assert components["cryptography"].version == "48.0.1"
+    assert components["cryptography"].ecosystem == "PyPI"
+    assert components["fastapi"].version == "0.136.3"
+    assert components["left-pad"].ecosystem == "npm"
+    assert components["os-openssl"].ecosystem == "OS"
+    assert components["os-libc6"].version == "2.39-0ubuntu8.12"
+    assert components["os-openssh-server"].version == "9.2p1-2"
+    for component in components.values():
+        assert re.fullmatch(r"^[a-z][a-z0-9._-]{1,63}$", component.id)
+
+    serialized = json.dumps(mapped.inventory.model_dump())
+    assert "edge:" not in serialized
+    assert "stale-host" not in serialized
+    assert "/home/" not in serialized
+    assert mapped.inventory.environment == "homelab"
+    assert any("SSH inventory failed" in item for item in mapped.limitations)
+    assert any("Custom application dependencies" in item for item in mapped.limitations)
+
+
+def test_map_inventory_caps_after_containers_and_packages(tmp_path: Path) -> None:
+    source = json.loads(FIXTURE.read_text())
+    mapped = orchestrate.map_inventory(
+        collected(source), config(tmp_path, max_components=6)
+    )
+    ids = [component.id for component in mapped.inventory.components]
+
+    assert ids == [
+        "web-app",
+        "worker",
+        "remote-app",
+        "local-tool",
+        "cryptography",
+        "fastapi",
+    ]
+    assert any("capped at 6" in item for item in mapped.limitations)
+    assert any("capped at 6" in item for item in mapped.issues)
+    assert "left-pad" not in ids
+    assert not any(component_id.startswith("os-") for component_id in ids)
+
+
+def test_map_inventory_requires_at_least_one_component(tmp_path: Path) -> None:
+    with pytest.raises(orchestrate.OrchestrateError):
+        orchestrate.map_inventory(
+            collected({"components": [], "host": {"packages": []}, "packages": []}),
+            config(tmp_path),
+        )
+
+
+def test_collect_uses_legacy_functions_with_adapter(tmp_path: Path) -> None:
+    seen = {}
+    inventory = json.loads(json.dumps(CLEAN_INVENTORY))
+    inventory["collection_errors"] = ["edge: SSH inventory failed (timeout)."]
+    def collect_inventory(cfg):
+        seen["adapter"] = cfg
+        return json.loads(json.dumps(inventory))
+
+    module = SimpleNamespace(
+        collect_inventory=collect_inventory,
+        advisory_checks=lambda inv: {"errors": ["api.osv.dev: HTTP 503"]},
+        collect_dependabot=lambda: ([], "gap"),
+    )
+
+    value = orchestrate.collect(module, config(tmp_path, remote_hosts_file="/tmp/hosts.json"))
+
+    assert value.checks["errors"] == [
+        "api.osv.dev: HTTP 503",
+        "edge: SSH inventory failed (timeout).",
+    ]
+    assert value.dependabot_gap == "gap"
+    assert seen["adapter"] == {
+        "host_alias": "main",
+        "exposure": {},
+        "host_packages": [],
+        "host_package_prefixes": ["linux-image"],
+        "python_containers": [],
+        "remote_hosts_file": "/tmp/hosts.json",
+    }
+
+
+def test_runner_removes_exa_environment_and_parses_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = {}
+
+    def run(command, **kwargs):
+        captured.update({"command": command, **kwargs})
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({"ok": True, "searches": 3, "report": str(tmp_path / "report.json")}) + "\n",
+            stderr="",
+        )
+
+    monkeypatch.setenv("EXA_API_KEY", "secret")
+    monkeypatch.setenv("OPENCODE_ENABLE_EXA", "1")
+    monkeypatch.setattr(orchestrate.subprocess, "run", run)
+
+    summary = orchestrate.run_runner(
+        config(tmp_path),
+        tmp_path / "inventory.json",
+        tmp_path / "staging",
+        standing_path=tmp_path / "standing.json",
+        triage_path=tmp_path / "triage.json",
+    )
+
+    assert summary["searches"] == 3
+    assert captured["cwd"] == orchestrate.RUNNER_DIR
+    assert "EXA_API_KEY" not in captured["env"]
+    assert "OPENCODE_ENABLE_EXA" not in captured["env"]
+    command = captured["command"]
+    assert command[1:3] == ["run", "run.ts"] and command[0].endswith("bun")
+    assert command[command.index("--run-dir") + 1] == str(tmp_path / "staging")
+    assert command[command.index("--deadline") + 1] == "5"
+    assert command[command.index("--standing") + 1] == str(tmp_path / "standing.json")
+    assert command[command.index("--triage") + 1] == str(tmp_path / "triage.json")
+    assert (tmp_path / "staging" / "runner.log").exists()
+
+
+def test_runner_failure_is_operational(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(command, **kwargs):
+        return SimpleNamespace(returncode=3, stdout="", stderr="agent performed no web search\n")
+
+    monkeypatch.setattr(orchestrate.subprocess, "run", run)
+    with pytest.raises(orchestrate.OrchestrateError, match="no web search"):
+        orchestrate.run_runner(
+            config(tmp_path), tmp_path / "inventory.json", tmp_path / "staging"
+        )
+
+
+def test_runner_rejects_missing_summary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(command, **kwargs):
+        return SimpleNamespace(returncode=0, stdout="not json\n", stderr="")
+
+    monkeypatch.setattr(orchestrate.subprocess, "run", run)
+    with pytest.raises(orchestrate.OrchestrateError, match="JSON summary"):
+        orchestrate.run_runner(
+            config(tmp_path), tmp_path / "inventory.json", tmp_path / "staging"
+        )
+
+
+def _events() -> list[dict]:
+    return [
+        {"type": "session.tool.input.started", "data": {"id": "call-1", "name": "websearch"}},
+        {"type": "session.tool.called", "data": {"id": "call-1", "input": {"query": "web app advisory"}}},
+        {
+            "type": "session.tool.success",
+            "data": {
+                "id": "call-1",
+                "content": [{"type": "text", "text": f"## [Advisory]({URL1})"}],
+            },
+        },
+    ]
+
+
+def test_validate_run_reuses_programmatic_validation(tmp_path: Path) -> None:
+    inventory = Inventory.model_validate(
+        {
+            "schema_version": 1,
+            "environment": "test",
+            "components": [
+                {
+                    "id": "web-app",
+                    "name": "Acme Web App",
+                    "version": "2.4.1",
+                    "ecosystem": "container",
+                    "notes": "internal only",
+                }
+            ],
+        }
+    )
+    report_path = tmp_path / "report.json"
+    report_path.write_text(
+        json.dumps(report_payload(sources=[URL1], evidence_ids=["E1"]))
+    )
+    inventory_path = tmp_path / "inventory.json"
+    inventory_path.write_text(json.dumps(inventory.model_dump(mode="json")))
+    events_path = tmp_path / "events.jsonl"
+    events_path.write_text("\n".join(json.dumps(event) for event in _events()) + "\n")
+
+    value = orchestrate.validate_run(report_path, inventory_path, events_path)
+
+    assert value.report.findings[0].component_id == "web-app"
+    assert value.searches_attempted == 1
+    assert value.searches_successful == 1
+    assert value.evidence_entries == 1
+    assert value.degraded == []
+
+
+def test_validate_run_rejects_invalid_report(tmp_path: Path) -> None:
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report_payload(assessment="no_actionable_findings")))
+    inventory = json.loads(json.dumps(CLEAN_INVENTORY["components"][0]))
+    inventory_path = tmp_path / "inventory.json"
+    inventory_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "environment": "test",
+                "components": [
+                    {
+                        "id": "web-app",
+                        "name": "Acme Web App",
+                        "version": "2.4.1",
+                        "ecosystem": "container",
+                    }
+                ],
+            }
+        )
+    )
+    events_path = tmp_path / "events.jsonl"
+    events_path.write_text("")
+
+    with pytest.raises(orchestrate.OrchestrateError, match="validation failed"):
+        orchestrate.validate_run(report_path, inventory_path, events_path)
+
+
+def test_validate_run_enforces_mandated_queries(tmp_path: Path) -> None:
+    inventory = Inventory.model_validate(
+        {
+            "schema_version": 1,
+            "environment": "test",
+            "components": [
+                {
+                    "id": "web-app",
+                    "name": "Acme Web App",
+                    "version": "2.4.1",
+                    "ecosystem": "container",
+                }
+            ],
+        }
+    )
+    inventory_path = tmp_path / "inventory.json"
+    inventory_path.write_text(json.dumps(inventory.model_dump(mode="json")))
+    report_path = tmp_path / "report.json"
+    report_path.write_text(
+        json.dumps(report_payload(sources=[URL1], evidence_ids=["E1"]))
+    )
+    events_path = tmp_path / "events.jsonl"
+    events_path.write_text("\n".join(json.dumps(event) for event in _events()) + "\n")
+
+    orchestrate.validate_run(
+        report_path, inventory_path, events_path, mandated_queries=["web app advisory"]
+    )
+    with pytest.raises(orchestrate.OrchestrateError, match="mandated news searches"):
+        orchestrate.validate_run(
+            report_path,
+            inventory_path,
+            events_path,
+            mandated_queries=["cisa known exploited vulnerabilities"],
+        )
+
+
+def test_clean_run_writes_daily_artifacts(tmp_path: Path) -> None:
+    code, cfg, state = run_once(tmp_path)
+    assert code == 0
+    assert state["notify"] == []
+
+    reports = Path(cfg["state_dir"]) / "reports"
+    json_paths = list(reports.glob("*.json"))
+    md_paths = list(reports.glob("*.md"))
+    assert len(json_paths) == 1
+    assert len(md_paths) == 1
+    archive = json.loads(json_paths[0].read_text())
+    assert archive["assessment"] == "actionable_findings"
+    assert archive["findings"][0]["component"] == "web-app"
+    assert archive["scope"]["final_component_ids"] == ["web-app"]
+    assert len(archive["inventory"]["components"]) == 1
+    assert archive["notification"] == {
+        "requested": False,
+        "alerts": 1,
+        "resolved": 0,
+        "new_branches": 0,
+        "new_coverage_issues": 0,
+        "urgent": False,
+    }
+    markdown = (Path(cfg["state_dir"]) / "latest.md").read_text()
+    assert "Assessment: actionable_findings" in markdown
+    assert "## Findings (1)" in markdown
+    assert "## Deterministic advisory checks" in markdown
+    assert "Not requested (manual run)" in markdown
+    assert not (Path(cfg["state_dir"]) / "notified.json").exists()
+    assert not (Path(cfg["state_dir"]) / "dependabot.json").exists()
+
+
+def test_partial_run_exits_2_and_sanitizes_source_errors(tmp_path: Path) -> None:
+    inventory = json.loads(json.dumps(CLEAN_INVENTORY))
+    inventory["collection_errors"] = ["stale-host: SSH inventory failed (timeout)."]
+    code, cfg, _ = run_once(tmp_path, inventory=inventory)
+    assert code == 2
+    archive = json.loads((Path(cfg["state_dir"]) / "latest.json").read_text())
+    serialized = json.dumps(archive)
+    assert "SSH inventory failed" in serialized
+    assert "stale-host" not in json.dumps(archive["limitations"])
+    assert any("SSH inventory failed" in item for item in archive["limitations"])
+
+
+def test_operational_failure_exits_3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg_path = tmp_path / "orchestrate.json"
+    cfg_path.write_text(json.dumps(config(tmp_path)))
+    legacy, _ = fake_legacy()
+
+    def bad_runner(cfg, inventory_path, run_dir, **kwargs):
+        raise orchestrate.OrchestrateError("runner exploded")
+
+    monkeypatch.setattr(orchestrate, "load_legacy", lambda: legacy)
+    monkeypatch.setattr(orchestrate, "run_runner", bad_runner)
+
+    assert orchestrate.main(["--config", str(cfg_path)]) == 3
+    assert "runner exploded" in capsys.readouterr().err
+    assert not (Path(config(tmp_path)["state_dir"]) / "latest.md").exists()
+
+
+def test_recurrence_alerts_only_on_new_or_changed(tmp_path: Path) -> None:
+    first = finding_report(severity="medium")
+    code, cfg, state = run_once(tmp_path, notify=True, value=first)
+    assert code == 0
+    assert len(state["notify"]) == 1
+    state_dir = Path(cfg["state_dir"])
+    notified = json.loads((state_dir / "notified.json").read_text())
+    key = "web-app:Possible issue in Acme Web App"
+    assert key in notified
+
+    code, cfg, state = run_once(tmp_path, notify=True, value=finding_report(severity="medium"))
+    assert code == 0
+    assert state["notify"] == []
+
+    value, state = None, None
+    code, cfg, state = run_once(tmp_path, notify=True, value=finding_report(severity="medium", status="confirmed"))
+    assert code == 0
+    assert len(state["notify"]) == 1
+    assert state["notify"][0]["urgent"] is False
+
+    code, cfg, state = run_once(tmp_path, notify=True, value=finding_report(severity="critical", status="confirmed"))
+    assert code == 0
+    assert len(state["notify"]) == 1
+    assert state["notify"][0]["urgent"] is True
+    assert json.loads((Path(cfg["state_dir"]) / "notified.json").read_text())[key] == orchestrate._fingerprint(
+        finding_report(severity="critical", status="confirmed").findings[0]
+    )
+
+
+def test_manual_run_consumes_no_alert_state(tmp_path: Path) -> None:
+    code, cfg, state = run_once(tmp_path, notify=True)
+    assert code == 0
+    state_dir = Path(cfg["state_dir"])
+    before = (state_dir / "notified.json").read_text()
+
+    code, cfg, state = run_once(tmp_path, notify=False, value=finding_report(severity="critical"))
+    assert code == 0
+    assert state["notify"] == []
+    assert (state_dir / "notified.json").read_text() == before
+
+
+def test_manual_run_does_not_prune_stale_state(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    state_dir = Path(cfg["state_dir"])
+    state_dir.mkdir(parents=True)
+    (state_dir / "notified.json").write_text(json.dumps({"stale:key": "value"}))
+    legacy, state = fake_legacy()
+
+    code = orchestrate.run(
+        cfg,
+        False,
+        legacy=legacy,
+        runner=fake_runner(),
+        validator=fake_validator(),
+        notifier=legacy.notify,
+    )
+
+    assert code == 0
+    assert state["notify"] == []
+    assert json.loads((state_dir / "notified.json").read_text()) == {"stale:key": "value"}
+
+
+def test_dependabot_branch_delivery_on_success(tmp_path: Path) -> None:
+    branches = [
+        {
+            "branch": "dependabot/docker/web-app/web-app-2.5.0",
+            "opened": "2026-11-29",
+            "tip": "abc1234",
+        }
+    ]
+    value = SecurityReport.model_validate(
+        report_payload(assessment="no_actionable_findings", findings=[])
+    )
+    code, cfg, state = run_once(
+        tmp_path, notify=True, dependabot=branches, value=value
+    )
+    assert code == 0
+    assert len(state["notify"]) == 1
+    assert "Dependabot update PRs: 1 new of 1 open" in state["notify"][0]["body"]
+    assert json.loads((Path(cfg["state_dir"]) / "dependabot.json").read_text()) == [
+        branches[0]["branch"]
+    ]
+
+    code, cfg, state = run_once(tmp_path, notify=True, dependabot=branches, value=value)
+    assert code == 0
+    assert state["notify"] == []
+
+
+def test_dependabot_gap_is_partial_and_notified(tmp_path: Path) -> None:
+    value = SecurityReport.model_validate(
+        report_payload(assessment="no_actionable_findings", findings=[])
+    )
+    code, cfg, state = run_once(
+        tmp_path,
+        notify=True,
+        gap="Dependabot branches could not be fetched; pending update PRs are unknown this run.",
+        value=value,
+    )
+    assert code == 2
+    assert len(state["notify"]) == 1
+    assert "Dependabot branches could not be fetched" in state["notify"][0]["body"]
+    assert (Path(cfg["state_dir"]) / "coverage_notified.json").exists()
+
+
+def test_coverage_issue_notified_once(tmp_path: Path) -> None:
+    checks = {"errors": ["api.osv.dev: HTTP 503"]}
+    code, cfg, state = run_once(tmp_path, notify=True, checks=checks)
+    assert code == 2
+    assert len(state["notify"]) == 1
+    assert "New coverage issues" in state["notify"][0]["body"]
+    coverage_path = Path(cfg["state_dir"]) / "coverage_notified.json"
+    first = coverage_path.read_text()
+
+    code, cfg, state = run_once(tmp_path, notify=True, checks=checks)
+    assert code == 2
+    assert state["notify"] == []
+    assert coverage_path.read_text() == first
+
+    code, cfg, state = run_once(
+        tmp_path, notify=True, checks={"errors": ["api.osv.dev: HTTP 500"]}
+    )
+    assert code == 2
+    assert len(state["notify"]) == 1
+
+
+def test_notify_failure_does_not_consume_state(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    legacy, _ = fake_legacy()
+
+    def failing_notifier(cfg, body, urgent=False):
+        raise RuntimeError("ntfy down")
+
+    with pytest.raises(orchestrate.OrchestrateError, match="Notification failed"):
+        orchestrate.run(
+            cfg,
+            True,
+            legacy=legacy,
+            runner=fake_runner(),
+            validator=fake_validator(),
+            notifier=failing_notifier,
+        )
+
+    state_dir = Path(cfg["state_dir"])
+    assert (state_dir / "latest.md").exists()
+    assert not (state_dir / "notified.json").exists()
+    assert not (state_dir / "dependabot.json").exists()
+    assert not (state_dir / "coverage_notified.json").exists()
+
+
+def test_notification_body_is_bounded() -> None:
+    findings = [
+        finding_report(
+            title=f"Finding {index} " + ("long title " * 30)[:180],
+            severity="low",
+        ).findings[0]
+        for index in range(20)
+    ]
+    body = orchestrate._notification_body(
+        findings,
+        [],
+        [],
+        [f"coverage issue {index}" for index in range(4)],
+        0,
+        Path("/tmp/latest.md"),
+    )
+    assert len(body.encode()) <= 3500
+    assert "additional findings in the local report" in body
+
+
+def test_fingerprint_ignores_source_order() -> None:
+    first = finding_report(sources=[URL1, URL2]).findings[0]
+    second = SecurityReport.model_validate(
+        report_payload(
+            findings=[
+                {
+                    **report_payload()["findings"][0],
+                    "sources": [URL2, URL1],
+                }
+            ]
+        )
+    ).findings[0]
+    assert orchestrate._fingerprint(first) == orchestrate._fingerprint(second)
+    assert orchestrate._fingerprint(first) != orchestrate._fingerprint(
+        finding_report(sources=[URL1, URL2], severity="critical").findings[0]
+    )
+
+
+def _standing_item(component_id: str = "os-openssl") -> dict:
+    return {
+        "component_id": component_id,
+        "title": "Known issue",
+        "severity": "high",
+        "status": "confirmed",
+        "advisory": "CVE-2026-1",
+        "sources": [URL1],
+        "installed_version": "3.0.13",
+        "affected_versions": "<3.0.14",
+        "fixed_version": "3.0.14",
+        "exploited": "unknown",
+        "confidence": "high",
+        "impact": "Synthetic impact.",
+        "recommendation": "Upgrade.",
+        "first_seen": "2026-11-01T00:00:00+00:00",
+        "last_checked": "2026-11-02T00:00:00+00:00",
+        "fingerprint": "stale",
+    }
+
+
+def test_build_scope_unions_standing_advisory_and_changed(tmp_path: Path) -> None:
+    mapped = orchestrate.map_inventory(collected(), config(tmp_path))
+    snapshot = Inventory.model_validate(
+        {
+            "schema_version": 1,
+            "environment": "homelab",
+            "components": [
+                {
+                    "id": "web-app",
+                    "name": "web-app",
+                    "version": "2.4.0",
+                    "ecosystem": "container",
+                    "notes": "internal only",
+                },
+                {
+                    "id": "cryptography",
+                    "name": "cryptography",
+                    "version": "48.0.1",
+                    "ecosystem": "PyPI",
+                    "notes": "runtime package inside the web-app container",
+                },
+                {
+                    "id": "os-openssl",
+                    "name": "openssl",
+                    "version": "3.0.13",
+                    "ecosystem": "OS",
+                    "notes": "host OS package",
+                },
+            ],
+        }
+    )
+    checks = {
+        "errors": [],
+        "osv_matches": [
+            {
+                "component": "web-app",
+                "ecosystem": "PyPI",
+                "name": "cryptography",
+                "version": "48.0.1",
+                "advisory": "GHSA-aaaa-bbbb-cccc",
+                "url": URL1,
+            }
+        ],
+    }
+    scope = orchestrate.build_scope(
+        mapped,
+        {"os-openssl:Known issue": _standing_item()},
+        collected(checks=checks),
+        snapshot,
+    )
+
+    assert scope.inventory.component_ids() == [
+        "web-app",
+        "cryptography",
+        "os-openssl",
+    ]
+    assert scope.changed_ids == ["web-app"]
+    assert scope.advisory_ids == ["cryptography"]
+    assert scope.standing_ids == ["os-openssl"]
+    assert scope.baseline is True
+    assert scope.anchored is False
+
+
+def test_build_scope_anchors_when_empty(tmp_path: Path) -> None:
+    mapped = orchestrate.map_inventory(collected(), config(tmp_path))
+    scope = orchestrate.build_scope(mapped, {}, collected(), None)
+
+    assert scope.inventory.component_ids() == ["web-app"]
+    assert scope.baseline is False
+    assert scope.anchored is True
+
+
+def _scope_rewriting_runner(change) -> object:
+    def runner(cfg, inventory_path: Path, run_dir: Path, **kwargs) -> dict:
+        data = json.loads(inventory_path.read_text())
+        change(data)
+        inventory_path.write_text(json.dumps(data))
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "report.json").write_text("{}")
+        (run_dir / "events.jsonl").write_text("")
+        (run_dir / "runner.log").write_text("")
+        return {"ok": True, "searches": 1, "session": "ses_test", "elapsed_ms": 1}
+
+    return runner
+
+
+def test_final_scope_cannot_rewrite_base_component(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    legacy, _ = fake_legacy()
+
+    def rewrite(data: dict) -> None:
+        data["components"][0]["version"] = "9.9.9"
+
+    with pytest.raises(orchestrate.OrchestrateError, match="rewrote base component"):
+        orchestrate.run(
+            cfg,
+            False,
+            legacy=legacy,
+            runner=_scope_rewriting_runner(rewrite),
+            validator=fake_validator(),
+        )
+
+
+def test_final_scope_cannot_add_unknown_component(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    legacy, _ = fake_legacy()
+
+    def append(data: dict) -> None:
+        data["components"].append(
+            {
+                "id": "evil-app",
+                "name": "evil-app",
+                "version": "1.0.0",
+                "ecosystem": "container",
+            }
+        )
+
+    with pytest.raises(orchestrate.OrchestrateError, match="unknown component"):
+        orchestrate.run(
+            cfg,
+            False,
+            legacy=legacy,
+            runner=_scope_rewriting_runner(append),
+            validator=fake_validator(),
+        )
+
+
+def test_final_scope_cannot_remove_base_components(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    legacy, _ = fake_legacy()
+
+    def clear(data: dict) -> None:
+        data["components"] = []
+
+    with pytest.raises(orchestrate.OrchestrateError, match="Final scope is invalid"):
+        orchestrate.run(
+            cfg,
+            False,
+            legacy=legacy,
+            runner=_scope_rewriting_runner(clear),
+            validator=fake_validator(),
+        )
+
+
+def test_standing_lifecycle_alert_and_resolution(tmp_path: Path) -> None:
+    first = finding_report()
+    code, cfg, state = run_once(tmp_path, notify=True, value=first)
+    assert code == 0
+    assert len(state["notify"]) == 1
+    state_dir = Path(cfg["state_dir"])
+    key = "web-app:Possible issue in Acme Web App"
+    standing = json.loads((state_dir / "standing.json").read_text())
+    assert standing[key]["first_seen"]
+    assert standing[key]["last_checked"]
+    assert standing[key]["fingerprint"] == orchestrate._fingerprint(first.findings[0])
+    assert json.loads((state_dir / "inventory.json").read_text())["schema_version"] == 1
+
+    code, cfg, state = run_once(tmp_path, notify=True, value=finding_report())
+    assert code == 0
+    assert state["notify"] == []
+    assert json.loads((state_dir / "standing.json").read_text())[key]["first_seen"] == (
+        standing[key]["first_seen"]
+    )
+
+    clear = SecurityReport.model_validate(
+        report_payload(
+            assessment="no_actionable_findings",
+            findings=[],
+            checked_component_ids=["web-app"],
+        )
+    )
+    code, cfg, state = run_once(tmp_path, notify=True, value=clear)
+    assert code == 0
+    assert len(state["notify"]) == 1
+    assert "1 resolved" in state["notify"][0]["body"]
+    assert "Resolved" in state["notify"][0]["body"]
+    archive = json.loads((state_dir / "latest.json").read_text())
+    assert archive["resolved_findings"][0]["component"] == "web-app"
+    assert archive["resolved_findings"][0]["resolution"]
+    assert archive["resolved_findings"][0]["resolved_at"].endswith("+00:00")
+    assert json.loads((state_dir / "standing.json").read_text()) == {}
+    assert json.loads((state_dir / "notified.json").read_text()) == {}
+
+    code, cfg, state = run_once(tmp_path, notify=True, value=finding_report())
+    assert code == 0
+    assert len(state["notify"]) == 1
+
+
+def test_manual_run_does_not_mutate_standing_or_snapshot(tmp_path: Path) -> None:
+    code, cfg, _ = run_once(tmp_path, notify=True, value=finding_report())
+    assert code == 0
+    state_dir = Path(cfg["state_dir"])
+    standing_before = (state_dir / "standing.json").read_text()
+    snapshot_before = (state_dir / "inventory.json").read_text()
+    notified_before = (state_dir / "notified.json").read_text()
+
+    clear = SecurityReport.model_validate(
+        report_payload(
+            assessment="no_actionable_findings",
+            findings=[],
+            checked_component_ids=["web-app"],
+        )
+    )
+    code, cfg, state = run_once(tmp_path, notify=False, value=clear)
+    assert code == 0
+    assert state["notify"] == []
+    assert (state_dir / "standing.json").read_text() == standing_before
+    assert (state_dir / "inventory.json").read_text() == snapshot_before
+    assert (state_dir / "notified.json").read_text() == notified_before
+    assert json.loads((state_dir / "latest.json").read_text())["resolved_findings"]
+
+
+def test_manual_run_creates_no_state_files(tmp_path: Path) -> None:
+    code, cfg, _ = run_once(tmp_path)
+    assert code == 0
+    state_dir = Path(cfg["state_dir"])
+    for name in (
+        "standing.json",
+        "notified.json",
+        "dependabot.json",
+        "coverage_notified.json",
+        "inventory.json",
+    ):
+        assert not (state_dir / name).exists(), name
+
+
+def test_archive_finding_maps_optional_fields(tmp_path: Path) -> None:
+    value = finding_report(
+        title="Widget flaw",
+        status="confirmed",
+        severity="high",
+        advisory="CVE-2026-9999",
+        installed_version="2.4.1",
+        affected_versions="<2.5",
+        fixed_version="2.5",
+        exploited="yes",
+        confidence="high",
+    )
+    code, cfg, _ = run_once(tmp_path, value=value)
+    assert code == 0
+    finding = json.loads((Path(cfg["state_dir"]) / "latest.json").read_text())[
+        "findings"
+    ][0]
+    assert finding["component"] == "web-app"
+    assert finding["priority"] == "act_now"
+    assert finding["status"] == "confirmed"
+    assert finding["advisory"] == "CVE-2026-9999"
+    assert finding["installed_version"] == "2.4.1"
+    assert finding["affected_versions"] == "<2.5"
+    assert finding["fixed_version"] == "2.5"
+    assert finding["exploited"] == "yes"
+    assert finding["confidence"] == "high"
+
+
+def test_archive_finding_uses_fallbacks(tmp_path: Path) -> None:
+    value = finding_report(
+        title="Widget flaw",
+        status="confirmed",
+        severity="medium",
+    )
+    code, cfg, _ = run_once(tmp_path, value=value)
+    assert code == 0
+    finding = json.loads((Path(cfg["state_dir"]) / "latest.json").read_text())[
+        "findings"
+    ][0]
+    assert finding["advisory"] == "not stated"
+    assert finding["installed_version"] == "2.4.1"
+    assert finding["affected_versions"] == "not stated"
+    assert finding["fixed_version"] == "not stated"
+    assert finding["exploited"] == "unknown"
+    assert finding["confidence"] == "high"
+    assert finding["priority"] == "update_soon"
+
+
+def test_archive_critical_possible_never_monitors(tmp_path: Path) -> None:
+    value = finding_report(title="Critical maybe", status="possible", severity="critical")
+    code, cfg, _ = run_once(tmp_path, value=value)
+    assert code == 0
+    finding = json.loads((Path(cfg["state_dir"]) / "latest.json").read_text())[
+        "findings"
+    ][0]
+    assert finding["priority"] == "update_soon"
+
+
+def test_latest_json_satisfies_dashboard_contract(tmp_path: Path) -> None:
+    code, cfg, _ = run_once(tmp_path)
+    assert code == 0
+    latest = json.loads((Path(cfg["state_dir"]) / "latest.json").read_text())
+
+    dashboard = dashboard_module()
+    dashboard._validate_report(latest)
+    dashboard._validate_transport_safe(latest)
+
+    tampered = json.loads(json.dumps(latest))
+    tampered["findings"][0]["status"] = "bogus"
+    with pytest.raises(dashboard._InvalidReport):
+        dashboard._validate_report(tampered)
+
+
+def test_invalid_optional_enum_is_rejected() -> None:
+    payload = json.loads(json.dumps(report_payload()))
+    payload["findings"][0]["exploited"] = "maybe"
+    with pytest.raises(ValidationError, match="exploited"):
+        SecurityReport.model_validate(payload)

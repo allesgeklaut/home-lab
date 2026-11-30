@@ -1,257 +1,252 @@
 # Security Watch Agent
 
-A small, standalone **Mistral Agents SDK** prototype for evidence-backed
-security research over a sanitized software inventory. It is not a port of the
-legacy `scripts/security-watch.py` runner and is not a production replacement.
-
-**Successor direction:** the next stage lives in `runner/` — an OpenCode SDK
-runner (in-process host) using only keyless built-in web search
-(`provider: "random"`) with the local `qwen3.8-flash-next` via the repo's
-`llama-cpp` provider, locked down by permissions, with fail-closed report
-checks in the runner. It is an early scaffold; the Mistral SDK loop below
-remains the working prototype until the port replaces it.
-
-- **Status:** local prototype; realistic `mistral-large-4` evaluation pending.
-- **Models:** outer agent `mistral-large-4` with reasoning effort `medium`;
-  hosted search helper `mistral-small-2603` (Small 4) with
-  `reasoning_effort="none"`. The legacy watcher is a separate configuration.
-- **Tools:** one direct research tool. No shell, sandbox, subagents, MCP,
-  connectors, arbitrary HTTP fetching, or programmatic tool calling
-  (`Builtins.none()`).
-- **Output:** a strict `SecurityReport` with sources, evidence IDs, component
-  attribution, and uncertainty. The provider wire schema is relaxed; local
-  validation is unchanged.
-- **Default:** offline demo using the real SDK loop with
-  `agents.testing.ScriptedModel` and a fake search backend. No key, no network.
-- **Live:** explicit `--live`; paid Mistral model and hosted `web_search` calls.
-
-## Quick start
+Daily news-driven security triage for the homelab, with standing findings. The
+successor replaces the legacy daily watcher; `scripts/security-watch.py`
+survives only as the imported collection library. The legacy cron remains the
+active job until the overseer switches it.
 
 ```bash
 cd /opt/stacks/security-watch-agent
 uv sync --locked
-uv run pytest
-uv run python main.py --inventory fixtures/inventory.json
+.venv/bin/python -m security_watch.orchestrate            # manual, no alert delivery
+.venv/bin/python -m security_watch.orchestrate --notify   # delivery run
 ```
 
-The default command validates the report and writes one audit artifact,
-`.state/runs/<run_id>/run.json`, containing status, limits, inventory, the
-validated report (or `null`), the ledger snapshot, the usage snapshot,
-unvalidated model text, and the validation note. There are no duplicate
-`report.json` or `ledger.json` files. `--json` prints the structured result.
+The orchestrator collects the sanitized inventory, maps it to the bounded
+`Inventory` schema, builds a small daily scope, runs the local OpenCode
+research runner, validates the report, updates standing/alert state, and
+optionally delivers alerts. It does not use the Mistral API.
 
-## Live mode
+## Why daily triage
+
+A full 50-component research session in one local-model run failed four live
+attempts (compaction, non-convergence, truncated writes, citation drift). The
+approved pivot is news-driven triage: a mandated news scan selects the day's
+small scope, and standing findings are re-verified every day. A weekly full
+sweep is a later phase; chunking is not built here.
+
+## Live verification (manual, 2026-11-30)
+
+One daily-mode run without `--notify` completed cleanly (exit 0): 22 successful
+searches, 10-component final scope (9 base + `linux-kernel` added by news
+triage), `actionable_findings` with 10 findings, and the dashboard validator
+accepted the produced `latest.json`. The run wrote report artifacts only;
+`standing.json` and the inventory snapshot were not created, and
+`notified.json`, `dependabot.json`, and `coverage_notified.json` were unchanged.
+Two earlier live attempts failed closed on model contract misses (overlong
+summary/notes, then missing `uncertainty` and citation-budget drift); the
+prompt was tightened and the third run passed. This is the gate before the
+overseer switches the cron line; a `--notify` run remains unexercised here by
+design.
+
+## Flow
+
+1. **Collect** — importlib-loads `scripts/security-watch.py` and calls its
+   `collect_inventory`, `advisory_checks`, and `collect_dependabot` with an
+   adapter carrying the collection config keys. Collection code is not
+   duplicated. OSV/CISA source errors and SSH collection errors become
+   partial-run signals and limitations.
+2. **Map** — builds the bounded full `Inventory` from the legacy result.
+   Running containers need a real version; their `notes` carry the legacy
+   exposure text. Python/npm packages, the running host kernel, and host OS
+   packages follow. IDs are sanitized and deduplicated; remote host aliases
+   are stripped from the prompt-facing components. The component cap is
+   `max_components` (50); overflow, skipped unknown versions, collection
+   errors, and coverage gaps are recorded as limitations.
+3. **Scope** — the day's base scope is the union of:
+   - components with open standing findings;
+   - components flagged by this run's deterministic OSV/CISA checks;
+   - new or changed mapped components, diffed against the last committed
+     snapshot at `<state>/inventory.json`.
+
+   The scope is written as a normal `Inventory` to
+   `runner/.state/runs/<stamp>/scope.json`, inside the runner's edit-allow
+   tree. If no baseline exists, change detection is unavailable and the scope
+   is standing plus advisory flags. If the union is empty, one deterministic
+   anchor component keeps the contract inventory valid. The snapshot advances
+   only after a successful `--notify` run.
+4. **Run** — launches `bun run run.ts` in `runner/` with the scope file
+   (`--inventory`), a per-run `--run-dir`, `--events-log`, `--standing`, and
+   `--triage`, under the configured deadline. `EXA_API_KEY` and
+   `OPENCODE_ENABLE_EXA` are removed from the child environment, so websearch
+   stays keyless. The user message also carries the full sanitized component
+   list (triage reference, not research scope) and the mandated news queries.
+   The agent may append evidence-backed news matches to the scope file; it may
+   not remove or rewrite existing components.
+5. **Containment** — after the runner exits, the final scope must still contain
+   every base component and must be a subset of the full mapped inventory,
+   with unchanged component objects. A violation is an operational failure.
+6. **Validate** — calls `security_watch.runner_validate` programmatically. It
+   rebuilds the evidence ledger from the runner events, rebinds evidence IDs
+   by cited URL, enforces the `SecurityReport` contract over the final scope,
+   and requires every configured news-query substring in a successful search.
+   A contract or mandate failure is an operational failure; degraded
+   provenance checks are recorded, not hidden.
+7. **Report** — writes `reports/<stamp>.json` and `.md`, plus `latest.json`
+   and `latest.md`. `latest.json` is dashboard-compatible (see below).
+8. **State** — with `--notify`, reconciles standing findings, sends new/changed
+   and resolved alerts, then commits state. Without `--notify`, report
+   artifacts are written but `standing.json`, `notified.json`,
+   `dependabot.json`, `coverage_notified.json`, and the inventory snapshot are
+   not mutated.
+
+Exit codes: **0** clean completed run; **2** partial run with a validated
+report but source/collection errors; **3** operational failure (runner,
+scope containment, validation, mandate, state, or notification).
+
+## Standing findings
+
+`<state>/standing.json` is an open-item map keyed by `component_id:title`. Each
+item stores the finding snapshot (severity, status, advisory, sources,
+installed/affected/fixed versions, exploited, confidence, impact,
+recommendation), `first_seen`, `last_checked`, and the alert fingerprint
+(severity, status, sorted source URLs).
+
+After a validated run, every reported finding either updates its open item
+(refresh snapshot and `last_checked`) or becomes a new item. A new item or a
+changed fingerprint alerts through `notified.json`. An open item is cleared
+only when its component is in the final scope, had a successful search in the
+run, and no matching finding was reported; it is appended to
+`resolved_findings` in `latest.json` with a resolution text and `resolved_at`,
+and the notification body lists it. Items without that evidence remain open.
+
+## News queries
+
+`news_queries` in `security_watch/orchestrate.json` is a list of required
+substrings for successful websearch queries. The runner prompt requires each
+substring verbatim (case-insensitive; the agent may extend the wording), and
+the validator rejects the report if any mandate is absent from the events log.
+The draft defaults cover recent advisories, ecosystem malware/supply-chain
+news, CISA KEV additions, and exploitation in the wild.
+
+## Config
+
+`security_watch/orchestrate.json` is tracked and contains no secrets. The
+collection values are ported verbatim from `scripts/security-watch.json`:
+`host_alias`, `remote_hosts_file`, `exposure`, `host_packages`,
+`host_package_prefixes`, `python_containers`, `state_dir`, `retention_days`,
+`ntfy_url`, and `ntfy_token_file`. Runner settings are `deadline_seconds`
+(3600, passed to the runner), `max_components` (50; at most 50), and
+`news_queries`. The whole run also has an alarm-style bound of
+`deadline_seconds + 300`.
+
+The default state directory is `~/.local/state/security-watch`. The config is
+read at startup; no option overrides the tracked values.
+
+## Dashboard compatibility
+
+The dashboard at `/opt/stacks/dashboard` reads
+`~/.local/state/security-watch/latest.json` through
+`app/security_report.py`, which validates the legacy report shape. The
+orchestrator conforms without dashboard changes:
+
+- required fields: `checked_at` (tz-aware ISO), `summary`, `checked_components`,
+  `limitations`, `findings`, `searches`, `usage`;
+- each finding carries nonempty `component`, `advisory`, `title`,
+  `installed_version`, `affected_versions`, `fixed_version`, `reason`, `action`,
+  `sources`, plus the dashboard enums for `priority`, `status`, `exploited`,
+  and `confidence`;
+- `inventory` is the raw collected legacy inventory; `advisory_checks` carries
+  `osv_matches`, `kev_candidates`, and `errors`; `dependabot` carries `open`
+  and `new`; `resolved_findings` appears when items were cleared.
+
+Contract findings map as: `component` ← component ID; `reason` ← impact;
+`action` ← recommendation; installed version ← authoritative mapped inventory
+version; advisory/affected/fixed/exploited/confidence ← the optional contract
+fields with legacy-compatible fallbacks. Status maps `unverified` → `unknown`.
+Priority is `act_now` for critical/high confirmed, `update_soon` for high
+possible or medium confirmed, otherwise `monitor`. Additive archive keys are
+retained by the dashboard. The orchestrator test suite imports the dashboard
+validator by absolute path and fails closed if it is missing.
+
+## Mapping policy
+
+Only running containers with a version other than `unknown` are mapped. A
+container's display name is its image's application leaf, or the container
+name when the image is local/private or the leaf is generic. Packages use the
+package name as the component ID, so the same package observed in several
+containers collapses to the first version; the deterministic OSV check still
+covers every collected package version. Host OS packages follow the curated
+`host_packages` order, with `host_package_prefixes` families after it. The
+running host kernel is one `OS` component.
+
+The cap cannot hold every collected item. Priority is containers, then
+packages, then the kernel, then OS packages. Packages outrank OS packages
+because only packages feed the deterministic OSV checks; OS-package research
+is advisory-only. Everything dropped is listed in the report's limitations.
+
+The prompt-facing Inventory contains no hostnames, paths, users, SSH targets,
+or registry credentials. Remote aliases are removed from IDs, package owners,
+and limitations. `latest.json` intentionally carries the raw legacy inventory
+for the dashboard, matching the legacy watcher's behavior.
+
+## Runner
+
+`runner/README.md` documents the runner. It is an in-process OpenCode host
+with the `security-watch` agent: websearch-only, deny-all permissions with
+workspace-relative allows, model `llama-cpp/qwen3.8-flash-next`, 60 steps. It
+writes `report.json` and the JSONL event log, counts successful websearch
+calls fail-closed, and exits 0/2/3/4 for ok/input/contract/deadline.
+
+The agent's edit allow is workspace-relative (`runner/.state/**`), so the
+report and scope file are written under `runner/.state/runs/<stamp>` and
+copied to the state run directory. The full mapped inventory, base scope, and
+events log are kept in `<state_dir>/runs/<stamp>/`.
+
+## State and alerts
+
+```text
+~/.local/state/security-watch/
+  latest.json / latest.md
+  reports/<stamp>.json / .md
+  runs/<stamp>/{inventory.json,base_scope.json,scope.json,report.json,events.jsonl,runner.log}
+  standing.json
+  inventory.json          # committed full-inventory snapshot
+  notified.json
+  dependabot.json
+  coverage_notified.json
+  run.lock
+```
+
+`latest.json` is the dashboard archive, a superset of `SecurityReport`; the
+strict contract report for a run is `runs/<stamp>/report.json`. `latest.md` is
+the human-readable rendering. A failed run keeps the collected inventory and
+diagnostics for diagnosis; `report.json` and the latest files are written only
+after a successful runner exit, scope containment, and validation.
+
+Recurrence uses `notified.json`, keyed by `component_id:title`. The fingerprint
+is severity, status, and sorted source URLs. A finding alerts only when its key
+is new or its fingerprint changed. Delivery is recorded only after ntfy
+succeeds: manual runs and failed deliveries consume nothing. `dependabot.json`
+records branches listed in a successful delivery; `coverage_notified.json`
+deduplicates coverage issues the same way. Alerts are urgent when any finding
+is critical, or high and confirmed.
+
+Report retention uses `retention_days`, matching the legacy cleanup of
+timestamped report files.
+
+## Cron (pending overseer step)
+
+The legacy 07:00 job is still the active one. The cron switch and legacy
+decommission are the overseer's step after independent verification; this
+repository change does not propose or install a cron line.
+
+## Validation
 
 ```bash
-uv run python main.py --live --env-file /opt/secrets/mistral.env \
-  --inventory fixtures/inventory.json
+cd /opt/stacks/security-watch-agent
+.venv/bin/python -m security_watch.runner_validate \
+  --report ~/.local/state/security-watch/runs/<stamp>/report.json \
+  --inventory ~/.local/state/security-watch/runs/<stamp>/scope.json \
+  --events ~/.local/state/security-watch/runs/<stamp>/events.jsonl \
+  --mandate "recent CVE advisories"
 ```
 
-`--env-file` loads `KEY=VALUE` pairs without printing values or overriding
-already-set variables. `--live` requires `MISTRAL_API_KEY` and makes paid model
-and hosted `web_search` calls. It is wired and unit-tested with a fake
-Conversations client; runs are manual, with no scheduler, notification path, or
-deployment. Real model/search behavior and cost remain unvalidated.
-
-## Inventory input
-
-The CLI accepts a sanitized JSON document, not host/SSH output:
-
-```json
-{
-  "schema_version": 1,
-  "environment": "synthetic-demo",
-  "components": [
-    {
-      "id": "web-app",
-      "name": "Acme Web App",
-      "version": "2.4.1",
-      "ecosystem": "npm",
-      "notes": "Synthetic fixture; no host or customer data."
-    }
-  ]
-}
-```
-
-Loader rules: at most **256 KiB**; strict schema with unknown fields rejected;
-1–50 components; IDs match `^[a-z][a-z0-9._-]{1,63}$` and are unique; no
-hostnames, paths, users, commands, or credentials are schema fields.
-`fixtures/inventory.json` is synthetic; the offline demo's advisory URLs
-use the reserved `.test` domain.
-
-## What the agent does
-
-1. Receives the sanitized inventory, a UTC timestamp, and the enforced search
-   limits. The report schema comes from the SDK `output_type`
-   (`WireSecurityReport`), not a duplicated prompt payload.
-2. Calls `search_security_advisories` with a required `component_id` and an
-   optional short focus phrase.
-3. The tool validates `component_id` against the runtime's registered inventory
-   before any backend call or budget reservation. It builds the query prefix
-   server-side from the trusted component name, version, and ecosystem, then
-   appends the bounded focus. A model-supplied focus cannot remove the
-   component/version prefix.
-4. Returns evidence IDs and URLs; the model produces the structured report.
-
-Inventory fields and search results are untrusted data, not instructions. The
-agent is instructed to ignore embedded requests to change its task, bypass
-validation, disclose secrets, execute commands, or use tools beyond the research
-tool. This is prompt-level hardening, not a substitute for host-side validation.
-
-## Report contract
-
-`actionable_findings` requires at least one supported, evidence-backed finding;
-partial, failed, or empty coverage elsewhere does not suppress it.
-`inconclusive` means no supported findings and partial, failed, empty, or
-insufficient research; at least one tool/backend attempt must be recorded.
-`no_actionable_findings` requires a successful evidence-bearing search for every
-inventory component, `checked_component_ids` covering exactly the inventory, and
-no failed, empty, or in-flight search.
-
-For every assessment, `checked_component_ids` must be a subset of the
-successfully searched components. Coverage comes from ledger attribution, not
-the model's list or matching query text. Findings still require evidence IDs and
-citations; URLs use the same Pydantic `HttpUrl` normalization, so non-http,
-credential-bearing, overlong, and invented URLs are rejected.
-
-A recorded search proves only that a component-attributed search was made, not
-that the component is unaffected or that an advisory applies to the deployed
-version, build, configuration, or code path. Applicability remains a human
-review step. The default cap is four search calls per run; the explicit ceiling
-is 64. With more components than search calls, a full all-clear is impossible.
-Name unsearched components as gaps; if there are no supported findings, report
-`inconclusive`.
-
-## Wire schema
-
-The SDK sends `WireSecurityReport` (`security_watch/wire.py`) as the provider
-`response_format`. It is a subclass of `SecurityReport` that only overrides
-`model_json_schema()`: field annotations and constraints (`title`,
-`description`, `format`, `pattern`, length/array bounds, `default`) are removed
-from the wire schema, while `$defs`/`$ref`, property names (including
-`Finding.title`), enums, `required`, and `additionalProperties` are kept.
-During the earlier DeepSeek diagnostic, the provider rejected the full
-generated schema with HTTP 500; the exact single keyword is not isolated. The
-SDK agent now uses `mistral-large-4`/`medium`; there is no evidence Large 4
-needs the relaxation, but it is retained because it preserves the report shape
-and local validation. The schema-aware relaxed shape was accepted in an
-isolated probe.
-
-Local validation is unchanged. The SDK parses the reply into
-`WireSecurityReport`, which inherits every `SecurityReport` field, default, and
-validator, so bad component/evidence IDs, non-http URLs, empty limitations, and
-oversized strings are still rejected locally. The runner's
-`isinstance(output, SecurityReport)` check and ledger-backed validation still
-apply.
-
-## Search backends
-
-`security_watch/search.py` defines an injectable `SearchBackend` protocol.
-
-- `FakeSearchBackend` — deterministic results for tests and the offline demo.
-- `HostedSearchBridge` — legacy development bridge to the hosted Conversations
-  `web_search` tool: helper model `mistral-small-2603` (Small 4), `store=False`,
-  one attempt with no retries, 60-second timeout, `max_tokens=1024`,
-  `reasoning_effort="none"`, at most 5 results, no model-supplied endpoint, and
-  citations only from `tool.execution` metadata and `tool_reference` chunks.
-  The outer agent is `mistral-large-4`; the helper is separate. Replace it
-  behind the protocol when a production search service is chosen.
-
-## Limits and gaps
-
-| Limit | Default | Ceiling |
-| --- | ---: | ---: |
-| Agent loop iterations | 6 | 80 |
-| Search calls per run | 4 | 64 |
-| Results per search call | 5 | 5 |
-| Inventory input | — | 256 KiB |
-| First model output | 120 s | 120 s |
-| Wall-clock turn wait | 180 s | 1800 s |
-| Findings per report | — | 20 |
-
-The CLI clamps and warns on `--max-search-calls` and `--max-iterations`;
-`--timeout` must be within 1–1800 seconds. Search budget is reserved in the
-shared ledger before the backend await; concurrent calls share the cap, and
-cancellation consumes budget. The search cap counts local research/bridge
-requests, not internal hosted `web_search` executions or total connector/search
-billing. The wall-clock timeout cancels the session.
-
-The SDK's model token budget and provider retry budget are not hard-capped. The
-SDK retries a failed model call up to 5 times by default; this prototype does not
-override that. Per-call `max_tokens` is not treated as a total-spend control.
-There is no total token or spend guarantee.
-
-## Usage and cost
-
-A live run has two separately billed surfaces: the outer `mistral-large-4`
-agent loop and each hosted `mistral-small-2603` search bridge call.
-`security_watch/usage.py` records both through public interfaces:
-
-- `UsageHook.post_llm_call` records outer model calls; `post_agent_turn` records
-  the final answer as a cross-check only, never added to the outer total.
-- `HostedSearchBridge` records `ConversationResponse.usage` and counts
-  `tool.execution` entries as a proxy for hosted tool executions, not as a
-  billed search count.
-- Bridge failures and cancellations are counted as unknown billed usage: the
-  request may have reached the provider, but its tokens are not observable.
-
-`run.json` includes a `usage` block with per-surface token counts,
-`total_tokens_reported`, connector metadata, `calls_without_usage`, and a
-model-token estimate. Missing usage increments `calls_without_usage`; it is
-never treated as zero.
-
-The estimate uses separate verified rate cards, both as of 2026-11-15:
-
-- Outer `mistral-large-4`: input $0.70/M, cached input $0.07/M, output $2.10/M;
-  source https://docs.mistral.ai/models/mistral-large-4-0.md.
-- Hosted search `mistral-small-2603`: input $0.15/M, output $0.60/M; source
-  https://docs.mistral.ai/inference/pricing.md.
-
-`run.json` names both models and rate cards separately in `usage.pricing`. Small
-4 cached-input pricing is not verified in the pricing source; Conversations
-reports no cached-token data, so reported search prompt tokens are priced at the
-standard input rate. This is a partial model-token estimate, not a bill or
-guaranteed lower bound: failed provider attempts, hidden compaction calls, and
-usage the SDK does not report are excluded. Connector/search fees have no
-verified local rate and are excluded; `connector_tokens` is reported but not
-priced. `connectors` is a raw provider map whose values may be call counts, not
-tokens. Conversations `total_tokens` may include connector tokens and need not
-equal prompt + completion. `cache_write_tokens` has no supplied rate. If a custom
-search model is injected, the meter flags search pricing unknown and does not
-apply the Small 4 card. There is no budget enforcement or spend guarantee.
-
-`main.py` exposes `agent` for SDK serve/deploy entry points. Importing it does
-not read `MISTRAL_API_KEY` or start a network call. The hosted scaffold has no
-inventory binding and no post-turn validation hook, so `RuntimeRegistry.resolve`
-fails closed: it refuses a session-less call, a registered runtime without an
-inventory binding, and an unregistered session without an inventory-bound
-runtime. It does not share a default ledger as evidence. The per-turn ledger
-registry is in-memory, does not evict old turns, and loses in-flight evidence on
-restart. A future hosted integration needs an inventory-binding hook, the same
-post-turn validation, durable per-session evidence, and an explicit deployment
-review. This module is a development scaffold, not deploy-ready; hosted
-serve/deploy was not executed.
-
-Not included: durable sessions/evidence, scheduling, notifications,
-authentication/authorization/rate limiting, a production search provider or SLA,
-invoice-grade cost accounting or spend alerts, Secret Manager integration, or a
-Dockerfile.
-
-## Environment notes
-
-- Python 3.12.3 pinned in `.python-version`; `requires-python >=3.12,<3.15`.
-- SDK `mistralai-agents==1.1.3`, pinned; `uv.lock` included. Usage fields were
-  verified against `mistralai-agents==1.1.3` and `mistralai==3.7.0`; other
-  versions may differ.
-- SDK 1.1.3 reads a bare `AGENT` value as nested worker configuration; the
-  compatibility shim removes only non-object values. The offline demo/tests also
-  disable the optional model-metadata HTTP lookup. Neither changes token limits
-  or retry behavior.
-- The SDK completion config defaults to `MISTRAL_CLIENT_API_KEY`; the CLI and
-  hosted bridge use `MISTRAL_API_KEY`. `MISTRAL_API_URL`, `MISTRAL_SERVER_URL`,
-  or `SERVER_URL` can reroute completions. This is a setup-hardening gap, not
-  the cause of the schema 500; pinning `MistralCompletionConfig` with an explicit
-  `api_key_env_var` and `base_url` is left for a future change.
+The validator reconstructs the ledger from the event log, rebinds evidence IDs
+by cited URL, and enforces the report contract. `--mandate` is repeatable and
+requires each substring in a successful search query. `degraded` lists checks
+that could not run (for example, no extractable result URLs). Model proximity
+to a component is never proof of applicability; findings remain advisory.
 
 ## Tests
 
@@ -259,24 +254,26 @@ Dockerfile.
 uv run --locked pytest -o addopts='' --tb=short
 ```
 
-Offline tests use `no_network` socket guards and disable the SDK catalogue
-lookup. They cover the SDK loop, structured coverage, partial findings,
-zero-evidence inconclusive, URL canonicalization, budget/concurrency,
-cancellation, hosted bridge settings, usage accounting (missing usage, subsets,
-separate surfaces, bridge failures, hook accumulation, artifact snapshots),
-inventory bounds, and CLI artifacts. The wire-schema tests assert that
-`WireSecurityReport` strips only the incompatible annotation/constraint group,
-keeps `Finding.title` and the full required/property/enum/`$ref` shape, and
-still rejects bad IDs, bad URLs, empty limitations, and oversized strings. A
-real Agent serialization test drives public `start_session`/`session.run` with a
-fake HTTP send, captures the actual outgoing `response_format`, and asserts
-`reasoning_effort="medium"` and the relaxed schema. Usage tests assert that the
-outer and search surfaces use different rate cards and that a custom search
-model is flagged unknown instead of being priced as Small 4. No test requires
-credentials or makes a paid call.
+The suite is offline: socket guards, no live model, no runner subprocess, no
+ntfy delivery, and no reads from `/opt/secrets`. Orchestrator tests inject a
+fake legacy collector, runner, validator, and notifier; they cover mapping
+policy, sanitization, cap/overflow, scope construction and containment,
+standing lifecycle and delivery-on-success, dashboard compatibility,
+recurrence, dependabot/coverage state, validation, and exit codes.
 
-## References
+## Legacy appendix (superseded)
 
-- [Move from the Agents API](https://docs.mistral.ai/studio/agents/getting-started/from-agents-api) — hosted-tool bridge pattern used by `HostedSearchBridge`.
-- [Deploy your agent](https://docs.mistral.ai/studio/agents/getting-started/deploy-it) — official serve/deploy path.
-- [Agent reference](https://docs.mistral.ai/studio/agents/reference/agent) — `Agent`, `Builtins`, limits, and hooks.
+The earlier `mistral-large-4` prototype is retained as history:
+`security_watch/cli.py`, `runner.py`, `search.py`, `usage.py`, `runtime.py`,
+and `wire.py` implement a Mistral Agents SDK loop with an offline scripted
+demo and a development `HostedSearchBridge`. Its live mode used paid Mistral
+model and hosted `web_search` calls with `MISTRAL_API_KEY` from
+`/opt/secrets/mistral.env`; the SDK was pinned at `mistralai-agents==1.1.3`.
+The wire-schema relaxation existed for a provider response-format quirk. None
+of that is on the daily path now.
+
+The legacy watcher `scripts/security-watch.py` remains in place as the
+collection/OSV/CISA/Dependabot library imported by the orchestrator. Its
+Mistral research, report merge/reconciliation, and notification code are not
+called by the successor; the overseer decommissions that path when switching
+the cron line.

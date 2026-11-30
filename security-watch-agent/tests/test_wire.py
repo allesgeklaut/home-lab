@@ -101,7 +101,17 @@ def test_wire_schema_preserves_report_shape() -> None:
         "limitations",
         "research_notes",
     }
-    assert set(finding["required"]) == set(Finding.model_fields)
+    assert set(finding["required"]) == {
+        name for name, field in Finding.model_fields.items() if field.is_required()
+    }
+    assert {
+        "advisory",
+        "installed_version",
+        "affected_versions",
+        "fixed_version",
+        "exploited",
+        "confidence",
+    } <= set(finding["properties"]) - set(finding["required"])
 
     # "title" is a property name here, not a stripped annotation keyword.
     assert finding["properties"]["title"]["type"] == "string"

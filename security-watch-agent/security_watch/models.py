@@ -70,6 +70,12 @@ class Finding(BaseModel):
     impact: str = Field(min_length=1, max_length=1000)
     recommendation: str = Field(min_length=1, max_length=1000)
     uncertainty: str = Field(min_length=1, max_length=1000)
+    advisory: str | None = Field(default=None, min_length=1, max_length=120)
+    installed_version: str | None = Field(default=None, min_length=1, max_length=120)
+    affected_versions: str | None = Field(default=None, min_length=1, max_length=200)
+    fixed_version: str | None = Field(default=None, min_length=1, max_length=120)
+    exploited: Literal["yes", "no", "unknown"] | None = None
+    confidence: Literal["high", "medium", "low"] | None = None
 
 
 class SecurityReport(BaseModel):

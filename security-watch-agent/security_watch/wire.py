@@ -84,7 +84,16 @@ def _sanitize(node: Any) -> Any:
         elif key in _SCHEMA_KEYWORDS:
             result[key] = _sanitize(value)
         elif key in _SCHEMA_LIST_KEYWORDS and isinstance(value, list):
-            result[key] = [_sanitize(item) for item in value]
+            cleaned = [_sanitize(item) for item in value]
+            if key in {"anyOf", "oneOf"}:
+                # Optional fields render as [<schema>, {"type": "null"}]. The
+                # provider-compatible subset keeps one concrete schema instead
+                # of a nullable union.
+                concrete = [item for item in cleaned if item != {"type": "null"}]
+                if len(concrete) == 1 and len(cleaned) == 2:
+                    result.update(concrete[0])
+                    continue
+            result[key] = cleaned
         else:
             result[key] = value
     return result

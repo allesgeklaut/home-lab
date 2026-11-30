@@ -60,6 +60,7 @@ def _run(
     event_tail: str | None = None,
     inventory: dict | None = None,
     inventory_text: str | None = None,
+    mandates: list[str] | None = None,
 ) -> tuple[int, dict | None, str]:
     report_path = tmp_path / "report.json"
     report_path.write_text(
@@ -87,6 +88,8 @@ def _run(
             text += event_tail
         events_path.write_text(text)
         argv += ["--events", str(events_path)]
+    for mandate in mandates or []:
+        argv += ["--mandate", mandate]
 
     code = main(argv)
     captured = capsys.readouterr()
@@ -487,3 +490,60 @@ def test_bad_inventory_exits_2(tmp_path, capsys, bad_inventory: str) -> None:
     assert code == 2
     assert payload is None
     assert "inventory" in stderr
+
+
+def test_mandated_queries_pass_case_insensitive(tmp_path, capsys) -> None:
+    events = _search(
+        "call-1",
+        "Acme Web App advisory",
+        [("Web App advisory", URL1), ("API cross-reference", URL2)],
+    )
+    code, payload, _ = _run(
+        tmp_path,
+        capsys,
+        report_payload(),
+        events=events,
+        mandates=["web app ADV", "ACME WEB"],
+    )
+
+    assert code == 0
+    assert payload["valid"] is True
+    assert payload["mandated_queries"] == ["web app ADV", "ACME WEB"]
+    assert payload["missing_mandates"] == []
+
+
+def test_missing_mandated_query_is_a_contract_error(tmp_path, capsys) -> None:
+    events = _search(
+        "call-1",
+        "Acme Web App advisory",
+        [("Web App advisory", URL1), ("API cross-reference", URL2)],
+    )
+    code, payload, _ = _run(
+        tmp_path,
+        capsys,
+        report_payload(assessment="no_actionable_findings", findings=[]),
+        events=events,
+        mandates=["recent CVE advisories"],
+    )
+
+    assert code == 1
+    assert payload["valid"] is False
+    assert payload["missing_mandates"] == ["recent CVE advisories"]
+    assert any("mandated news search missing" in error for error in payload["errors"])
+
+
+def test_mandate_requires_a_successful_search(tmp_path, capsys) -> None:
+    events = [
+        _started("call-1"),
+        _called("call-1", "Acme Web App advisory"),
+    ]
+    code, payload, _ = _run(
+        tmp_path,
+        capsys,
+        report_payload(),
+        events=events,
+        mandates=["web app advisory"],
+    )
+
+    assert code == 1
+    assert payload["missing_mandates"] == ["web app advisory"]

@@ -8,19 +8,41 @@ const AGENT_ID = "security-watch";
 const REPORT_FILE = "report.json";
 const DEFAULT_DEADLINE_SECONDS = 1800;
 
-const RESEARCH_PROMPT = (reportPath: string, inventory: unknown): string =>
-  `Deliver ${REPORT_FILE} at ${reportPath} per your system contract.\n\nInventory JSON:\n${JSON.stringify(inventory)}`;
+const RESEARCH_PROMPT = (
+  reportPath: string,
+  scopePath: string,
+  inventory: unknown,
+  full: unknown,
+  standing: unknown,
+  mandates: unknown,
+): string =>
+  `Deliver ${REPORT_FILE} at ${reportPath} per your system contract.
+
+Final scope file (the contract inventory; append news-matched components here, never remove any): ${scopePath}
+Final scope JSON: ${JSON.stringify(inventory)}
+
+Full sanitized component list (triage reference only; do not research every entry):
+${JSON.stringify(full)}
+
+Standing items to re-verify:
+${JSON.stringify(standing)}
+
+Mandated news searches (each substring must appear verbatim in a successful websearch query):
+${JSON.stringify(mandates)}`;
 
 const USAGE = `Usage:
   bun run run.ts --inventory <path> [--run-dir <path>] [--deadline <seconds>]
+                 [--standing <path>] [--triage <path>]
   bun run run.ts --dry-run [--inventory <path>] [--run-dir <path>]
   bun run run.ts --help
 
 Options:
-  --inventory <path>    sanitized inventory JSON (required for a real run)
+  --inventory <path>    final scope inventory JSON (required for a real run)
   --run-dir <path>      output directory (default: .state/runs/<UTC stamp>)
   --deadline <seconds>  overall deadline (default: ${DEFAULT_DEADLINE_SECONDS})
   --events-log <path>   append every SDK event as JSONL (diagnostics)
+  --standing <path>     standing findings JSON list for re-verification
+  --triage <path>       full component list and mandated news queries JSON
   --dry-run             validate inputs without creating an OpenCode session
   --help                show this help
 
@@ -34,6 +56,8 @@ type Cli = {
   readonly inventory?: string;
   readonly runDir?: string;
   readonly eventsLog?: string;
+  readonly standing?: string;
+  readonly triage?: string;
   readonly deadlineSeconds: number;
   readonly dryRun: boolean;
   readonly help: boolean;
@@ -62,6 +86,8 @@ function parseArgs(argv: string[]): Cli {
   let inventory: string | undefined;
   let runDir: string | undefined;
   let eventsLog: string | undefined;
+  let standing: string | undefined;
+  let triage: string | undefined;
   let deadlineSeconds = DEFAULT_DEADLINE_SECONDS;
   let dryRun = false;
   let help = false;
@@ -73,6 +99,20 @@ function parseArgs(argv: string[]): Cli {
         const value = argv[index + 1];
         if (value === undefined || value.startsWith("--")) usageError("--inventory requires a path");
         inventory = value;
+        index += 1;
+        break;
+      }
+      case "--standing": {
+        const value = argv[index + 1];
+        if (value === undefined || value.startsWith("--")) usageError("--standing requires a path");
+        standing = value;
+        index += 1;
+        break;
+      }
+      case "--triage": {
+        const value = argv[index + 1];
+        if (value === undefined || value.startsWith("--")) usageError("--triage requires a path");
+        triage = value;
         index += 1;
         break;
       }
@@ -112,7 +152,16 @@ function parseArgs(argv: string[]): Cli {
   }
 
   if (!help && !dryRun && inventory === undefined) usageError("--inventory is required");
-  return { inventory, runDir, eventsLog, deadlineSeconds, dryRun, help };
+  return {
+    inventory,
+    runDir,
+    eventsLog,
+    standing,
+    triage,
+    deadlineSeconds,
+    dryRun,
+    help,
+  };
 }
 
 function utcStamp(): string {
@@ -126,24 +175,66 @@ function defaultRunDir(): string {
   return path.join(RUNNER_DIR, ".state", "runs", utcStamp());
 }
 
-async function loadInventory(file: string): Promise<unknown> {
+async function loadJson(file: string, label: string): Promise<unknown> {
   let text: string;
   try {
     text = await readFile(file, "utf8");
   } catch (error) {
-    fail(2, `error: cannot read inventory ${file}: ${describe(error)}`);
+    fail(2, `error: cannot read ${label} ${file}: ${describe(error)}`);
   }
   try {
     return JSON.parse(text) as unknown;
   } catch (error) {
-    fail(2, `error: inventory is not valid JSON: ${describe(error)}`);
+    fail(2, `error: ${label} is not valid JSON: ${describe(error)}`);
   }
+}
+
+async function loadInventory(file: string): Promise<unknown> {
+  return loadJson(file, "inventory");
+}
+
+function componentList(inventory: unknown): unknown {
+  if (typeof inventory !== "object" || inventory === null) return [];
+  return (inventory as { components?: unknown }).components ?? [];
+}
+
+// PORT NOTE: --triage carries the full component list and mandated queries so
+// --inventory stays exactly the final contract scope.
+async function loadTriage(cli: Cli): Promise<{ full: unknown; mandates: unknown }> {
+  if (cli.triage === undefined) {
+    return { full: componentList(await loadInventory(cli.inventory as string)), mandates: [] };
+  }
+  const value = await loadJson(path.resolve(cli.triage), "triage");
+  if (typeof value !== "object" || value === null) {
+    fail(2, "error: triage must be a JSON object");
+  }
+  const triage = value as { components?: unknown; news_queries?: unknown };
+  return {
+    full: triage.components ?? [],
+    mandates: triage.news_queries ?? [],
+  };
+}
+
+async function loadStanding(cli: Cli): Promise<unknown> {
+  if (cli.standing === undefined) return [];
+  const value = await loadJson(path.resolve(cli.standing), "standing");
+  if (!Array.isArray(value)) fail(2, "error: standing must be a JSON list");
+  return value;
 }
 
 async function dryRun(cli: Cli): Promise<void> {
   const runDir = path.resolve(cli.runDir ?? defaultRunDir());
   if (cli.inventory !== undefined) {
     await loadInventory(path.resolve(cli.inventory));
+  }
+  if (cli.standing !== undefined) {
+    await loadStanding(cli);
+  }
+  if (cli.triage !== undefined) {
+    const value = await loadJson(path.resolve(cli.triage), "triage");
+    if (typeof value !== "object" || value === null) {
+      fail(2, "error: triage must be a JSON object");
+    }
   }
   try {
     await mkdir(runDir, { recursive: true });
@@ -171,10 +262,19 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
     fail(2, `error: cannot create run directory ${runDir}: ${describe(error)}`);
   }
   const inventory = await loadInventory(inventoryPath);
+  const triage = await loadTriage(cli);
+  const standing = await loadStanding(cli);
   // Absolute path on purpose: the SDK resolves it against the session
   // directory before permission matching, so the workspace-relative edit
   // allow (".state/**") covers it. Do not "fix" this to a relative path.
-  const prompt = RESEARCH_PROMPT(reportPath, inventory);
+  const prompt = RESEARCH_PROMPT(
+    reportPath,
+    inventoryPath,
+    inventory,
+    triage.full,
+    standing,
+    triage.mandates,
+  );
 
   const abort = new AbortController();
   let expired = false;
