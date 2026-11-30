@@ -209,12 +209,12 @@ def test_rebind_keeps_unknown_url_citation(tmp_path, capsys) -> None:
     assert code == 1
     assert output is not None
     assert output["valid"] is False
-    assert output["rebound_evidence_ids"] == 0
+    assert output["rebound_evidence_ids"] == 1
     assert any("not present in its cited" in error for error in output["errors"])
 
     reconstruction = _reconstruct(events, inventory())
     model = report(**payload)
-    assert _rebind(model, reconstruction.ledger) == 0
+    assert _rebind(model, reconstruction.ledger) == 1
     assert model.findings[0].evidence_ids == ["E1"]
 
 
@@ -240,7 +240,7 @@ def test_rebind_caps_distinct_urls() -> None:
     assert model.findings[0].evidence_ids == [f"E{index}" for index in range(1, 9)]
 
 
-def test_rebind_skips_partial_repair() -> None:
+def test_rebind_binds_per_url() -> None:
     events = _search(
         "call-1",
         "Acme Web App advisory",
@@ -255,8 +255,8 @@ def test_rebind_skips_partial_repair() -> None:
 
     reconstruction = _reconstruct(events, inventory())
     model = report(**payload)
-    assert _rebind(model, reconstruction.ledger) == 2
-    assert model.findings[0].evidence_ids == ["E1", "E2"]
+    assert _rebind(model, reconstruction.ledger) == 3
+    assert model.findings[0].evidence_ids == ["E2"]
     with pytest.raises(ReportValidationError, match="finding 1 cites URLs not present"):
         validate_report(model, inventory(), reconstruction.ledger)
 
@@ -342,7 +342,7 @@ def test_report_citing_missing_evidence_is_rejected(tmp_path, capsys) -> None:
     assert code == 1
     assert payload is not None
     assert payload["valid"] is False
-    assert any("not recorded by the search tool" in error for error in payload["errors"])
+    assert any("not present in its cited tool evidence" in error for error in payload["errors"])
 
 
 def test_all_clear_requires_search_for_every_component(tmp_path, capsys) -> None:

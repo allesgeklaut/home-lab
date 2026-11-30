@@ -328,29 +328,32 @@ def missing_mandates(mandates: list[str], queries: list[str]) -> list[str]:
 
 
 def _rebind_ids(sources: list[object], by_url: dict[str, str]) -> list[str] | None:
-    """Return ledger IDs for every cited URL, or None if any URL is unknown."""
+    """Return ledger IDs for the cited URLs the ledger saw, or None if none.
 
-    if not sources:
-        return None
+    An unknown URL is skipped, not fatal: it stays in the sources untouched,
+    so the contract rejects that unsupported citation by name instead of
+    failing every citation over one bad URL.
+    """
+
     ids: list[str] = []
     seen: set[str] = set()
     for source in sources:
         url = normalize_url(str(source))
         evidence_id = by_url.get(url) if url is not None else None
-        if evidence_id is None:
-            return None
-        if evidence_id not in seen:
-            seen.add(evidence_id)
-            ids.append(evidence_id)
+        if evidence_id is None or evidence_id in seen:
+            continue
+        seen.add(evidence_id)
+        ids.append(evidence_id)
     return ids or None
 
 
 def _rebind(report: SecurityReport, ledger: EvidenceLedger) -> int:
     """Replace model evidence IDs with ledger IDs derived from cited URLs.
 
-    A finding with any URL the ledger never saw is left untouched, so the
-    contract still rejects the unsupported citation instead of partially
-    repairing it. The returned count is the number of URL-backed IDs applied.
+    Binding is per URL: every cited URL the ledger saw is bound, and any URL
+    the ledger never saw stays in the sources untouched, so the contract
+    rejects the unsupported citation by name. The returned count is the
+    number of URL-backed IDs applied.
     """
 
     by_url: dict[str, str] = {}
