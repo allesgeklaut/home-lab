@@ -29,7 +29,7 @@ from .runner_validate import (
     _load_events,
     _load_report,
     _reconstruct,
-    _rebind,
+    derive_evidence_ids,
     missing_mandates,
 )
 from .validation import ReportValidationError, validate_report
@@ -74,7 +74,7 @@ class Validated:
     searches_attempted: int
     searches_successful: int
     evidence_entries: int
-    rebound_evidence_ids: int
+    derived_evidence_ids: int
     unattributed_searches: int
     degraded: list[str]
     searched_component_ids: list[str]
@@ -496,7 +496,7 @@ def validate_run(
         report = _load_report(Path(report_path))
         events = _load_events(Path(events_path))
         reconstruction = _reconstruct(events, inventory)
-        rebound = _rebind(report, reconstruction.ledger)
+        derived = derive_evidence_ids(report, reconstruction.ledger)
         missing = missing_mandates(
             list(mandated_queries or []), reconstruction.successful_queries
         )
@@ -513,7 +513,7 @@ def validate_run(
         searches_attempted=reconstruction.attempted,
         searches_successful=reconstruction.successful,
         evidence_entries=len(reconstruction.ledger.evidence),
-        rebound_evidence_ids=rebound,
+        derived_evidence_ids=derived,
         unattributed_searches=reconstruction.unattributed,
         degraded=_degraded(True, reconstruction),
         searched_component_ids=reconstruction.ledger.successful_component_ids,
@@ -1170,7 +1170,7 @@ def _archive(
             "searches_attempted": validated.searches_attempted,
             "searches_successful": validated.searches_successful,
             "evidence_entries": validated.evidence_entries,
-            "rebound_evidence_ids": validated.rebound_evidence_ids,
+            "derived_evidence_ids": validated.derived_evidence_ids,
             "unattributed_searches": validated.unattributed_searches,
             "degraded": validated.degraded,
         },
@@ -1300,7 +1300,7 @@ def _markdown(archive: dict) -> str:
         f"Search attempts: {archive['evidence']['searches_attempted']}; "
         f"successful: {archive['evidence']['searches_successful']}; "
         f"evidence entries: {archive['evidence']['evidence_entries']}; "
-        f"rebound evidence ids: {archive['evidence']['rebound_evidence_ids']}; "
+        f"derived evidence ids: {archive['evidence']['derived_evidence_ids']}; "
         f"unattributed searches: {archive['evidence']['unattributed_searches']}.",
     ]
     if archive["checked_components"]:

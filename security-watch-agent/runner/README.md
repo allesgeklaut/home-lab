@@ -55,9 +55,9 @@ cd /opt/stacks/security-watch-agent
 
 Reconstructs the evidence ledger from the event log and enforces the full
 report contract, including each mandated news query in a successful search.
-Model-assigned evidence IDs are rebound to ledger evidence by URL; citations
-that cannot be rebound fail the contract. `degraded` lists any check that
-could not run.
+Evidence IDs are derived from the report's cited URLs against the ledger;
+citations the ledger never saw fail the contract. `degraded` lists any check
+that could not run.
 
 ## Layout
 

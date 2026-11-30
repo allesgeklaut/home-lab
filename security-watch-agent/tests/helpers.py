@@ -94,5 +94,15 @@ def report_payload(**overrides: Any) -> dict[str, Any]:
     return payload
 
 
+def agent_payload(**overrides: Any) -> dict[str, Any]:
+    """Report payload as the agent writes it: no evidence_ids anywhere."""
+
+    payload = report_payload(**overrides)
+    payload.pop("evidence_ids", None)
+    for finding in payload.get("findings") or []:
+        finding.pop("evidence_ids", None)
+    return payload
+
+
 def report(**overrides: Any) -> SecurityReport:
     return SecurityReport.model_validate(report_payload(**overrides))

@@ -327,7 +327,7 @@ def missing_mandates(mandates: list[str], queries: list[str]) -> list[str]:
     return missing
 
 
-def _rebind_ids(sources: list[object], by_url: dict[str, str]) -> list[str] | None:
+def _derive_ids(sources: list[object], by_url: dict[str, str]) -> list[str] | None:
     """Return ledger IDs for the cited URLs the ledger saw, or None if none.
 
     An unknown URL is skipped, not fatal: it stays in the sources untouched,
@@ -347,13 +347,13 @@ def _rebind_ids(sources: list[object], by_url: dict[str, str]) -> list[str] | No
     return ids or None
 
 
-def _rebind(report: SecurityReport, ledger: EvidenceLedger) -> int:
-    """Replace model evidence IDs with ledger IDs derived from cited URLs.
+def derive_evidence_ids(report: SecurityReport, ledger: EvidenceLedger) -> int:
+    """Inject ledger-derived evidence IDs in place of any the model wrote.
 
-    Binding is per URL: every cited URL the ledger saw is bound, and any URL
-    the ledger never saw stays in the sources untouched, so the contract
-    rejects the unsupported citation by name. The returned count is the
-    number of URL-backed IDs applied.
+    IDs are a pure function of cited URLs: every cited URL the ledger saw
+    binds to its evidence entry, and any URL the ledger never saw stays in
+    the sources untouched, so the contract rejects the unsupported citation
+    by name. The returned count is the number of URL-backed IDs applied.
     """
 
     by_url: dict[str, str] = {}
@@ -362,17 +362,17 @@ def _rebind(report: SecurityReport, ledger: EvidenceLedger) -> int:
     if not by_url:
         return 0
 
-    rebound = 0
-    report_ids = _rebind_ids(report.sources, by_url)
+    derived = 0
+    report_ids = _derive_ids(report.sources, by_url)
     if report_ids is not None:
         report.evidence_ids = report_ids
-        rebound += len(report_ids)
+        derived += len(report_ids)
     for finding in report.findings:
-        finding_ids = _rebind_ids(finding.sources, by_url)
+        finding_ids = _derive_ids(finding.sources, by_url)
         if finding_ids is not None:
             finding.evidence_ids = finding_ids
-            rebound += len(finding_ids)
-    return rebound
+            derived += len(finding_ids)
+    return derived
 
 
 def _degraded(events_supplied: bool, reconstruction: Reconstruction) -> list[str]:
@@ -431,7 +431,7 @@ def main(argv: list[str] | None = None) -> int:
     reconstruction = (
         Reconstruction() if events is None else _reconstruct(events, inventory)
     )
-    rebound = _rebind(report, reconstruction.ledger)
+    derived = derive_evidence_ids(report, reconstruction.ledger)
     try:
         validate_report(report, inventory, reconstruction.ledger)
         errors: list[str] = []
@@ -449,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
         "searches_attempted": reconstruction.attempted,
         "searches_successful": reconstruction.successful,
         "evidence_entries": len(reconstruction.ledger.evidence),
-        "rebound_evidence_ids": rebound,
+        "derived_evidence_ids": derived,
         "unattributed_searches": reconstruction.unattributed,
         "degraded": _degraded(events is not None, reconstruction),
     }

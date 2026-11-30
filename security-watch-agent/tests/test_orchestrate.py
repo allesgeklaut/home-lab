@@ -152,7 +152,7 @@ def fake_validator(value: SecurityReport | None = None, degraded: list | None = 
             searches_attempted=2,
             searches_successful=2,
             evidence_entries=2,
-            rebound_evidence_ids=2,
+            derived_evidence_ids=2,
             unattributed_searches=0,
             degraded=degraded,
             searched_component_ids=["web-app"],

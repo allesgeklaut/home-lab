@@ -5,13 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from security_watch.runner_validate import _rebind, _reconstruct, main
+from security_watch.runner_validate import _reconstruct, derive_evidence_ids, main
 from security_watch.validation import ReportValidationError, validate_report
 
 from .helpers import (
     INVENTORY,
     URL1,
     URL2,
+    agent_payload,
     inventory,
     report,
     report_payload,
@@ -107,7 +108,7 @@ def test_valid_report_with_events_passes(tmp_path, capsys) -> None:
         {"type": "session.tool.progress", "data": {"id": "call-1", "unknown": True}}
     )
 
-    code, payload, stderr = _run(tmp_path, capsys, report_payload(), events=events)
+    code, payload, stderr = _run(tmp_path, capsys, agent_payload(), events=events)
 
     assert code == 0
     assert stderr == ""
@@ -117,7 +118,7 @@ def test_valid_report_with_events_passes(tmp_path, capsys) -> None:
         "searches_attempted": 1,
         "searches_successful": 1,
         "evidence_entries": 2,
-        "rebound_evidence_ids": 3,
+        "derived_evidence_ids": 3,
         "unattributed_searches": 0,
         "degraded": [],
     }
@@ -141,11 +142,10 @@ def test_valid_all_clear_with_full_attribution(tmp_path, capsys) -> None:
             [("Web App advisory", URL1), ("API advisory", URL2)],
         ),
     ]
-    report = report_payload(
+    report = agent_payload(
         assessment="no_actionable_findings",
         findings=[],
         checked_component_ids=["web-app", "api-service", "edge-proxy"],
-        evidence_ids=["E1", "E2"],
         sources=[URL1, URL2],
     )
 
@@ -177,85 +177,77 @@ def test_ledger_evidence_ids_follow_success_order() -> None:
     assert [item.url for item in reconstruction.ledger.evidence] == [URL2, URL1]
 
 
-def test_rebind_by_url_repairs_model_numbering(tmp_path, capsys) -> None:
+def test_stray_model_ids_are_overwritten(tmp_path, capsys) -> None:
+    """The agent is told not to write evidence_ids; if it does, they are discarded."""
+
     events = _search(
         "call-1",
         "Acme Web App advisory",
         [("Web App advisory", URL1), ("API cross-reference", URL2)],
     )
     payload = report_payload()
-    payload["findings"][0]["sources"] = [URL2]
-    payload["findings"][0]["evidence_ids"] = ["E1"]
-    payload["evidence_ids"] = ["E2", "E1"]
 
     code, output, _ = _run(tmp_path, capsys, payload, events=events)
 
     assert code == 0
     assert output is not None
     assert output["valid"] is True
-    assert output["rebound_evidence_ids"] == 3
+    assert output["derived_evidence_ids"] == 3
 
 
-def test_rebind_keeps_unknown_url_citation(tmp_path, capsys) -> None:
+def test_unknown_url_citation_is_named(tmp_path, capsys) -> None:
     events = _search("call-1", "Acme Web App advisory", [("Web App advisory", URL1)])
-    payload = report_payload()
+    payload = agent_payload()
     payload["findings"][0]["sources"] = [URL2]
-    payload["findings"][0]["evidence_ids"] = ["E1"]
-    payload["evidence_ids"] = ["E1"]
-    payload["sources"] = [URL1, URL2]
 
     code, output, _ = _run(tmp_path, capsys, payload, events=events)
 
     assert code == 1
     assert output is not None
     assert output["valid"] is False
-    assert output["rebound_evidence_ids"] == 1
+    assert output["derived_evidence_ids"] == 1
     assert any("not present in its cited" in error for error in output["errors"])
 
     reconstruction = _reconstruct(events, inventory())
     model = report(**payload)
-    assert _rebind(model, reconstruction.ledger) == 1
-    assert model.findings[0].evidence_ids == ["E1"]
+    assert derive_evidence_ids(model, reconstruction.ledger) == 1
+    assert model.evidence_ids == ["E1"]
+    assert model.findings[0].evidence_ids == []
 
 
-def test_rebind_caps_distinct_urls() -> None:
+def test_derive_caps_distinct_urls() -> None:
     urls = [f"https://advisories.example.test/bulk-{index:02d}" for index in range(1, 41)]
     events = _search(
         "call-1",
         "Acme Web App advisory",
         [(f"Result {index}", url) for index, url in enumerate(urls, start=1)],
     )
-    payload = report_payload()
+    payload = agent_payload()
     payload["findings"][0]["sources"] = urls[:8]
-    payload["findings"][0]["evidence_ids"] = [f"E{index}" for index in range(8, 0, -1)]
-    payload["evidence_ids"] = [f"E{index}" for index in range(40, 0, -1)]
     payload["sources"] = urls
 
     reconstruction = _reconstruct(events, inventory())
     model = report(**payload)
-    assert _rebind(model, reconstruction.ledger) == 48
+    assert derive_evidence_ids(model, reconstruction.ledger) == 48
     assert len(model.evidence_ids) == 40
     assert len(model.findings[0].evidence_ids) == 8
     assert model.evidence_ids == [f"E{index}" for index in range(1, 41)]
     assert model.findings[0].evidence_ids == [f"E{index}" for index in range(1, 9)]
 
 
-def test_rebind_binds_per_url() -> None:
+def test_derive_binds_per_url() -> None:
     events = _search(
         "call-1",
         "Acme Web App advisory",
         [("Web App advisory", URL1), ("API cross-reference", URL2)],
     )
     unknown = "https://advisories.example.test/not-in-ledger"
-    payload = report_payload()
+    payload = agent_payload()
     payload["findings"][0]["sources"] = [URL2, unknown]
-    payload["findings"][0]["evidence_ids"] = ["E1", "E2"]
-    payload["evidence_ids"] = ["E1", "E2"]
-    payload["sources"] = [URL1, URL2]
 
     reconstruction = _reconstruct(events, inventory())
     model = report(**payload)
-    assert _rebind(model, reconstruction.ledger) == 3
+    assert derive_evidence_ids(model, reconstruction.ledger) == 3
     assert model.findings[0].evidence_ids == ["E2"]
     with pytest.raises(ReportValidationError, match="finding 1 cites URLs not present"):
         validate_report(model, inventory(), reconstruction.ledger)
@@ -271,7 +263,7 @@ def test_truncated_last_event_line_is_tolerated(tmp_path, capsys) -> None:
     code, payload, _ = _run(
         tmp_path,
         capsys,
-        report_payload(evidence_ids=["E1"], sources=[URL1]),
+        agent_payload(sources=[URL1]),
         events=events,
         event_tail=(
             '{"type": "session.tool.success", "data": '
@@ -299,7 +291,7 @@ def test_unknown_tool_events_are_ignored(tmp_path, capsys) -> None:
     code, payload, _ = _run(
         tmp_path,
         capsys,
-        report_payload(evidence_ids=["E1"], sources=[URL1]),
+        agent_payload(sources=[URL1]),
         events=events,
     )
 
@@ -321,7 +313,7 @@ def test_started_without_success_is_attempted_not_successful(tmp_path, capsys) -
     code, payload, _ = _run(
         tmp_path,
         capsys,
-        report_payload(evidence_ids=["E1"], sources=[URL1]),
+        agent_payload(sources=[URL1]),
         events=events,
     )
 
@@ -335,7 +327,7 @@ def test_started_without_success_is_attempted_not_successful(tmp_path, capsys) -
 
 def test_report_citing_missing_evidence_is_rejected(tmp_path, capsys) -> None:
     events = _search("call-1", "Acme Web App advisory", [("Web App advisory", URL1)])
-    report = report_payload(evidence_ids=["E1", "E2"], sources=[URL1, URL2])
+    report = agent_payload(sources=[URL1, URL2])
 
     code, payload, _ = _run(tmp_path, capsys, report, events=events)
 
@@ -358,11 +350,10 @@ def test_all_clear_requires_search_for_every_component(tmp_path, capsys) -> None
             [("Web App advisory", URL1), ("API advisory", URL2)],
         ),
     ]
-    report = report_payload(
+    report = agent_payload(
         assessment="no_actionable_findings",
         findings=[],
         checked_component_ids=["web-app", "api-service", "edge-proxy"],
-        evidence_ids=["E1", "E2"],
         sources=[URL1, URL2],
     )
 
@@ -378,7 +369,7 @@ def test_all_clear_requires_search_for_every_component(tmp_path, capsys) -> None
 
 
 def test_no_events_is_degraded_but_still_validates(tmp_path, capsys) -> None:
-    code, payload, _ = _run(tmp_path, capsys, report_payload())
+    code, payload, _ = _run(tmp_path, capsys, agent_payload())
 
     assert code == 1
     assert payload is not None
@@ -386,11 +377,11 @@ def test_no_events_is_degraded_but_still_validates(tmp_path, capsys) -> None:
     assert payload["searches_attempted"] == 0
     assert payload["searches_successful"] == 0
     assert payload["evidence_entries"] == 0
-    assert payload["rebound_evidence_ids"] == 0
+    assert payload["derived_evidence_ids"] == 0
     assert payload["degraded"]
     assert "no events log supplied" in payload["degraded"][0]
     assert "URL-presence checks not performed" in payload["degraded"][0]
-    assert any("not recorded by the search tool" in error for error in payload["errors"])
+    assert any("not present in its cited tool evidence" in error for error in payload["errors"])
 
 
 def test_events_without_result_urls_report_degradation(tmp_path, capsys) -> None:
@@ -405,11 +396,10 @@ def test_events_without_result_urls_report_degradation(tmp_path, capsys) -> None
             },
         },
     ]
-    report = report_payload(
+    report = agent_payload(
         assessment="inconclusive",
         findings=[],
         checked_component_ids=[],
-        evidence_ids=[],
         sources=[],
     )
 
@@ -430,11 +420,10 @@ def test_unattributed_search_is_recorded_and_reported(tmp_path, capsys) -> None:
         "mystery package security advisory",
         [("Mystery advisory", URL1)],
     )
-    report = report_payload(
+    report = agent_payload(
         assessment="inconclusive",
         findings=[],
         checked_component_ids=[],
-        evidence_ids=[],
         sources=[],
     )
 
@@ -464,7 +453,7 @@ def test_wrong_report_schema_exits_2(tmp_path, capsys) -> None:
     code, payload, stderr = _run(
         tmp_path,
         capsys,
-        report_payload(assessment="not-an-assessment"),
+        agent_payload(assessment="not-an-assessment"),
     )
 
     assert code == 2
@@ -483,7 +472,7 @@ def test_bad_inventory_exits_2(tmp_path, capsys, bad_inventory: str) -> None:
     code, payload, stderr = _run(
         tmp_path,
         capsys,
-        report_payload(),
+        agent_payload(),
         inventory_text=bad_inventory,
     )
 
@@ -501,7 +490,7 @@ def test_mandated_queries_pass_case_insensitive(tmp_path, capsys) -> None:
     code, payload, _ = _run(
         tmp_path,
         capsys,
-        report_payload(),
+        agent_payload(),
         events=events,
         mandates=["web app ADV", "ACME WEB"],
     )
@@ -521,7 +510,7 @@ def test_missing_mandated_query_is_a_contract_error(tmp_path, capsys) -> None:
     code, payload, _ = _run(
         tmp_path,
         capsys,
-        report_payload(assessment="no_actionable_findings", findings=[]),
+        agent_payload(assessment="no_actionable_findings", findings=[]),
         events=events,
         mandates=["recent CVE advisories"],
     )
@@ -540,7 +529,7 @@ def test_mandate_requires_a_successful_search(tmp_path, capsys) -> None:
     code, payload, _ = _run(
         tmp_path,
         capsys,
-        report_payload(),
+        agent_payload(),
         events=events,
         mandates=["web app advisory"],
     )

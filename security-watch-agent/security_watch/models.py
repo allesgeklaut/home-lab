@@ -65,7 +65,7 @@ class Finding(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     severity: Literal["critical", "high", "medium", "low", "info"]
     status: Literal["confirmed", "possible", "unverified"]
-    evidence_ids: list[EvidenceId] = Field(min_length=1, max_length=8)
+    evidence_ids: list[EvidenceId] = Field(default_factory=list, max_length=8)
     sources: list[HttpUrl] = Field(min_length=1, max_length=8)
     impact: str = Field(min_length=1, max_length=1000)
     recommendation: str = Field(min_length=1, max_length=1000)

@@ -273,15 +273,10 @@ def test_schema_rejects_missing_limitations() -> None:
         SecurityReport.model_validate(payload)
 
 
-def test_schema_rejects_finding_without_evidence_or_sources() -> None:
+def test_schema_rejects_finding_without_sources() -> None:
     from pydantic import ValidationError
 
     from security_watch.models import SecurityReport
-
-    no_evidence = report_payload()
-    no_evidence["findings"][0]["evidence_ids"] = []
-    with pytest.raises(ValidationError):
-        SecurityReport.model_validate(no_evidence)
 
     no_sources = report_payload()
     no_sources["findings"][0]["sources"] = []
