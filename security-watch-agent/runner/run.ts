@@ -171,6 +171,9 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
     fail(2, `error: cannot create run directory ${runDir}: ${describe(error)}`);
   }
   const inventory = await loadInventory(inventoryPath);
+  // Absolute path on purpose: the SDK resolves it against the session
+  // directory before permission matching, so the workspace-relative edit
+  // allow (".state/**") covers it. Do not "fix" this to a relative path.
   const prompt = RESEARCH_PROMPT(reportPath, inventory);
 
   const abort = new AbortController();
