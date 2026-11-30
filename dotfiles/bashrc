@@ -168,3 +168,7 @@ export OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=1
 # secret file (env takes precedence, so `engram cloud config` can't wipe it)
 export ENGRAM_CLOUD_AUTOSYNC=1
 export ENGRAM_CLOUD_TOKEN="$(cat /opt/secrets/engram-cloud.token)"
+
+# bun
+export BUN_INSTALL="$HOME/.bun"
+export PATH="$BUN_INSTALL/bin:$PATH"
