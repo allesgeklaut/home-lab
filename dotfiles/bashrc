@@ -158,12 +158,6 @@ export EDITOR="nvim"
 # VS Code's Remote-SSH integrated terminals, which do run over ssh.
 if [ -n "$SSH_CONNECTION" ] && [ "$TERM_PROGRAM" != "vscode" ] && command -v tmux &> /dev/null && [ -z "$TMUX" ]; then tmux attach 2>/dev/null || tmux new; fi
 
-# Enable opencode websearch (Exa) for custom providers
-export OPENCODE_ENABLE_EXA=1
-export OPENCODE_WEBSEARCH_PROVIDER=exa
-export EXA_API_KEY="$(cat /opt/secrets/exa.key)"
-export OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=1
-
 # Engram cloud autosync — server URL from ~/.engram/cloud.json, token from the
 # secret file (env takes precedence, so `engram cloud config` can't wipe it)
 export ENGRAM_CLOUD_AUTOSYNC=1

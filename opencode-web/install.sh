@@ -140,8 +140,8 @@ fi
 # substitutions.
 #
 # These keys are upserted on every run, so re-running after rotating
-# exa.key or engram-cloud.token refreshes them. OPENCODE_SERVER_PASSWORD is
-# never touched here.
+# engram-cloud.token refreshes them. OPENCODE_SERVER_PASSWORD is never
+# touched here.
 # systemd's EnvironmentFile parses quotes, backslashes and strips trailing
 # whitespace. Quote + escape values that contain characters outside the safe
 # set so future key formats cannot corrupt the file.
@@ -189,14 +189,13 @@ unset_env() {
   fi
 }
 
-set_env OPENCODE_ENABLE_EXA 1
-set_env OPENCODE_WEBSEARCH_PROVIDER exa
-if [ -s /opt/secrets/exa.key ]; then
-  set_env EXA_API_KEY "$(cat /opt/secrets/exa.key)"
-else
-  echo "warning: /opt/secrets/exa.key missing; websearch will not authenticate" >&2
-fi
-set_env OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS 1
+# Websearch is keyless and configured in /opt/stacks/opencode.json
+# ("websearch": {"provider": "random"}). Strip legacy v1 settings left in
+# the env file by older installs.
+unset_env OPENCODE_ENABLE_EXA
+unset_env OPENCODE_WEBSEARCH_PROVIDER
+unset_env EXA_API_KEY
+unset_env OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS
 if [ -s /opt/secrets/engram-cloud.token ]; then
   set_env ENGRAM_CLOUD_AUTOSYNC 1
   set_env ENGRAM_CLOUD_TOKEN "$(cat /opt/secrets/engram-cloud.token)"

@@ -172,16 +172,18 @@ the password).
 ### Notes
 
 - The service runs with a minimal environment: shell rc files (`~/.bashrc`) are
-  not read. `install.sh` therefore mirrors the opencode-related exports
-  (`OPENCODE_ENABLE_EXA`, `OPENCODE_WEBSEARCH_PROVIDER`, `EXA_API_KEY`,
-  `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS`, Engram cloud sync) into
-  `/opt/secrets/opencode-web.env`. These keys are refreshed on every install
-  run, so re-run `install.sh` after rotating `exa.key` or
+  not read. `install.sh` therefore mirrors the remaining opencode-related
+  export (Engram cloud sync) into `/opt/secrets/opencode-web.env`. These keys
+  are refreshed on every install run, so re-run `install.sh` after rotating
   `engram-cloud.token` — it updates the file in place and restarts the
   service. `OPENCODE_SERVER_PASSWORD` is created once and never rotated by
-  the script. `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS` is a v1 leftover;
-  v2 delegates commands to background subagents by default, and the variable
-  is harmless if v2 ignores it.
+  the script.
+- Websearch is keyless: `/opt/stacks/opencode.json` sets
+  `"websearch": {"provider": "random"}`, so OpenCode picks an available
+  provider and fails over automatically. No search API key is configured.
+  `install.sh` removes the legacy `OPENCODE_ENABLE_EXA`,
+  `OPENCODE_WEBSEARCH_PROVIDER`, `EXA_API_KEY`, and
+  `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS` entries from older env files.
 - The opencode server lazily starts its MCP servers on the first message
   (measured: ~280 MB idle, ~540 MB after first use with engram, Trilium
   and Playwright MCPs).
