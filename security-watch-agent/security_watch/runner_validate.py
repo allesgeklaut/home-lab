@@ -1,0 +1,436 @@
+"""Offline validation of a report written by the in-process SDK runner.
+
+The runner logs every SDK event to JSONL. This module rebuilds the evidence
+ledger from those events, rebinds model evidence IDs to ledger IDs by cited
+URL, and applies the same report contract as the local prototype.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from .evidence import EvidenceLedger, SearchResult, normalize_url
+from .inventory import InventoryError, load_inventory
+from .models import Inventory, SecurityReport
+from .validation import ReportValidationError, validate_report
+
+_GENERIC_TERMS = frozenset(
+    {
+        "app",
+        "api",
+        "client",
+        "container",
+        "image",
+        "library",
+        "node",
+        "npm",
+        "package",
+        "proxy",
+        "pypi",
+        "python",
+        "server",
+        "service",
+        "the",
+        "web",
+    }
+)
+_URL = r"https?://(?:[^()\s]|\([^()\s]*\))+"
+_HEADING_LINK = re.compile(rf"^##\s+\[([^\]]+)\]\(({_URL})\)", re.MULTILINE)
+_MARKDOWN_LINK = re.compile(rf"\[([^\]]*)\]\(({_URL})\)")
+
+
+class InputError(ValueError):
+    """An input file is unreadable or does not match its schema."""
+
+
+@dataclass
+class Reconstruction:
+    ledger: EvidenceLedger = field(default_factory=EvidenceLedger)
+    attempted: int = 0
+    successful: int = 0
+    unattributed: int = 0
+    no_result_urls: int = 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m security_watch.runner_validate",
+        description=(
+            "Validate a runner report.json against its inventory, rebuilding "
+            "the evidence ledger from the runner's events log."
+        ),
+    )
+    parser.add_argument("--report", required=True, help="report.json path")
+    parser.add_argument("--inventory", required=True, help="sanitized inventory JSON path")
+    parser.add_argument("--events", help="runner events JSONL path (optional)")
+    return parser
+
+
+def _validation_summary(error: ValidationError) -> str:
+    parts: list[str] = []
+    for item in error.errors()[:5]:
+        location = ".".join(str(part) for part in item.get("loc", ())) or "<root>"
+        parts.append(f"{location}: {item.get('msg', 'invalid value')}")
+    return "; ".join(parts)
+
+
+def _load_report(path: Path) -> SecurityReport:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise InputError(f"cannot read report: {error.strerror or error}") from None
+    except UnicodeDecodeError:
+        raise InputError("report is not valid UTF-8") from None
+    try:
+        raw = json.loads(text)
+    except ValueError as error:
+        raise InputError(f"report is not valid JSON: {error}") from None
+    if not isinstance(raw, dict):
+        raise InputError("report must be a JSON object")
+    try:
+        return SecurityReport.model_validate(raw)
+    except ValidationError as error:
+        raise InputError(
+            f"report does not match SecurityReport: {_validation_summary(error)}"
+        ) from None
+
+
+def _load_events(path: Path) -> list[dict[str, object]]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise InputError(f"cannot read events log: {error.strerror or error}") from None
+    except UnicodeDecodeError:
+        raise InputError("events log is not valid UTF-8") from None
+
+    lines = text.splitlines()
+    last = max((index for index, line in enumerate(lines) if line.strip()), default=-1)
+    events: list[dict[str, object]] = []
+    for index, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            if index == last:
+                break
+            raise InputError(f"events log line {index + 1} is not valid JSON") from None
+        if not isinstance(event, dict):
+            if index == last:
+                break
+            raise InputError(f"events log line {index + 1} is not a JSON object")
+        events.append(event)
+    return events
+
+
+def _text_content(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        item["text"]
+        for item in content
+        if isinstance(item, dict)
+        and item.get("type") == "text"
+        and isinstance(item.get("text"), str)
+    )
+
+
+def _results(text: str) -> list[SearchResult]:
+    matches = _HEADING_LINK.findall(text) or _MARKDOWN_LINK.findall(text)
+    results: list[SearchResult] = []
+    seen: set[str] = set()
+    for title, raw_url in matches:
+        url = normalize_url(raw_url)
+        if url is None or url in seen:
+            continue
+        seen.add(url)
+        results.append(SearchResult(title=title.strip(), url=url))
+    return results
+
+
+def _query_from_input(data: dict[str, object]) -> str | None:
+    value = data.get("input")
+    if isinstance(value, dict):
+        query = value.get("query")
+        if isinstance(query, str) and query.strip():
+            return query.strip()
+    return None
+
+
+def _query_from_text(data: dict[str, object]) -> str | None:
+    value = data.get("text")
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return None
+    if isinstance(parsed, dict):
+        query = parsed.get("query")
+        if isinstance(query, str) and query.strip():
+            return query.strip()
+    return None
+
+
+def _words(value: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", value.lower()).split())
+
+
+def _component_terms(inventory: Inventory) -> dict[str, set[str]]:
+    terms: dict[str, set[str]] = {}
+    owners: dict[str, set[str]] = defaultdict(set)
+    for component in inventory.components:
+        normalized = {_words(component.id), _words(component.name)} - {""}
+        terms[component.id] = normalized
+        for term in normalized:
+            for token in term.split():
+                if len(token) >= 4 and token not in _GENERIC_TERMS:
+                    owners[token].add(component.id)
+    for component in inventory.components:
+        terms[component.id].update(
+            token for token, ids in owners.items() if ids == {component.id}
+        )
+    return terms
+
+
+def _attribute(
+    query: str,
+    inventory: Inventory,
+    terms: dict[str, set[str]],
+) -> str | None:
+    text = f" {_words(query)} "
+    best: str | None = None
+    best_length = 0
+    tied = False
+    for component in inventory.components:
+        length = max(
+            (len(term) for term in terms[component.id] if f" {term} " in text),
+            default=0,
+        )
+        if length == 0:
+            continue
+        if length > best_length:
+            best = component.id
+            best_length = length
+            tied = False
+        elif length == best_length:
+            tied = True
+    return None if tied else best
+
+
+def _reconstruct(
+    events: list[dict[str, object]],
+    inventory: Inventory,
+) -> Reconstruction:
+    started: dict[str, str] = {}
+    queries: dict[str, str] = {}
+
+    for event in events:
+        kind = event.get("type")
+        data = event.get("data")
+        if not isinstance(data, dict):
+            continue
+        call_id = data.get("id")
+        if not isinstance(call_id, str):
+            continue
+
+        if kind == "session.tool.input.started":
+            name = data.get("name")
+            if isinstance(name, str):
+                started[call_id] = name
+
+        query = _query_from_input(data)
+        if query is None and kind == "session.tool.input.ended":
+            query = _query_from_text(data)
+        if query is not None:
+            queries.setdefault(call_id, query)
+
+    terms = _component_terms(inventory)
+    websearch_ids = [
+        call_id for call_id, name in started.items() if name == "websearch"
+    ]
+    components = {
+        call_id: _attribute(queries.get(call_id, ""), inventory, terms)
+        for call_id in websearch_ids
+    }
+    reconstruction = Reconstruction(
+        attempted=len(websearch_ids),
+        unattributed=sum(
+            component_id is None for component_id in components.values()
+        ),
+    )
+
+    # Evidence IDs follow result order, which is the order the agent observed.
+    recorded: set[str] = set()
+    for event in events:
+        if event.get("type") != "session.tool.success":
+            continue
+        data = event.get("data")
+        if not isinstance(data, dict):
+            continue
+        call_id = data.get("id")
+        if not isinstance(call_id, str) or call_id in recorded:
+            continue
+        if call_id not in components:
+            continue
+
+        recorded.add(call_id)
+        reconstruction.successful += 1
+        results = _results(_text_content(data.get("content")))
+        if not results:
+            reconstruction.no_result_urls += 1
+        reconstruction.ledger.record_success(
+            queries.get(call_id, ""),
+            results,
+            component_id=components[call_id],
+        )
+
+    for call_id in websearch_ids:
+        if call_id in recorded:
+            continue
+        reconstruction.ledger.record_failure(
+            queries.get(call_id, ""),
+            "no successful websearch event recorded",
+            component_id=components[call_id],
+        )
+    return reconstruction
+
+
+def _rebind_ids(sources: list[object], by_url: dict[str, str]) -> list[str] | None:
+    """Return ledger IDs for every cited URL, or None if any URL is unknown."""
+
+    if not sources:
+        return None
+    ids: list[str] = []
+    seen: set[str] = set()
+    for source in sources:
+        url = normalize_url(str(source))
+        evidence_id = by_url.get(url) if url is not None else None
+        if evidence_id is None:
+            return None
+        if evidence_id not in seen:
+            seen.add(evidence_id)
+            ids.append(evidence_id)
+    return ids or None
+
+
+def _rebind(report: SecurityReport, ledger: EvidenceLedger) -> int:
+    """Replace model evidence IDs with ledger IDs derived from cited URLs.
+
+    A finding with any URL the ledger never saw is left untouched, so the
+    contract still rejects the unsupported citation instead of partially
+    repairing it. The returned count is the number of URL-backed IDs applied.
+    """
+
+    by_url: dict[str, str] = {}
+    for item in ledger.evidence:
+        by_url.setdefault(item.url, item.evidence_id)
+    if not by_url:
+        return 0
+
+    rebound = 0
+    report_ids = _rebind_ids(report.sources, by_url)
+    if report_ids is not None:
+        report.evidence_ids = report_ids
+        rebound += len(report_ids)
+    for finding in report.findings:
+        finding_ids = _rebind_ids(finding.sources, by_url)
+        if finding_ids is not None:
+            finding.evidence_ids = finding_ids
+            rebound += len(finding_ids)
+    return rebound
+
+
+def _degraded(events_supplied: bool, reconstruction: Reconstruction) -> list[str]:
+    if not events_supplied:
+        return [
+            "no events log supplied; ledger URL provenance unavailable and "
+            "URL-presence checks not performed"
+        ]
+    if reconstruction.successful == 0:
+        return [
+            "no successful websearch calls in events; ledger URL provenance "
+            "unavailable and URL-presence checks not performed"
+        ]
+    if not reconstruction.ledger.evidence:
+        return [
+            "websearch results exposed no extractable URLs; "
+            "URL-presence checks not performed"
+        ]
+    if reconstruction.no_result_urls:
+        return [
+            f"{reconstruction.no_result_urls} successful websearch call(s) "
+            "exposed no extractable URLs; those results are absent from the ledger"
+        ]
+    return []
+
+
+def _errors(error: ReportValidationError) -> list[str]:
+    # validate_report joins its messages with "; " and a few templates contain
+    # their own continuation after that separator.
+    return [
+        part
+        for part in re.split(r"; (?!missing: |use inconclusive\b)", str(error))
+        if part
+    ][:6]
+
+
+def _input_error(error: object) -> int:
+    print(f"error: {error}", file=sys.stderr)
+    return 2
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+
+    try:
+        inventory = load_inventory(args.inventory)
+    except InventoryError as error:
+        return _input_error(error)
+
+    try:
+        report = _load_report(Path(args.report))
+        events = None if args.events is None else _load_events(Path(args.events))
+    except InputError as error:
+        return _input_error(error)
+
+    reconstruction = (
+        Reconstruction() if events is None else _reconstruct(events, inventory)
+    )
+    rebound = _rebind(report, reconstruction.ledger)
+    try:
+        validate_report(report, inventory, reconstruction.ledger)
+        errors: list[str] = []
+    except ReportValidationError as error:
+        errors = _errors(error)
+
+    print(
+        json.dumps(
+            {
+                "valid": not errors,
+                "errors": errors,
+                "searches_attempted": reconstruction.attempted,
+                "searches_successful": reconstruction.successful,
+                "evidence_entries": len(reconstruction.ledger.evidence),
+                "rebound_evidence_ids": rebound,
+                "unattributed_searches": reconstruction.unattributed,
+                "degraded": _degraded(events is not None, reconstruction),
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0 if not errors else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

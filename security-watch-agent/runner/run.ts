@@ -1,4 +1,4 @@
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpenCode } from "@opencode/sdk";
@@ -20,6 +20,7 @@ Options:
   --inventory <path>    sanitized inventory JSON (required for a real run)
   --run-dir <path>      output directory (default: .state/runs/<UTC stamp>)
   --deadline <seconds>  overall deadline (default: ${DEFAULT_DEADLINE_SECONDS})
+  --events-log <path>   append every SDK event as JSONL (diagnostics)
   --dry-run             validate inputs without creating an OpenCode session
   --help                show this help
 
@@ -32,6 +33,7 @@ Exit codes:
 type Cli = {
   readonly inventory?: string;
   readonly runDir?: string;
+  readonly eventsLog?: string;
   readonly deadlineSeconds: number;
   readonly dryRun: boolean;
   readonly help: boolean;
@@ -59,6 +61,7 @@ function usageError(message: string): never {
 function parseArgs(argv: string[]): Cli {
   let inventory: string | undefined;
   let runDir: string | undefined;
+  let eventsLog: string | undefined;
   let deadlineSeconds = DEFAULT_DEADLINE_SECONDS;
   let dryRun = false;
   let help = false;
@@ -90,6 +93,13 @@ function parseArgs(argv: string[]): Cli {
         index += 1;
         break;
       }
+      case "--events-log": {
+        const value = argv[index + 1];
+        if (value === undefined || value.startsWith("--")) usageError("--events-log requires a path");
+        eventsLog = value;
+        index += 1;
+        break;
+      }
       case "--dry-run":
         dryRun = true;
         break;
@@ -102,7 +112,7 @@ function parseArgs(argv: string[]): Cli {
   }
 
   if (!help && !dryRun && inventory === undefined) usageError("--inventory is required");
-  return { inventory, runDir, deadlineSeconds, dryRun, help };
+  return { inventory, runDir, eventsLog, deadlineSeconds, dryRun, help };
 }
 
 function utcStamp(): string {
@@ -152,6 +162,7 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
 
   const inventoryPath = path.resolve(inventoryArg);
   const runDir = path.resolve(cli.runDir ?? defaultRunDir());
+  const eventsLogPath = cli.eventsLog === undefined ? undefined : path.resolve(cli.eventsLog);
   const reportPath = path.join(runDir, REPORT_FILE);
 
   try {
@@ -193,42 +204,54 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
     });
 
     // The event stream has no replay, so connect before prompting; otherwise
-    // the first search and execution events could be missed.
-    const eventStream = opencode.events.subscribe({
-      types: [
-        "session.tool.input.started",
-        "session.tool.success",
-        "session.execution.succeeded",
-        "session.execution.failed",
-        "session.execution.interrupted",
-      ],
-      signal: abort.signal,
-    });
+    // the first search and execution events could be missed. Unfiltered when
+    // logging: the JSONL log is how the port pins real event shapes.
+    const eventStream = opencode.events.subscribe(
+      eventsLogPath === undefined
+        ? {
+            types: [
+              "session.tool.input.started",
+              "session.tool.success",
+              "session.execution.succeeded",
+              "session.execution.failed",
+              "session.execution.interrupted",
+            ],
+            signal: abort.signal,
+          }
+        : { signal: abort.signal },
+    );
 
     void (async () => {
       try {
         for await (const event of eventStream) {
+          if (eventsLogPath !== undefined) {
+            await appendFile(eventsLogPath, `${JSON.stringify(event)}\n`);
+          }
           if (event.type === "server.connected") {
             resolveConnected();
             continue;
           }
-          if (sessionID === undefined || event.data.sessionID !== sessionID) continue;
+          if (sessionID === undefined) continue;
           switch (event.type) {
             case "session.tool.input.started":
-              toolNames.set(event.data.id, event.data.name);
+              if (event.data.sessionID === sessionID) toolNames.set(event.data.id, event.data.name);
               break;
             case "session.tool.success":
               // A denied or failed call is not evidence; count completed searches.
-              if (toolNames.get(event.data.id) === "websearch") searches += 1;
+              if (event.data.sessionID === sessionID && toolNames.get(event.data.id) === "websearch") {
+                searches += 1;
+              }
               break;
             case "session.execution.succeeded":
-              resolveFinished({ status: "succeeded" });
+              if (event.data.sessionID === sessionID) resolveFinished({ status: "succeeded" });
               break;
             case "session.execution.failed":
-              resolveFinished({ status: "failed", message: event.data.error.message });
+              if (event.data.sessionID === sessionID) {
+                resolveFinished({ status: "failed", message: event.data.error.message });
+              }
               break;
             case "session.execution.interrupted":
-              resolveFinished({ status: "interrupted" });
+              if (event.data.sessionID === sessionID) resolveFinished({ status: "interrupted" });
               break;
           }
         }
