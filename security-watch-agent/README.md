@@ -1,9 +1,8 @@
 # Security Watch Agent
 
 Daily news-driven security triage for the homelab, with standing findings. The
-successor replaces the legacy daily watcher; `scripts/security-watch.py`
-survives only as the imported collection library. The legacy cron remains the
-active job until the overseer switches it.
+successor replaces the legacy daily watcher and owns the 07:00 cron;
+`scripts/security-watch.py` survives only as the imported collection library.
 
 ```bash
 cd /opt/stacks/security-watch-agent
@@ -35,9 +34,9 @@ accepted the produced `latest.json`. The run wrote report artifacts only;
 `notified.json`, `dependabot.json`, and `coverage_notified.json` were unchanged.
 Two earlier live attempts failed closed on model contract misses (overlong
 summary/notes, then missing `uncertainty` and citation-budget drift); the
-prompt was tightened and the third run passed. This is the gate before the
-overseer switches the cron line; a `--notify` run remains unexercised here by
-design.
+prompt was tightened and later runs passed, including full `--notify` runs
+with alerts, standing findings, and dashboard-compatible publication. The
+07:00 cron now runs the successor.
 
 ## Flow
 
@@ -225,11 +224,17 @@ is critical, or high and confirmed.
 Report retention uses `retention_days`, matching the legacy cleanup of
 timestamped report files.
 
-## Cron (pending overseer step)
+## Cron
 
-The legacy 07:00 job is still the active one. The cron switch and legacy
-decommission are the overseer's step after independent verification; this
-repository change does not propose or install a cron line.
+The successor owns the 07:00 slot; the overseer installed the line in the
+user crontab (this repository does not install or manage it):
+
+```
+0 7 * * * cd /opt/stacks/security-watch-agent && env -u EXA_API_KEY -u OPENCODE_ENABLE_EXA .venv/bin/python -m security_watch.orchestrate --config security_watch/orchestrate.json --notify > /home/johannes/.local/state/security-watch/last-run.log 2>&1
+```
+
+The legacy line was removed in the same edit; `scripts/security-watch.py` is
+reachable only as the imported collection library.
 
 ## Validation
 
@@ -269,8 +274,7 @@ was removed after the OpenCode runner superseded it; git history keeps it.
 Its live mode used the paid Mistral API with `MISTRAL_API_KEY` from
 `/opt/secrets/mistral.env`, pinned at `mistralai-agents==1.1.3`.
 
-The legacy watcher `scripts/security-watch.py` remains in place as the
+The legacy watcher `scripts/security-watch.py` remains in place only as the
 collection/OSV/CISA/Dependabot library imported by the orchestrator. Its
-Mistral research, report merge/reconciliation, and notification code are not
-called by the successor; the overseer decommissions that path when switching
-the cron line.
+Mistral research, report merge/reconciliation, and notification code are
+decommissioned: since the cron switch nothing schedules or calls them.
