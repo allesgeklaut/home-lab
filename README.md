@@ -25,7 +25,7 @@ outside this repository in `/opt/secrets/<stack>.env` and loaded via
 | `litellm`          | LiteLLM proxy with idle-stop / on-demand start         |
 | `mcp-searxng`      | Shared SearXNG MCP tool server (stacks-shared)          |
 | `memos`            | Lightweight note-taking                                 |
-| [`mistral-agents`](mistral-agents/README.md) | Isolated Mistral SDK agent development (not a scheduled service) |
+| [`security-watch-agent`](security-watch-agent/README.md) | Security-watch SDK agent successor development (not a scheduled service) |
 | `navidrome`        | Music streaming                                        |
 | `ntfy`             | Push notifications                                     |
 | `ollama`           | Ollama model runner (ROCm)                             |
@@ -82,8 +82,11 @@ See [setup, restricted SMART permissions and tests](scripts/server-health.md).
 ## Security watch
 
 An independent SDK-based successor is being developed in
-[`mistral-agents/`](mistral-agents/README.md), starting with offline tests.
-It does not replace or change the scheduled watcher described below.
+[`security-watch-agent/`](security-watch-agent/README.md). Its next stage is an
+OpenCode SDK runner: an in-process host, keyless built-in web search
+(`provider: "random"`), the local `qwen3.8-flash-next` as the researcher, and
+fail-closed report checks. The offline-tested agent contract is retained. It
+does not replace or change the scheduled watcher described below.
 
 `scripts/security-watch.py` is a standard-library-only Python security briefing
 runner. It inventories the **main host and configured SSH hosts**, queries OSV for selected npm/Python
@@ -97,8 +100,8 @@ announced in the ntfy summary.
 ### Legacy watcher status
 
 `scripts/security-watch.py` is the legacy scheduled watcher and remains the
-production path. The `mistral-agents/` SDK prototype is separate and does not
-replace or change it.
+production path. The `security-watch-agent/` SDK successor is separate and does
+not replace or change it.
 
 ```bash
 # Sanitized local/SSH inventory: no LLM/API calls, API-key reads, or alerts

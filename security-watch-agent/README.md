@@ -4,6 +4,13 @@ A small, standalone **Mistral Agents SDK** prototype for evidence-backed
 security research over a sanitized software inventory. It is not a port of the
 legacy `scripts/security-watch.py` runner and is not a production replacement.
 
+**Successor direction:** the next stage lives in `runner/` — an OpenCode SDK
+runner (in-process host) using only keyless built-in web search
+(`provider: "random"`) with the local `qwen3.8-flash-next` via the repo's
+`llama-cpp` provider, locked down by permissions, with fail-closed report
+checks in the runner. It is an early scaffold; the Mistral SDK loop below
+remains the working prototype until the port replaces it.
+
 - **Status:** local prototype; realistic `mistral-large-4` evaluation pending.
 - **Models:** outer agent `mistral-large-4` with reasoning effort `medium`;
   hosted search helper `mistral-small-2603` (Small 4) with
@@ -21,7 +28,7 @@ legacy `scripts/security-watch.py` runner and is not a production replacement.
 ## Quick start
 
 ```bash
-cd /opt/stacks/mistral-agents
+cd /opt/stacks/security-watch-agent
 uv sync --locked
 uv run pytest
 uv run python main.py --inventory fixtures/inventory.json
