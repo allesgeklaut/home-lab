@@ -263,14 +263,11 @@ recurrence, dependabot/coverage state, validation, and exit codes.
 
 ## Legacy appendix (superseded)
 
-The earlier `mistral-large-4` prototype is retained as history:
-`security_watch/cli.py`, `runner.py`, `search.py`, `usage.py`, `runtime.py`,
-and `wire.py` implement a Mistral Agents SDK loop with an offline scripted
-demo and a development `HostedSearchBridge`. Its live mode used paid Mistral
-model and hosted `web_search` calls with `MISTRAL_API_KEY` from
-`/opt/secrets/mistral.env`; the SDK was pinned at `mistralai-agents==1.1.3`.
-The wire-schema relaxation existed for a provider response-format quirk. None
-of that is on the daily path now.
+The earlier `mistral-large-4` prototype (Mistral Agents SDK loop:
+`cli.py`, `runner.py`, `search.py`, `usage.py`, `runtime.py`, `wire.py`)
+was removed after the OpenCode runner superseded it; git history keeps it.
+Its live mode used the paid Mistral API with `MISTRAL_API_KEY` from
+`/opt/secrets/mistral.env`, pinned at `mistralai-agents==1.1.3`.
 
 The legacy watcher `scripts/security-watch.py` remains in place as the
 collection/OSV/CISA/Dependabot library imported by the orchestrator. Its

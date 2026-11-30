@@ -1,14 +1,10 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
-from security_watch.agent_factory import build_agent
 from security_watch.evidence import EvidenceLedger, SearchResult
 from security_watch.models import Inventory, SecurityReport
-from security_watch.runtime import ToolRuntime, make_runtime
-from security_watch.search import FakeSearchBackend
 
 FIXTURE = Path(__file__).resolve().parent.parent / "fixtures" / "inventory.json"
 
@@ -100,33 +96,3 @@ def report_payload(**overrides: Any) -> dict[str, Any]:
 
 def report(**overrides: Any) -> SecurityReport:
     return SecurityReport.model_validate(report_payload(**overrides))
-
-
-def runtime_with_evidence(**kwargs: Any) -> ToolRuntime:
-    """A runtime whose ledger is populated by the agent's own search call."""
-
-    return make_runtime(FakeSearchBackend(results()), inventory=inventory(), **kwargs)
-
-
-def scripted_agent(steps: list[Any], *, max_iterations: int = 6, hooks=None):
-    from mistralai import agents
-
-    return build_agent(max_iterations=max_iterations, hooks=hooks).override(
-        model=agents.testing.ScriptedModel(steps)
-    )
-
-
-def search_call(component_id: str = "web-app", query: str = ""):
-    from mistralai import agents
-
-    arguments: dict[str, Any] = {"component_id": component_id}
-    if query:
-        arguments["query"] = query
-    return agents.testing.call("search_security_advisories", **arguments)
-
-
-def reply(payload: dict[str, Any] | str):
-    from mistralai import agents
-
-    text = payload if isinstance(payload, str) else json.dumps(payload)
-    return agents.testing.reply(text)

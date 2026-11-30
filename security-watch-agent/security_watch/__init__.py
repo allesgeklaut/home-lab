@@ -1,3 +1,3 @@
-"""Focused Security Watch prototype built on the Mistral Agents SDK."""
+"""Security Watch: daily news-triage orchestration and report-contract validation."""
 
 __all__: list[str] = []
