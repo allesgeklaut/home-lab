@@ -423,6 +423,82 @@ def _bun() -> str:
     raise OrchestrateError("bun not found; install it from https://bun.sh")
 
 
+def _tail(path: Path) -> str:
+    """Last non-empty line of a log file, bounded for error messages."""
+
+    try:
+        last = ""
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.strip():
+                last = line
+        return _clean(last, 300)
+    except OSError:
+        return ""
+
+
+class RunnerSession:
+    """One runner process driven by its turn protocol.
+
+    Each runner stdout line is a turn summary; each stdin line is a JSON
+    ``{"text": ...}`` repair message re-prompted to the same in-process agent
+    session. The orchestrator validates between turns and owns repair
+    policy; this class only moves bytes and enforces the process lifetime.
+    """
+
+    def __init__(self, process, run_dir: Path, deadline: int, log) -> None:
+        self._process = process
+        self._run_dir = run_dir
+        self._deadline = deadline
+        self._log = log
+        self._started = time.time()
+        self._closed = False
+        self.summary: dict = {}
+
+    def _read_turn(self) -> dict:
+        line = self._process.stdout.readline()
+        if not line:
+            self._wait()
+            raise OrchestrateError(f"Runner exited before a turn completed: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
+        try:
+            summary = json.loads(line)
+        except ValueError:
+            raise OrchestrateError("Runner turn line is not valid JSON") from None
+        if not isinstance(summary, dict) or summary.get("ok") is not True:
+            detail = summary.get("error") if isinstance(summary, dict) else "invalid turn line"
+            raise OrchestrateError(f"Runner turn failed: {_clean(str(detail), 300)}")
+        self.summary = summary
+        return summary
+
+    def repair(self, message: str) -> dict:
+        self._process.stdin.write(json.dumps({"text": message}) + "\n")
+        self._process.stdin.flush()
+        return self._read_turn()
+
+    def _wait(self) -> int:
+        try:
+            return self._process.wait(
+                timeout=max(1.0, self._deadline + 120 - (time.time() - self._started))
+            )
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            raise OrchestrateError("Runner overran its deadline") from None
+
+    def close(self) -> None:
+        """End the session cleanly; idempotent. Raises on a failed process."""
+
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._process.stdin.close()
+        except (OSError, ValueError):
+            pass
+        code = self._wait()
+        self._log.close()
+        if code != 0:
+            raise OrchestrateError(f"Runner exited {code}: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
+
+
 def run_runner(
     config: dict,
     inventory_path: Path,
@@ -430,11 +506,8 @@ def run_runner(
     *,
     standing_path: Path | None = None,
     triage_path: Path | None = None,
-    resume: str | None = None,
-    message: str | None = None,
-    deadline: int | None = None,
-) -> dict:
-    limit = deadline or _positive_int(config, "deadline_seconds")
+) -> RunnerSession:
+    deadline = _positive_int(config, "deadline_seconds")
     run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     events_log = Path(inventory_path).parent / "events.jsonl"
     environment = {
@@ -442,56 +515,57 @@ def run_runner(
         for key, value in os.environ.items()
         if key not in {"EXA_API_KEY", "OPENCODE_ENABLE_EXA"}
     }
+    # The embedded host must not inherit the user's opencode instance: point
+    # its XDG homes at runner-private directories so the security agent loads
+    # only runner/opencode.json (its agent, provider, and websearch pool) and
+    # never the host's MCP servers, plugins, or shared data.
+    xdg = RUNNER_DIR / ".state" / "xdg"
+    for name in ("config", "data", "state", "cache"):
+        (xdg / name).mkdir(mode=0o700, parents=True, exist_ok=True)
+    environment["XDG_CONFIG_HOME"] = str(xdg / "config")
+    environment["XDG_DATA_HOME"] = str(xdg / "data")
+    environment["XDG_STATE_HOME"] = str(xdg / "state")
+    environment["XDG_CACHE_HOME"] = str(xdg / "cache")
     command = [
         _bun(),
         "run",
         "run.ts",
+        "--inventory",
+        str(inventory_path),
         "--run-dir",
         str(run_dir),
         "--events-log",
         str(events_log),
         "--deadline",
-        str(limit),
+        str(deadline),
     ]
-    if resume is not None:
-        if message is None:
-            raise OrchestrateError("repair round requires a correction message")
-        command += ["--resume", resume, "--message", message]
-    else:
-        command += ["--inventory", str(inventory_path)]
-        if standing_path is not None:
-            command += ["--standing", str(standing_path)]
-        if triage_path is not None:
-            command += ["--triage", str(triage_path)]
+    if standing_path is not None:
+        command += ["--standing", str(standing_path)]
+    if triage_path is not None:
+        command += ["--triage", str(triage_path)]
+    log = (run_dir / "runner.log").open("wb")
     try:
-        process = subprocess.run(
+        process = subprocess.Popen(
             command,
             cwd=RUNNER_DIR,
             env=environment,
-            capture_output=True,
-            text=True,
-            timeout=limit + 120,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=log,
         )
-    except (OSError, subprocess.SubprocessError) as error:
-        raise OrchestrateError(f"Runner failed to start or overran its timeout ({type(error).__name__})") from None
-    (run_dir / "runner.log").write_text(process.stdout + process.stderr, encoding="utf-8")
-    if process.returncode != 0:
-        detail = _clean(process.stderr.strip().splitlines()[-1] if process.stderr.strip() else "", 300)
-        suffix = f": {detail}" if detail else ""
-        raise OrchestrateError(f"Runner exited {process.returncode}{suffix}")
-    lines = [line for line in process.stdout.splitlines() if line.strip()]
+    except OSError as error:
+        log.close()
+        raise OrchestrateError(f"Runner failed to start ({type(error).__name__})") from None
+    session = RunnerSession(process, run_dir, deadline, log)
     try:
-        summary = json.loads(lines[-1])
-    except (IndexError, ValueError):
-        raise OrchestrateError("Runner did not print a JSON summary") from None
-    if (
-        not isinstance(summary, dict)
-        or summary.get("ok") is not True
-        or not isinstance(summary.get("searches"), int)
-        or summary["searches"] < 1
-    ):
-        raise OrchestrateError("Runner summary is invalid")
-    return summary
+        session.summary = session._read_turn()
+    except OrchestrateError:
+        try:
+            session.close()
+        except OrchestrateError:
+            pass
+        raise
+    return session
 
 
 def validate_run(
@@ -1438,7 +1512,6 @@ def run(
             raise OrchestrateError("Another security-watch run is already active") from None
 
         stamp = _stamp()
-        started = time.monotonic()
         collected = collect(legacy, config)
         mapped = map_inventory(collected, config)
         news_queries = _news_queries(config)
@@ -1477,20 +1550,18 @@ def run(
                 "news_queries": news_queries,
             },
         )
-        def run_round(**kwargs):
-            try:
-                return runner(config, scope_path, staging, **kwargs)
-            finally:
-                _copy_runner_artifacts(run_dir, staging)
-
+        session = runner(
+            config,
+            scope_path,
+            staging,
+            standing_path=standing_input_path,
+            triage_path=triage_path,
+        )
         try:
-            summary = run_round(
-                standing_path=standing_input_path,
-                triage_path=triage_path,
-            )
-            session_id = summary.get("session") if isinstance(summary, dict) else None
+            summary = session.summary
             repairs = 0
             while True:
+                _copy_runner_artifacts(run_dir, staging)
                 final_path = run_dir / "scope.json"
                 try:
                     final_scope = load_inventory(final_path)
@@ -1509,31 +1580,23 @@ def run(
                     )
                     break
                 except OrchestrateError as error:
-                    # A rejected report is mechanical: the agent session holds
-                    # the research context, so re-prompt it with the exact
-                    # errors instead of discarding the run. The gate stays
-                    # binary - only a fully revalidated report publishes.
-                    if session_id is None:
+                    # A rejected report is mechanical: the runner session
+                    # holds the research context, so send the exact errors
+                    # back over the turn protocol instead of discarding the
+                    # run. The gate stays binary - only a fully revalidated
+                    # report publishes.
+                    if repairs >= MAX_REPAIR_ROUNDS:
                         raise
                     repairs += 1
-                    if repairs > MAX_REPAIR_ROUNDS:
-                        raise
-                    remaining = int(
-                        _positive_int(config, "deadline_seconds")
-                        - (time.monotonic() - started)
-                    )
-                    if remaining <= 0:
-                        raise
-                    message = (
+                    summary = session.repair(
                         "Your report was rejected: "
                         + str(error).removeprefix("Report validation failed: ")
                         + " Correct it from your search and rewrite report.json"
                         " at the same path."
                     )
-                    summary = run_round(resume=session_id, message=message, deadline=remaining)
-                    if isinstance(summary, dict) and summary.get("session"):
-                        session_id = summary["session"]
         finally:
+            session.close()
+            _copy_runner_artifacts(run_dir, staging)
             shutil.rmtree(staging, ignore_errors=True)
         checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         limitations = list(mapped.limitations)
@@ -1720,7 +1783,7 @@ def run(
             f"scope: {len(final_ids)}/{len(mapped.inventory.components)}; "
             f"source errors: {len(collected.checks.get('errors', []))}; "
             f"Dependabot new: {len(new_branches)}; "
-            f"repair rounds: {repairs}; "
+            f"repair rounds: {summary.get('repairs', 0) if isinstance(summary, dict) else 0}; "
             f"notification: {'requested' if send_notifications else 'manual'}"
         )
         return 2 if partial else 0

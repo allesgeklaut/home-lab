@@ -4,6 +4,38 @@
   "websearch": {
     "provider": "random"
   },
+  "providers": {
+    "llama-cpp": {
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "name": "llama.cpp (local)",
+      "settings": {
+        "baseURL": "http://192.168.0.46:4000/v1",
+        "apiKey": "{file:/opt/secrets/litellm.key}"
+      },
+      "models": {
+        "qwen3.8-flash-next": {
+          "name": "qwen3.8-flash-next",
+          "limit": {
+            "context": 196608,
+            "output": 8192
+          },
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
+          "settings": {
+            "reasoningEffort": "medium"
+          },
+          "variants": [
+            { "id": "none", "settings": { "reasoningEffort": "none" } },
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } }
+          ]
+        }
+      }
+    }
+  },
   "agents": {
     "security-watch": {
       "description": "Daily news triage over a sanitized component inventory and bounded scope; websearch only, writes report.json and may append evidence-backed matches to the scope file.",

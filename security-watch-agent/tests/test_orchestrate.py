@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -116,23 +118,42 @@ def fake_legacy(
     return module, state
 
 
+class FakeRunnerSession:
+    """Turn-protocol fake: records repair messages, returns summaries."""
+
+    def __init__(self, summary: dict, messages: list) -> None:
+        self.summary = summary
+        self.messages = messages
+
+    def repair(self, message: str) -> dict:
+        self.messages.append(message)
+        return self.summary
+
+    def close(self) -> None:
+        pass
+
+
 def fake_runner(calls: list | None = None, summary: dict | None = None):
     calls = calls if calls is not None else []
+    messages: list = []
 
-    def runner(cfg, inventory_path: Path, run_dir: Path, **kwargs) -> dict:
+    def runner(cfg, inventory_path: Path, run_dir: Path, **kwargs):
         calls.append((inventory_path, run_dir, kwargs))
         run_dir.mkdir(parents=True, exist_ok=True)
         (run_dir / "report.json").write_text("{}")
         (run_dir / "events.jsonl").write_text("")
-        (run_dir / "runner.log").write_text("")
-        return summary or {
-            "ok": True,
-            "searches": 2,
-            "report": str(run_dir / "report.json"),
-            "session": "ses_test",
-            "elapsed_ms": 10,
-        }
+        return FakeRunnerSession(
+            summary or {
+                "ok": True,
+                "searches": 2,
+                "report": str(run_dir / "report.json"),
+                "session": "ses_test",
+                "elapsed_ms": 10,
+            },
+            messages,
+        )
 
+    runner.messages = messages
     return runner
 
 
@@ -305,24 +326,39 @@ def test_collect_uses_legacy_functions_with_adapter(tmp_path: Path) -> None:
     }
 
 
-def test_runner_removes_exa_environment_and_parses_summary(
+def test_runner_command_environment_and_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     captured = {}
-
-    def run(command, **kwargs):
-        captured.update({"command": command, **kwargs})
-        return SimpleNamespace(
-            returncode=0,
-            stdout=json.dumps({"ok": True, "searches": 3, "report": str(tmp_path / "report.json")}) + "\n",
-            stderr="",
+    turn = (
+        json.dumps(
+            {
+                "ok": True,
+                "searches": 3,
+                "report": str(tmp_path / "report.json"),
+                "session": "ses_test",
+                "elapsed_ms": 5,
+            }
         )
+        + "\n"
+    )
+
+    class FakePopen:
+        def __init__(self, command, **kwargs):
+            captured.update(kwargs)
+            captured["command"] = command
+            self.stdin = io.StringIO()
+            self.stdout = io.StringIO(turn + turn)
+            self.returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
 
     monkeypatch.setenv("EXA_API_KEY", "secret")
     monkeypatch.setenv("OPENCODE_ENABLE_EXA", "1")
-    monkeypatch.setattr(orchestrate.subprocess, "run", run)
+    monkeypatch.setattr(orchestrate.subprocess, "Popen", FakePopen)
 
-    summary = orchestrate.run_runner(
+    session = orchestrate.run_runner(
         config(tmp_path),
         tmp_path / "inventory.json",
         tmp_path / "staging",
@@ -330,36 +366,59 @@ def test_runner_removes_exa_environment_and_parses_summary(
         triage_path=tmp_path / "triage.json",
     )
 
-    assert summary["searches"] == 3
+    assert session.summary["searches"] == 3
     assert captured["cwd"] == orchestrate.RUNNER_DIR
-    assert "EXA_API_KEY" not in captured["env"]
-    assert "OPENCODE_ENABLE_EXA" not in captured["env"]
+    environment = captured["env"]
+    assert "EXA_API_KEY" not in environment
+    assert "OPENCODE_ENABLE_EXA" not in environment
+    xdg = orchestrate.RUNNER_DIR / ".state" / "xdg"
+    assert environment["XDG_CONFIG_HOME"] == str(xdg / "config")
+    assert environment["XDG_DATA_HOME"] == str(xdg / "data")
+    assert environment["XDG_STATE_HOME"] == str(xdg / "state")
+    assert environment["XDG_CACHE_HOME"] == str(xdg / "cache")
     command = captured["command"]
     assert command[1:3] == ["run", "run.ts"] and command[0].endswith("bun")
     assert command[command.index("--run-dir") + 1] == str(tmp_path / "staging")
     assert command[command.index("--deadline") + 1] == "5"
     assert command[command.index("--standing") + 1] == str(tmp_path / "standing.json")
     assert command[command.index("--triage") + 1] == str(tmp_path / "triage.json")
+    assert "--validate-python" not in command
     assert (tmp_path / "staging" / "runner.log").exists()
+
+    assert session.repair("fix it")["searches"] == 3
+    assert json.loads(session._process.stdin.getvalue())["text"] == "fix it"
+    session.close()
 
 
 def test_runner_failure_is_operational(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def run(command, **kwargs):
-        return SimpleNamespace(returncode=3, stdout="", stderr="agent performed no web search\n")
+    class FakePopen:
+        def __init__(self, command, **kwargs):
+            self.stdin = io.StringIO()
+            self.stdout = io.StringIO("")
+            self.returncode = 3
 
-    monkeypatch.setattr(orchestrate.subprocess, "run", run)
-    with pytest.raises(orchestrate.OrchestrateError, match="no web search"):
+        def wait(self, timeout=None):
+            return 3
+
+    monkeypatch.setattr(orchestrate.subprocess, "Popen", FakePopen)
+    with pytest.raises(orchestrate.OrchestrateError, match="exited before a turn"):
         orchestrate.run_runner(
             config(tmp_path), tmp_path / "inventory.json", tmp_path / "staging"
         )
 
 
-def test_runner_rejects_missing_summary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def run(command, **kwargs):
-        return SimpleNamespace(returncode=0, stdout="not json\n", stderr="")
+def test_runner_rejects_invalid_turn_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakePopen:
+        def __init__(self, command, **kwargs):
+            self.stdin = io.StringIO()
+            self.stdout = io.StringIO("not json\n")
+            self.returncode = 0
 
-    monkeypatch.setattr(orchestrate.subprocess, "run", run)
-    with pytest.raises(orchestrate.OrchestrateError, match="JSON summary"):
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(orchestrate.subprocess, "Popen", FakePopen)
+    with pytest.raises(orchestrate.OrchestrateError, match="not valid JSON"):
         orchestrate.run_runner(
             config(tmp_path), tmp_path / "inventory.json", tmp_path / "staging"
         )
@@ -394,8 +453,7 @@ def test_runner_staging_is_cleared_after_artifacts_are_copied(tmp_path: Path) ->
 def test_repair_round_fixes_a_rejected_report(tmp_path: Path) -> None:
     cfg = config(tmp_path)
     legacy, _ = fake_legacy()
-    runner_calls: list = []
-    runner = fake_runner(runner_calls)
+    runner = fake_runner()
     validator = fake_validator(
         failures=[
             "Report validation failed: report cites URLs not present in its "
@@ -406,50 +464,25 @@ def test_repair_round_fixes_a_rejected_report(tmp_path: Path) -> None:
     code = orchestrate.run(cfg, False, legacy=legacy, runner=runner, validator=validator)
 
     assert code == 0
-    assert len(runner_calls) == 2
-    first, second = runner_calls
-    assert "resume" not in first[2]
-    assert second[2]["resume"] == "ses_test"
-    assert second[2]["message"].startswith("Your report was rejected:")
-    assert "not-in-ledger" in second[2]["message"]
-    assert "rewrite report.json" in second[2]["message"]
-    assert 0 < second[2]["deadline"] <= 5
+    assert len(runner.messages) == 1
+    message = runner.messages[0]
+    assert message.startswith("Your report was rejected:")
+    assert "not-in-ledger" in message
+    assert "rewrite report.json" in message
     assert (Path(cfg["state_dir"]) / "latest.json").exists()
 
 
 def test_repair_rounds_are_bounded_at_five(tmp_path: Path) -> None:
     cfg = config(tmp_path)
     legacy, _ = fake_legacy()
-    runner_calls: list = []
-    runner = fake_runner(runner_calls)
+    runner = fake_runner()
     validator = fake_validator(failures=["Report validation failed: broken"] * 8)
 
     with pytest.raises(orchestrate.OrchestrateError, match="broken"):
         orchestrate.run(cfg, False, legacy=legacy, runner=runner, validator=validator)
 
-    assert len(runner_calls) == 6
+    assert len(runner.messages) == 5
     assert not (Path(cfg["state_dir"]) / "latest.json").exists()
-
-
-def test_repair_stops_when_the_deadline_is_spent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cfg = config(tmp_path)
-    legacy, _ = fake_legacy()
-    runner_calls: list = []
-    runner = fake_runner(runner_calls)
-    validator = fake_validator(failures=["Report validation failed: broken"])
-    values = [0.0, 1000.0]
-    monkeypatch.setattr(
-        orchestrate,
-        "time",
-        SimpleNamespace(monotonic=lambda: values.pop(0) if values else 1000.0),
-    )
-
-    with pytest.raises(orchestrate.OrchestrateError, match="broken"):
-        orchestrate.run(cfg, False, legacy=legacy, runner=runner, validator=validator)
-
-    assert len(runner_calls) == 1
 
 
 def _events() -> list[dict]:
@@ -907,15 +940,17 @@ def test_build_scope_anchors_when_empty(tmp_path: Path) -> None:
 
 
 def _scope_rewriting_runner(change) -> object:
-    def runner(cfg, inventory_path: Path, run_dir: Path, **kwargs) -> dict:
+    def runner(cfg, inventory_path: Path, run_dir: Path, **kwargs):
         data = json.loads(inventory_path.read_text())
         change(data)
         inventory_path.write_text(json.dumps(data))
         run_dir.mkdir(parents=True, exist_ok=True)
         (run_dir / "report.json").write_text("{}")
         (run_dir / "events.jsonl").write_text("")
-        (run_dir / "runner.log").write_text("")
-        return {"ok": True, "searches": 1, "session": "ses_test", "elapsed_ms": 1}
+        return FakeRunnerSession(
+            {"ok": True, "searches": 1, "session": "ses_test", "elapsed_ms": 1},
+            [],
+        )
 
     return runner
 

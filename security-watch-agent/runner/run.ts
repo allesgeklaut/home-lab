@@ -1,4 +1,5 @@
 import { appendFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { createInterface } from "node:readline/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpenCode } from "@opencode/sdk";
@@ -33,7 +34,6 @@ ${JSON.stringify(mandates)}`;
 const USAGE = `Usage:
   bun run run.ts --inventory <path> [--run-dir <path>] [--deadline <seconds>]
                  [--standing <path>] [--triage <path>]
-  bun run run.ts --resume <session> --message <text> [--run-dir <path>] [--deadline <seconds>]
   bun run run.ts --dry-run [--inventory <path>] [--run-dir <path>]
   bun run run.ts --help
 
@@ -44,15 +44,19 @@ Options:
   --events-log <path>   append every SDK event as JSONL (diagnostics)
   --standing <path>     standing findings JSON list for re-verification
   --triage <path>       full component list and mandated news queries JSON
-  --resume <session>    repair round: continue an existing session with the correction message
-  --message <text>      correction message sent with --resume
   --dry-run             validate inputs without creating an OpenCode session
   --help                show this help
+
+Turn protocol: after each agent turn the runner prints one JSON summary
+line (ok, searches, report, session, elapsed_ms) and then reads stdin.
+Each stdin line is a JSON {"text": "..."} repair message re-prompted to the
+same session; EOF ends the run cleanly. The orchestrator owns validation
+and repair policy; this process only holds the session.
 
 Exit codes:
   0 success
   2 usage or input error
-  3 agent contract failure (no web search or invalid report)
+  3 agent turn failure (execution failed or invalid report)
   4 deadline exceeded`;
 
 type Cli = {
@@ -61,8 +65,6 @@ type Cli = {
   readonly eventsLog?: string;
   readonly standing?: string;
   readonly triage?: string;
-  readonly resume?: string;
-  readonly message?: string;
   readonly deadlineSeconds: number;
   readonly dryRun: boolean;
   readonly help: boolean;
@@ -93,8 +95,6 @@ function parseArgs(argv: string[]): Cli {
   let eventsLog: string | undefined;
   let standing: string | undefined;
   let triage: string | undefined;
-  let resume: string | undefined;
-  let message: string | undefined;
   let deadlineSeconds = DEFAULT_DEADLINE_SECONDS;
   let dryRun = false;
   let help = false;
@@ -147,20 +147,6 @@ function parseArgs(argv: string[]): Cli {
         index += 1;
         break;
       }
-      case "--resume": {
-        const value = argv[index + 1];
-        if (value === undefined || value.startsWith("--")) usageError("--resume requires a session id");
-        resume = value;
-        index += 1;
-        break;
-      }
-      case "--message": {
-        const value = argv[index + 1];
-        if (value === undefined || value.startsWith("--")) usageError("--message requires text");
-        message = value;
-        index += 1;
-        break;
-      }
       case "--dry-run":
         dryRun = true;
         break;
@@ -172,17 +158,13 @@ function parseArgs(argv: string[]): Cli {
     }
   }
 
-  if (!help && !dryRun && resume === undefined && inventory === undefined) {
-    usageError("--inventory is required");
-  }
+  if (!help && !dryRun && inventory === undefined) usageError("--inventory is required");
   return {
     inventory,
     runDir,
     eventsLog,
     standing,
     triage,
-    resume,
-    message,
     deadlineSeconds,
     dryRun,
     help,
@@ -247,6 +229,24 @@ async function loadStanding(cli: Cli): Promise<unknown> {
   return value;
 }
 
+// Returns undefined when the report is present and valid JSON, else the
+// rejection message. The orchestrator's offline validator owns the full
+// contract; this is only the runner's cheap per-turn sanity check.
+async function reportError(reportPath: string): Promise<string | undefined> {
+  let text: string;
+  try {
+    text = await readFile(reportPath, "utf8");
+  } catch {
+    return `report.json missing at ${reportPath} — report rejected`;
+  }
+  try {
+    JSON.parse(text);
+    return undefined;
+  } catch {
+    return `report.json at ${reportPath} is not valid JSON — report rejected`;
+  }
+}
+
 async function dryRun(cli: Cli): Promise<void> {
   const runDir = path.resolve(cli.runDir ?? defaultRunDir());
   if (cli.inventory !== undefined) {
@@ -283,32 +283,27 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
     fail(2, `error: cannot create run directory ${runDir}: ${describe(error)}`);
   }
 
-  // A repair round (--resume) continues an existing session: the agent
-  // already holds the scope, standing, and triage context, so only the
-  // correction message is sent and the research inputs are not reloaded.
-  let prompt: string;
-  if (cli.resume === undefined) {
-    const inventoryArg = cli.inventory;
-    if (inventoryArg === undefined) usageError("--inventory is required");
-    const inventoryPath = path.resolve(inventoryArg);
-    const inventory = await loadInventory(inventoryPath);
-    const triage = await loadTriage(cli);
-    const standing = await loadStanding(cli);
-    // Absolute path on purpose: the SDK resolves it against the session
-    // directory before permission matching, so the workspace-relative edit
-    // allow (".state/**") covers it. Do not "fix" this to a relative path.
-    prompt = RESEARCH_PROMPT(
-      reportPath,
-      inventoryPath,
-      inventory,
-      triage.full,
-      standing,
-      triage.mandates,
-    );
-  } else {
-    if (cli.message === undefined) usageError("--resume requires --message");
-    prompt = cli.message;
-  }
+  // A rejected report is mechanical, and sessions are process-bound in the
+  // embedded host: repair rounds must happen inside this one invocation,
+  // where the session and its research context are alive.
+  const inventoryArg = cli.inventory;
+  if (inventoryArg === undefined) usageError("--inventory is required");
+
+  const inventoryPath = path.resolve(inventoryArg);
+  const inventory = await loadInventory(inventoryPath);
+  const triage = await loadTriage(cli);
+  const standing = await loadStanding(cli);
+  // Absolute path on purpose: the SDK resolves it against the session
+  // directory before permission matching, so the workspace-relative edit
+  // allow (".state/**") covers it. Do not "fix" this to a relative path.
+  const prompt = RESEARCH_PROMPT(
+    reportPath,
+    inventoryPath,
+    inventory,
+    triage.full,
+    standing,
+    triage.mandates,
+  );
 
   const abort = new AbortController();
   let expired = false;
@@ -324,7 +319,7 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
   try {
     await using opencode = await Promise.race([OpenCode.create(), deadline]);
 
-    let sessionID: string | undefined = cli.resume;
+    let sessionID: string | undefined;
     let searches = 0;
     // Tool success events carry no tool name, so match the call id against the
     // name from the input-start event.
@@ -335,10 +330,14 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
       resolveConnected = resolve;
     });
 
-    let resolveFinished!: (finish: Finish) => void;
-    const finished = new Promise<Finish>((resolve) => {
-      resolveFinished = resolve;
-    });
+    // One completion promise per agent turn: repair rounds await a fresh
+    // completion each, so the resolver is re-armed before every prompt.
+    let resolveFinished: ((finish: Finish) => void) | undefined;
+    const nextFinish = (): Promise<Finish> =>
+      new Promise<Finish>((resolve) => {
+        resolveFinished = resolve;
+      });
+    const initialFinish = nextFinish();
 
     // The event stream has no replay, so connect before prompting; otherwise
     // the first search and execution events could be missed. Unfiltered when
@@ -380,29 +379,29 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
               }
               break;
             case "session.execution.succeeded":
-              if (event.data.sessionID === sessionID) resolveFinished({ status: "succeeded" });
+              if (event.data.sessionID === sessionID) resolveFinished?.({ status: "succeeded" });
               break;
             case "session.execution.failed":
               if (event.data.sessionID === sessionID) {
-                resolveFinished({ status: "failed", message: event.data.error.message });
+                resolveFinished?.({ status: "failed", message: event.data.error.message });
               }
               break;
             case "session.execution.interrupted":
-              if (event.data.sessionID === sessionID) resolveFinished({ status: "interrupted" });
+              if (event.data.sessionID === sessionID) resolveFinished?.({ status: "interrupted" });
               break;
           }
         }
-        resolveFinished({ status: "error", message: "event stream ended" });
+        resolveFinished?.({ status: "error", message: "event stream ended" });
       } catch (error) {
         if (!abort.signal.aborted) {
-          resolveFinished({ status: "error", message: describe(error) });
+          resolveFinished?.({ status: "error", message: describe(error) });
         }
       }
     })();
 
     const ready = await Promise.race([
       connected.then(() => "connected" as const),
-      finished,
+      initialFinish,
       deadline,
     ]);
     if (ready !== "connected") {
@@ -413,22 +412,20 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
       return 3;
     }
 
-    if (cli.resume === undefined) {
-      const session = await Promise.race([
-        opencode.sessions.create({ agent: AGENT_ID, location: { directory: RUNNER_DIR } }),
-        deadline,
-      ]);
-      sessionID = session.id;
-    }
+    const session = await Promise.race([
+      opencode.sessions.create({ agent: AGENT_ID, location: { directory: RUNNER_DIR } }),
+      deadline,
+    ]);
+    sessionID = session.id;
 
     // V2 prompt returns once the inbox item is admitted; the run continues in
     // the background, so completion comes from the execution event below.
     await Promise.race([
-      opencode.sessions.prompt({ sessionID: sessionID!, text: prompt }, { signal: abort.signal }),
+      opencode.sessions.prompt({ sessionID: session.id, text: prompt }, { signal: abort.signal }),
       deadline,
     ]);
 
-    const finish = await Promise.race([finished, deadline]);
+    const finish = await Promise.race([initialFinish, deadline]);
     if (expired) fail(4, `deadline exceeded after ${cli.deadlineSeconds}s`);
 
     if (finish.status !== "succeeded") {
@@ -437,38 +434,70 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
       return 3;
     }
 
-    // Search count first: a parseable report written without any search is
-    // still rejected, so a fabricated report cannot pass on shape alone. A
-    // repair round may add no new searches; the validator re-checks evidence
-    // over the full events log instead.
-    if (searches === 0 && cli.resume === undefined) {
-      process.stderr.write("agent performed no web search — report rejected\n");
+    // The ledger-based search check lives in the orchestrator's validator
+    // (it re-derives every call from the events log); a no-search report is
+    // rejected there and becomes repairable, not a hard process failure.
+    const problem = await reportError(reportPath);
+    if (problem !== undefined) {
+      process.stderr.write(`${problem}\n`);
       return 3;
     }
 
-    let reportText: string;
-    try {
-      reportText = await readFile(reportPath, "utf8");
-    } catch {
-      process.stderr.write(`report.json missing at ${reportPath} — report rejected\n`);
-      return 3;
-    }
-    try {
-      JSON.parse(reportText);
-    } catch {
-      process.stderr.write(`report.json at ${reportPath} is not valid JSON — report rejected\n`);
-      return 3;
-    }
+    const printTurn = () => {
+      process.stdout.write(
+        `${JSON.stringify({
+          ok: true,
+          searches,
+          report: reportPath,
+          session: sessionID!,
+          elapsed_ms: Date.now() - startedAt,
+        })}\n`,
+      );
+    };
+    printTurn();
 
-    process.stdout.write(
-      `${JSON.stringify({
-        ok: true,
-        searches,
-        report: reportPath,
-        session: sessionID!,
-        elapsed_ms: Date.now() - startedAt,
-      })}\n`,
-    );
+    // A manual invocation has no orchestrator driving repairs over stdin:
+    // exit after the first turn. Piped stdin (the orchestrator) speaks the
+    // repair protocol below.
+    if (process.stdin.isTTY) return 0;
+
+    // Turn protocol: each stdin line is a JSON repair message re-prompted to
+    // the same session; EOF ends the run cleanly. The orchestrator validates
+    // between turns and owns repair policy.
+    const lines = createInterface({ input: process.stdin });
+    try {
+      for await (const line of lines) {
+        const text = line.trim();
+        if (!text) continue;
+        let message: unknown;
+        try {
+          message = (JSON.parse(text) as { text?: unknown }).text;
+        } catch {
+          message = undefined;
+        }
+        if (typeof message !== "string" || message === "") continue;
+        await Promise.race([
+          opencode.sessions.prompt({ sessionID: sessionID!, text: message }, { signal: abort.signal }),
+          deadline,
+        ]);
+        const repaired = await Promise.race([nextFinish(), deadline]);
+        if (expired) fail(4, `deadline exceeded after ${cli.deadlineSeconds}s`);
+        if (repaired.status !== "succeeded") {
+          const detail =
+            repaired.status === "failed" || repaired.status === "error" ? `: ${repaired.message}` : "";
+          process.stderr.write(`agent turn did not complete (${repaired.status})${detail}\n`);
+          return 3;
+        }
+        const repairedProblem = await reportError(reportPath);
+        if (repairedProblem !== undefined) {
+          process.stderr.write(`${repairedProblem}\n`);
+          return 3;
+        }
+        printTurn();
+      }
+    } finally {
+      lines.close();
+    }
     return 0;
   } catch (error) {
     if (expired) fail(4, `deadline exceeded after ${cli.deadlineSeconds}s`);

@@ -35,17 +35,27 @@ Real runs are launched without `EXA_API_KEY`/`OPENCODE_ENABLE_EXA` in the
 environment so the built-in websearch stays keyless. `--events-log` records
 every SDK event as JSONL; it is also the input for offline re-validation.
 
-A repair round continues the same agent session: `--resume <session id>
---message <text>` re-prompts it with the exact validation errors and no
-research inputs. The session keeps its context, events append to the same
-log, and a round that adds no new searches is allowed (the validator owns
-the evidence check over the full events log).
+The runner speaks a turn protocol: after each agent turn it prints one
+JSON summary line (`ok`, `searches`, `report`, `session`, `elapsed_ms`)
+and then reads stdin. Each stdin line is a JSON `{"text": "..."}` repair
+message re-prompted to the same in-process session; EOF ends the run
+cleanly, and a manual run (TTY stdin) exits after the first turn. Sessions
+are process-bound in the embedded host, so repair rounds must happen this
+way: the orchestrator validates between turns and sends the exact errors
+back (up to five rounds within the shared deadline). This process holds the
+session and owns no repair policy.
+
+The orchestrator launches the runner with `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME` under
+`runner/.state/xdg/`, so the embedded host loads only `runner/opencode.json`
+(its agent, provider, and websearch pool) and never the user's global
+config: no host MCP servers, plugins, or shared opencode data.
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | ok |
 | 2 | usage or input error |
-| 3 | contract failure: no successful websearch, or `report.json` missing/invalid |
+| 3 | turn failure: agent execution failed, or `report.json` missing/invalid |
 | 4 | deadline exceeded |
 
 ## Validate a run offline
@@ -67,7 +77,8 @@ that could not run.
 
 ## Layout
 
-- `run.ts` — runner CLI; counts successful websearch executions fail-closed.
+- `run.ts` — runner CLI and turn-protocol session holder; counts websearch
+  executions for the turn summaries.
 - `opencode.json` — the `security-watch` agent: websearch-only, deny-all
   permissions with workspace-relative allows (`read **`, `edit .state/**`),
   model `llama-cpp/qwen3.8-flash-next`, `steps: 60`.
