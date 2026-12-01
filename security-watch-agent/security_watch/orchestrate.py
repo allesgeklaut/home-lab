@@ -43,6 +43,7 @@ COVERAGE_ISSUE_LIMIT = 200
 NTFY_BYTE_LIMIT = 3500
 REPORT_STAMP = re.compile(r"\d{8}T\d{12}Z\.(?:json|md)\Z")
 RUN_STAMP = re.compile(r"\d{8}T\d{12}Z\Z")
+MAX_REPAIR_ROUNDS = 5
 ADVISORY_TOKEN = re.compile(
     r"\b(?:GHSA-[0-9A-Za-z]{4}-[0-9A-Za-z]{4}-[0-9A-Za-z]{4}|CVE-\d{4}-\d{4,})\b",
     re.IGNORECASE,
@@ -429,8 +430,11 @@ def run_runner(
     *,
     standing_path: Path | None = None,
     triage_path: Path | None = None,
+    resume: str | None = None,
+    message: str | None = None,
+    deadline: int | None = None,
 ) -> dict:
-    deadline = _positive_int(config, "deadline_seconds")
+    limit = deadline or _positive_int(config, "deadline_seconds")
     run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     events_log = Path(inventory_path).parent / "events.jsonl"
     environment = {
@@ -442,19 +446,23 @@ def run_runner(
         _bun(),
         "run",
         "run.ts",
-        "--inventory",
-        str(inventory_path),
         "--run-dir",
         str(run_dir),
         "--events-log",
         str(events_log),
         "--deadline",
-        str(deadline),
+        str(limit),
     ]
-    if standing_path is not None:
-        command += ["--standing", str(standing_path)]
-    if triage_path is not None:
-        command += ["--triage", str(triage_path)]
+    if resume is not None:
+        if message is None:
+            raise OrchestrateError("repair round requires a correction message")
+        command += ["--resume", resume, "--message", message]
+    else:
+        command += ["--inventory", str(inventory_path)]
+        if standing_path is not None:
+            command += ["--standing", str(standing_path)]
+        if triage_path is not None:
+            command += ["--triage", str(triage_path)]
     try:
         process = subprocess.run(
             command,
@@ -462,7 +470,7 @@ def run_runner(
             env=environment,
             capture_output=True,
             text=True,
-            timeout=deadline + 120,
+            timeout=limit + 120,
         )
     except (OSError, subprocess.SubprocessError) as error:
         raise OrchestrateError(f"Runner failed to start or overran its timeout ({type(error).__name__})") from None
@@ -1430,6 +1438,7 @@ def run(
             raise OrchestrateError("Another security-watch run is already active") from None
 
         stamp = _stamp()
+        started = time.monotonic()
         collected = collect(legacy, config)
         mapped = map_inventory(collected, config)
         news_queries = _news_queries(config)
@@ -1468,30 +1477,64 @@ def run(
                 "news_queries": news_queries,
             },
         )
+        def run_round(**kwargs):
+            try:
+                return runner(config, scope_path, staging, **kwargs)
+            finally:
+                _copy_runner_artifacts(run_dir, staging)
+
         try:
-            summary = runner(
-                config,
-                scope_path,
-                staging,
+            summary = run_round(
                 standing_path=standing_input_path,
                 triage_path=triage_path,
             )
+            session_id = summary.get("session") if isinstance(summary, dict) else None
+            repairs = 0
+            while True:
+                final_path = run_dir / "scope.json"
+                try:
+                    final_scope = load_inventory(final_path)
+                except InventoryError as error:
+                    raise OrchestrateError(f"Final scope is invalid: {error}") from None
+                # Scope containment is terminal, not repairable: a report
+                # rejection is a clerical miss, an escaped scope is the agent
+                # leaving its box.
+                check_scope(scope.inventory, final_scope, mapped)
+                try:
+                    validated = validator(
+                        run_dir / "report.json",
+                        final_path,
+                        run_dir / "events.jsonl",
+                        mandated_queries=news_queries,
+                    )
+                    break
+                except OrchestrateError as error:
+                    # A rejected report is mechanical: the agent session holds
+                    # the research context, so re-prompt it with the exact
+                    # errors instead of discarding the run. The gate stays
+                    # binary - only a fully revalidated report publishes.
+                    if session_id is None:
+                        raise
+                    repairs += 1
+                    if repairs > MAX_REPAIR_ROUNDS:
+                        raise
+                    remaining = int(
+                        _positive_int(config, "deadline_seconds")
+                        - (time.monotonic() - started)
+                    )
+                    if remaining <= 0:
+                        raise
+                    message = (
+                        "Your report was rejected: "
+                        + str(error).removeprefix("Report validation failed: ")
+                        + " Correct it from your search and rewrite report.json"
+                        " at the same path."
+                    )
+                    summary = run_round(resume=session_id, message=message, deadline=remaining)
+                    if isinstance(summary, dict) and summary.get("session"):
+                        session_id = summary["session"]
         finally:
-            _copy_runner_artifacts(run_dir, staging)
             shutil.rmtree(staging, ignore_errors=True)
-
-        final_path = run_dir / "scope.json"
-        try:
-            final_scope = load_inventory(final_path)
-        except InventoryError as error:
-            raise OrchestrateError(f"Final scope is invalid: {error}") from None
-        check_scope(scope.inventory, final_scope, mapped)
-        validated = validator(
-            run_dir / "report.json",
-            final_path,
-            run_dir / "events.jsonl",
-            mandated_queries=news_queries,
-        )
         checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         limitations = list(mapped.limitations)
         if not scope.baseline:
@@ -1677,6 +1720,7 @@ def run(
             f"scope: {len(final_ids)}/{len(mapped.inventory.components)}; "
             f"source errors: {len(collected.checks.get('errors', []))}; "
             f"Dependabot new: {len(new_branches)}; "
+            f"repair rounds: {repairs}; "
             f"notification: {'requested' if send_notifications else 'manual'}"
         )
         return 2 if partial else 0

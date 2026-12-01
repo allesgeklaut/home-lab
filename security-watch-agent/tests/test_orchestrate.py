@@ -136,10 +136,16 @@ def fake_runner(calls: list | None = None, summary: dict | None = None):
     return runner
 
 
-def fake_validator(value: SecurityReport | None = None, degraded: list | None = None, calls: list | None = None):
+def fake_validator(
+    value: SecurityReport | None = None,
+    degraded: list | None = None,
+    calls: list | None = None,
+    failures: list | None = None,
+):
     calls = calls if calls is not None else []
     value = value or report()
     degraded = list(degraded or [])
+    failures = list(failures or [])
 
     def validator(
         report_path: Path,
@@ -148,6 +154,8 @@ def fake_validator(value: SecurityReport | None = None, degraded: list | None = 
         mandated_queries: list[str] | None = None,
     ) -> orchestrate.Validated:
         calls.append((report_path, inventory_path, events_path, mandated_queries))
+        if failures:
+            raise orchestrate.OrchestrateError(failures.pop(0))
         return orchestrate.Validated(
             report=value,
             searches_attempted=2,
@@ -178,12 +186,13 @@ def run_once(
     gap: str | None = None,
     value: SecurityReport | None = None,
     degraded: list | None = None,
+    failures: list | None = None,
     notifier=None,
 ):
     cfg = config(tmp_path)
     legacy, state = fake_legacy(inventory, checks, dependabot, gap)
     runner = fake_runner()
-    validator = fake_validator(value, degraded)
+    validator = fake_validator(value, degraded, failures=failures)
     code = orchestrate.run(
         cfg,
         notify,
@@ -380,6 +389,67 @@ def test_runner_staging_is_cleared_after_artifacts_are_copied(tmp_path: Path) ->
 
     assert (runs / stamp / "report.json").exists()
     assert not (orchestrate.RUNNER_DIR / ".state" / "runs" / stamp).exists()
+
+
+def test_repair_round_fixes_a_rejected_report(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    legacy, _ = fake_legacy()
+    runner_calls: list = []
+    runner = fake_runner(runner_calls)
+    validator = fake_validator(
+        failures=[
+            "Report validation failed: report cites URLs not present in its "
+            "cited tool evidence: https://advisories.example.test/not-in-ledger"
+        ],
+    )
+
+    code = orchestrate.run(cfg, False, legacy=legacy, runner=runner, validator=validator)
+
+    assert code == 0
+    assert len(runner_calls) == 2
+    first, second = runner_calls
+    assert "resume" not in first[2]
+    assert second[2]["resume"] == "ses_test"
+    assert second[2]["message"].startswith("Your report was rejected:")
+    assert "not-in-ledger" in second[2]["message"]
+    assert "rewrite report.json" in second[2]["message"]
+    assert 0 < second[2]["deadline"] <= 5
+    assert (Path(cfg["state_dir"]) / "latest.json").exists()
+
+
+def test_repair_rounds_are_bounded_at_five(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    legacy, _ = fake_legacy()
+    runner_calls: list = []
+    runner = fake_runner(runner_calls)
+    validator = fake_validator(failures=["Report validation failed: broken"] * 8)
+
+    with pytest.raises(orchestrate.OrchestrateError, match="broken"):
+        orchestrate.run(cfg, False, legacy=legacy, runner=runner, validator=validator)
+
+    assert len(runner_calls) == 6
+    assert not (Path(cfg["state_dir"]) / "latest.json").exists()
+
+
+def test_repair_stops_when_the_deadline_is_spent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = config(tmp_path)
+    legacy, _ = fake_legacy()
+    runner_calls: list = []
+    runner = fake_runner(runner_calls)
+    validator = fake_validator(failures=["Report validation failed: broken"])
+    values = [0.0, 1000.0]
+    monkeypatch.setattr(
+        orchestrate,
+        "time",
+        SimpleNamespace(monotonic=lambda: values.pop(0) if values else 1000.0),
+    )
+
+    with pytest.raises(orchestrate.OrchestrateError, match="broken"):
+        orchestrate.run(cfg, False, legacy=legacy, runner=runner, validator=validator)
+
+    assert len(runner_calls) == 1
 
 
 def _events() -> list[dict]:

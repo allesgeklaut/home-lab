@@ -33,6 +33,7 @@ ${JSON.stringify(mandates)}`;
 const USAGE = `Usage:
   bun run run.ts --inventory <path> [--run-dir <path>] [--deadline <seconds>]
                  [--standing <path>] [--triage <path>]
+  bun run run.ts --resume <session> --message <text> [--run-dir <path>] [--deadline <seconds>]
   bun run run.ts --dry-run [--inventory <path>] [--run-dir <path>]
   bun run run.ts --help
 
@@ -43,6 +44,8 @@ Options:
   --events-log <path>   append every SDK event as JSONL (diagnostics)
   --standing <path>     standing findings JSON list for re-verification
   --triage <path>       full component list and mandated news queries JSON
+  --resume <session>    repair round: continue an existing session with the correction message
+  --message <text>      correction message sent with --resume
   --dry-run             validate inputs without creating an OpenCode session
   --help                show this help
 
@@ -58,6 +61,8 @@ type Cli = {
   readonly eventsLog?: string;
   readonly standing?: string;
   readonly triage?: string;
+  readonly resume?: string;
+  readonly message?: string;
   readonly deadlineSeconds: number;
   readonly dryRun: boolean;
   readonly help: boolean;
@@ -88,6 +93,8 @@ function parseArgs(argv: string[]): Cli {
   let eventsLog: string | undefined;
   let standing: string | undefined;
   let triage: string | undefined;
+  let resume: string | undefined;
+  let message: string | undefined;
   let deadlineSeconds = DEFAULT_DEADLINE_SECONDS;
   let dryRun = false;
   let help = false;
@@ -140,6 +147,20 @@ function parseArgs(argv: string[]): Cli {
         index += 1;
         break;
       }
+      case "--resume": {
+        const value = argv[index + 1];
+        if (value === undefined || value.startsWith("--")) usageError("--resume requires a session id");
+        resume = value;
+        index += 1;
+        break;
+      }
+      case "--message": {
+        const value = argv[index + 1];
+        if (value === undefined || value.startsWith("--")) usageError("--message requires text");
+        message = value;
+        index += 1;
+        break;
+      }
       case "--dry-run":
         dryRun = true;
         break;
@@ -151,13 +172,17 @@ function parseArgs(argv: string[]): Cli {
     }
   }
 
-  if (!help && !dryRun && inventory === undefined) usageError("--inventory is required");
+  if (!help && !dryRun && resume === undefined && inventory === undefined) {
+    usageError("--inventory is required");
+  }
   return {
     inventory,
     runDir,
     eventsLog,
     standing,
     triage,
+    resume,
+    message,
     deadlineSeconds,
     dryRun,
     help,
@@ -248,10 +273,6 @@ async function dryRun(cli: Cli): Promise<void> {
 }
 
 async function run(cli: Cli, startedAt: number): Promise<number> {
-  const inventoryArg = cli.inventory;
-  if (inventoryArg === undefined) usageError("--inventory is required");
-
-  const inventoryPath = path.resolve(inventoryArg);
   const runDir = path.resolve(cli.runDir ?? defaultRunDir());
   const eventsLogPath = cli.eventsLog === undefined ? undefined : path.resolve(cli.eventsLog);
   const reportPath = path.join(runDir, REPORT_FILE);
@@ -261,20 +282,33 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
   } catch (error) {
     fail(2, `error: cannot create run directory ${runDir}: ${describe(error)}`);
   }
-  const inventory = await loadInventory(inventoryPath);
-  const triage = await loadTriage(cli);
-  const standing = await loadStanding(cli);
-  // Absolute path on purpose: the SDK resolves it against the session
-  // directory before permission matching, so the workspace-relative edit
-  // allow (".state/**") covers it. Do not "fix" this to a relative path.
-  const prompt = RESEARCH_PROMPT(
-    reportPath,
-    inventoryPath,
-    inventory,
-    triage.full,
-    standing,
-    triage.mandates,
-  );
+
+  // A repair round (--resume) continues an existing session: the agent
+  // already holds the scope, standing, and triage context, so only the
+  // correction message is sent and the research inputs are not reloaded.
+  let prompt: string;
+  if (cli.resume === undefined) {
+    const inventoryArg = cli.inventory;
+    if (inventoryArg === undefined) usageError("--inventory is required");
+    const inventoryPath = path.resolve(inventoryArg);
+    const inventory = await loadInventory(inventoryPath);
+    const triage = await loadTriage(cli);
+    const standing = await loadStanding(cli);
+    // Absolute path on purpose: the SDK resolves it against the session
+    // directory before permission matching, so the workspace-relative edit
+    // allow (".state/**") covers it. Do not "fix" this to a relative path.
+    prompt = RESEARCH_PROMPT(
+      reportPath,
+      inventoryPath,
+      inventory,
+      triage.full,
+      standing,
+      triage.mandates,
+    );
+  } else {
+    if (cli.message === undefined) usageError("--resume requires --message");
+    prompt = cli.message;
+  }
 
   const abort = new AbortController();
   let expired = false;
@@ -290,7 +324,7 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
   try {
     await using opencode = await Promise.race([OpenCode.create(), deadline]);
 
-    let sessionID: string | undefined;
+    let sessionID: string | undefined = cli.resume;
     let searches = 0;
     // Tool success events carry no tool name, so match the call id against the
     // name from the input-start event.
@@ -379,16 +413,18 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
       return 3;
     }
 
-    const session = await Promise.race([
-      opencode.sessions.create({ agent: AGENT_ID, location: { directory: RUNNER_DIR } }),
-      deadline,
-    ]);
-    sessionID = session.id;
+    if (cli.resume === undefined) {
+      const session = await Promise.race([
+        opencode.sessions.create({ agent: AGENT_ID, location: { directory: RUNNER_DIR } }),
+        deadline,
+      ]);
+      sessionID = session.id;
+    }
 
     // V2 prompt returns once the inbox item is admitted; the run continues in
     // the background, so completion comes from the execution event below.
     await Promise.race([
-      opencode.sessions.prompt({ sessionID: session.id, text: prompt }, { signal: abort.signal }),
+      opencode.sessions.prompt({ sessionID: sessionID!, text: prompt }, { signal: abort.signal }),
       deadline,
     ]);
 
@@ -402,8 +438,10 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
     }
 
     // Search count first: a parseable report written without any search is
-    // still rejected, so a fabricated report cannot pass on shape alone.
-    if (searches === 0) {
+    // still rejected, so a fabricated report cannot pass on shape alone. A
+    // repair round may add no new searches; the validator re-checks evidence
+    // over the full events log instead.
+    if (searches === 0 && cli.resume === undefined) {
       process.stderr.write("agent performed no web search — report rejected\n");
       return 3;
     }
@@ -427,7 +465,7 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
         ok: true,
         searches,
         report: reportPath,
-        session: session.id,
+        session: sessionID!,
         elapsed_ms: Date.now() - startedAt,
       })}\n`,
     );

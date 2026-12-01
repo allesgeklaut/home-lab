@@ -38,6 +38,13 @@ prompt was tightened and later runs passed, including full `--notify` runs
 with alerts, standing findings, and dashboard-compatible publication. The
 07:00 cron now runs the successor.
 
+A rejected report is mechanical, not a judgment failure: the orchestrator
+re-prompts the same agent session with the exact validation errors (up to
+five repair rounds within the shared deadline), and the agent rewrites the
+report with its existing research context. The gate stays binary — only a
+fully revalidated report publishes, and an exhausted repair chain fails
+closed exactly like a single rejection.
+
 ## Flow
 
 1. **Collect** — importlib-loads `scripts/security-watch.py` and calls its

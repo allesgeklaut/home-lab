@@ -35,6 +35,12 @@ Real runs are launched without `EXA_API_KEY`/`OPENCODE_ENABLE_EXA` in the
 environment so the built-in websearch stays keyless. `--events-log` records
 every SDK event as JSONL; it is also the input for offline re-validation.
 
+A repair round continues the same agent session: `--resume <session id>
+--message <text>` re-prompts it with the exact validation errors and no
+research inputs. The session keeps its context, events append to the same
+log, and a round that adds no new searches is allowed (the validator owns
+the evidence check over the full events log).
+
 | Exit code | Meaning |
 | --- | --- |
 | 0 | ok |
