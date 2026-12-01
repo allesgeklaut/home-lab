@@ -350,6 +350,80 @@ test("a question no copy can attribute pushes exactly once (fail-open)", async (
   assert.equal(h1.pushes.length + h2.pushes.length, 1)
 })
 
+test("a copy that cannot resolve a question defers to the copy that can", async () => {
+  resetClaims()
+  const failing = makeHandlers({
+    getSession: async () => { throw new Error("lookup down") },
+  })
+  const owning = makeHandlers({
+    getSession: async () => ({ location: { directory: "/opt/stacks" }, title: "Owned" }),
+  })
+  const question = {
+    tool: "question",
+    sessionID: "sesA",
+    id: "call-race-1",
+    input: { questions: [{ question: "Q?" }] },
+  }
+  await failing.handlers.onQuestion(question)
+  await owning.handlers.onQuestion(question)
+  assert.equal(owning.pushes.length, 1) // the resolved owner claimed first
+  assert.equal(failing.pushes.length, 0) // deferred behind the lookup window
+  failing.advance(3_000)
+  assert.equal(failing.pushes.length, 0) // the claim was taken: no wrong-titled push
+})
+
+test("an unresolvable question pushes once, after the lookup window", async () => {
+  resetClaims()
+  const down = async () => { throw new Error("lookup down") }
+  const h1 = makeHandlers({ getSession: down })
+  const h2 = makeHandlers({ getSession: down })
+  const question = {
+    tool: "question",
+    sessionID: "sesA",
+    id: "call-race-2",
+    input: { questions: [{ question: "Q?" }] },
+  }
+  await h1.handlers.onQuestion(question)
+  await h2.handlers.onQuestion(question)
+  assert.equal(h1.pushes.length + h2.pushes.length, 0) // every copy deferred
+  h1.advance(3_000)
+  h2.advance(3_000)
+  assert.equal(h1.pushes.length + h2.pushes.length, 1) // fail-open, exactly once
+})
+
+test("a reply during the title lookup cancels the permission push", async () => {
+  const h = makeHandlers({
+    options: { permissionDelayMs: 1_000 },
+    getSession: () => new Promise(() => {}),
+  })
+  await h.handlers.onEvent(
+    event("permission.asked", { id: "p1", sessionID: "sesA", action: "shell", resources: [] }),
+  )
+  h.advance(1_000) // fire runs and suspends on the lookup
+  await h.handlers.onEvent(
+    event("permission.replied", { sessionID: "sesA", requestID: "p1", reply: "once" }),
+  )
+  h.advance(2_000) // the lookup deadline passes
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(h.pushes.length, 0)
+})
+
+test("session deletion during the title lookup cancels the permission push", async () => {
+  const h = makeHandlers({
+    options: { permissionDelayMs: 1_000 },
+    getSession: () => new Promise(() => {}),
+  })
+  await h.handlers.onEvent(event("session.inbox.enqueued", { sessionID: "sesA" }))
+  await h.handlers.onEvent(
+    event("permission.asked", { id: "p1", sessionID: "sesA", action: "shell", resources: [] }),
+  )
+  h.advance(1_000)
+  await h.handlers.onEvent(event("session.deleted", { sessionID: "sesA" }, null))
+  h.advance(2_000)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(h.pushes.length, 0)
+})
+
 test("a question push never swallows the finish push", async () => {
   resetClaims()
   const h = makeHandlers()

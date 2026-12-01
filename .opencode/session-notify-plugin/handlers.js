@@ -46,6 +46,7 @@ export function createHandlers({ options, publisher, deps }) {
   const lastQuestion = new Map() // sessionID -> last question push (ms)
   const failedAt = new Map() // sessionID -> last error push (ms)
   const pendingPermissions = new Map() // requestID -> { timer, sessionID }
+  const questionTimers = new Set() // deferred fail-open timers
   let disposed = false
   let inFlight = 0
   let overflowWarned = false
@@ -193,23 +194,22 @@ export function createHandlers({ options, publisher, deps }) {
     const sessionID = typeof data.sessionID === "string" ? data.sessionID : ""
     const requestID = typeof data.id === "string" && data.id !== "" ? data.id : null
     if (requestID !== null && pendingPermissions.has(requestID)) return
+    // The title lookup runs during the delay, not after it: a session this
+    // copy never saw named (it predates the load) is fetched for free, and a
+    // reply or deletion that lands during the lookup still cancels the push.
+    const titleLookup =
+      sessionID !== "" && typeof deps.getSession === "function" && !titles.has(sessionID)
+        ? withTimeout(deps.getSession(sessionID), SESSION_LOOKUP_TIMEOUT_MS).catch(() => undefined)
+        : undefined
+    const entry = { timer: undefined, sessionID }
     const fire = async () => {
+      const session = titleLookup === undefined ? undefined : await titleLookup
+      // The request may have been answered or its session deleted while the
+      // lookup was in flight: only a still-pending request pushes.
+      if (requestID !== null && pendingPermissions.get(requestID) !== entry) return
       if (requestID !== null) pendingPermissions.delete(requestID)
-      // A session this copy never saw created (it predates the load) can
-      // still be named: one bounded lookup during the delay.
-      if (
-        sessionID !== "" &&
-        typeof deps.getSession === "function" &&
-        !titles.has(sessionID)
-      ) {
-        try {
-          const session = await withTimeout(deps.getSession(sessionID), SESSION_LOOKUP_TIMEOUT_MS)
-          if (typeof session?.title === "string" && session.title.trim() !== "") {
-            touch(titles, sessionID, session.title)
-          }
-        } catch {
-          // An unnamed session pushes with the generic title.
-        }
+      if (session !== undefined && typeof session.title === "string" && session.title.trim() !== "") {
+        touch(titles, sessionID, session.title)
       }
       const action = typeof data.action === "string" && data.action !== "" ? data.action : "permission"
       const patterns = Array.isArray(data.resources)
@@ -226,12 +226,12 @@ export function createHandlers({ options, publisher, deps }) {
     }
     // Without a request id there is nothing to cancel, so do not wait.
     if (options.permissionDelayMs <= 0 || requestID === null) {
-      fire()
+      void fire()
       return
     }
-    const timer = setTimeoutFn(fire, options.permissionDelayMs)
-    if (typeof timer?.unref === "function") timer.unref()
-    pendingPermissions.set(requestID, { timer, sessionID })
+    entry.timer = setTimeoutFn(fire, options.permissionDelayMs)
+    if (typeof entry.timer?.unref === "function") entry.timer.unref()
+    pendingPermissions.set(requestID, entry)
   }
 
   const cancelPermission = (requestID) => {
@@ -254,6 +254,7 @@ export function createHandlers({ options, publisher, deps }) {
     if (disposed || !options.events.question) return
     if (event?.tool !== "question") return
     const sessionID = typeof event.sessionID === "string" ? event.sessionID : ""
+    const canResolve = sessionID !== "" && typeof deps.getSession === "function"
     // Ownership first: the question hook reaches every loaded copy, but only
     // the copy of the session's own location may push — otherwise the push
     // would carry the wrong project name (or, under per-location options,
@@ -261,7 +262,7 @@ export function createHandlers({ options, publisher, deps }) {
     // @opencode/plugin execute.before declarations): the registry decides,
     // with one bounded lookup for sessions the registry never saw.
     let owner = sessionID !== "" ? locations.get(sessionID) : undefined
-    if (owner === undefined && sessionID !== "" && typeof deps.getSession === "function") {
+    if (owner === undefined && canResolve) {
       try {
         const session = await withTimeout(deps.getSession(sessionID), SESSION_LOOKUP_TIMEOUT_MS)
         if (typeof session?.location?.directory === "string") {
@@ -271,7 +272,8 @@ export function createHandlers({ options, publisher, deps }) {
           touch(titles, sessionID, session.title)
         }
       } catch {
-        // Undetermined: the push below stays fail-open, once, via the claim.
+        // Undetermined: the deferred fail-open below pushes only if no
+        // other copy resolves the session in the meantime.
       }
     }
     if (owner !== undefined && owner !== deps.directory) return
@@ -290,16 +292,32 @@ export function createHandlers({ options, publisher, deps }) {
     const claimKey = callID !== null ? `question:${callID}` : `question:${sessionID}:${header}${text}`
     // Questions rate-limit among themselves only; they never open the
     // quiet window that gates idle and interrupt pushes.
-    if (sessionID !== "" && now() - (lastQuestion.get(sessionID) ?? 0) < options.quietMs) return
-    if (!claim(claimKey)) return
-    if (sessionID !== "") touch(lastQuestion, sessionID, now())
-    void push({
-      kind: "question",
-      title: `${project()} · ${titleOf(sessionID, "question")}`,
-      message: `${header}${text}${more}`,
-      priority: 4,
-      tags: ["❓"],
-    })
+    const deliver = () => {
+      if (disposed) return
+      if (sessionID !== "" && now() - (lastQuestion.get(sessionID) ?? 0) < options.quietMs) return
+      if (!claim(claimKey)) return
+      if (sessionID !== "") touch(lastQuestion, sessionID, now())
+      void push({
+        kind: "question",
+        title: `${project()} · ${titleOf(sessionID, "question")}`,
+        message: `${header}${text}${more}`,
+        priority: 4,
+        tags: ["❓"],
+      })
+    }
+    if (owner === undefined && canResolve) {
+      // A copy that could not resolve the session's location must not beat
+      // the copies that can: give them the lookup window to claim first,
+      // then push only if nobody did.
+      const timer = setTimeoutFn(() => {
+        questionTimers.delete(timer)
+        deliver()
+      }, SESSION_LOOKUP_TIMEOUT_MS + 500)
+      if (typeof timer?.unref === "function") timer.unref()
+      questionTimers.add(timer)
+      return
+    }
+    deliver()
   }
 
   const handle = async (event) => {
@@ -407,6 +425,8 @@ export function createHandlers({ options, publisher, deps }) {
     disposed = true
     for (const pending of pendingPermissions.values()) clearTimeoutFn(pending.timer)
     pendingPermissions.clear()
+    for (const timer of questionTimers) clearTimeoutFn(timer)
+    questionTimers.clear()
   }
 
   return { onEvent, onQuestion, dispose }

@@ -57,9 +57,10 @@ permission delay). The kind rides on the emoji and the body:
 - **Questions** (the built-in `question` tool, via the `execute.before` tool
   hook) notify immediately with the question text, one per session per
   `quietMs`, deduplicated across loaded copies by the tool call id. Only the
-  session's own location may push; a session whose location no copy can
-  resolve (registry miss and a failed lookup) is pushed once by the first
-  copy that sees the question — a rare, documented fail-open.
+  session's own location may push; a copy that cannot resolve the session's
+  location defers past the lookup window and pushes only if no copy that
+  could resolve it did — a rare, documented fail-open that never beats a
+  correctly attributed push.
 - Subagent runs never notify: the parent session reports the whole turn.
 - Each event notifies exactly once: only the plugin instance of the event's
   own location handles it, and per-session bookkeeping (locations, titles,
