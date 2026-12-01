@@ -470,8 +470,13 @@ class RunnerSession:
         return summary
 
     def repair(self, message: str) -> dict:
-        self._process.stdin.write(json.dumps({"text": message}) + "\n")
-        self._process.stdin.flush()
+        try:
+            self._process.stdin.write(json.dumps({"text": message}) + "\n")
+            self._process.stdin.flush()
+        except OSError:
+            # A dead child is reported by the informative EOF path in
+            # _read_turn, not as a bare BrokenPipeError.
+            pass
         return self._read_turn()
 
     def _wait(self) -> int:
@@ -515,10 +520,12 @@ def run_runner(
         for key, value in os.environ.items()
         if key not in {"EXA_API_KEY", "OPENCODE_ENABLE_EXA"}
     }
-    # The embedded host must not inherit the user's opencode instance: point
-    # its XDG homes at runner-private directories so the security agent loads
-    # only runner/opencode.json (its agent, provider, and websearch pool) and
-    # never the host's MCP servers, plugins, or shared data.
+    # The embedded host must not inherit the user's opencode instance: its
+    # XDG homes point at runner-private directories (global config and all
+    # data/state/cache paths), and the runner additionally creates the host
+    # with project-config discovery disabled, loading only
+    # runner/opencode.json. The host repo's /opt/stacks/opencode.json - its
+    # MCP servers, plugins, and providers - never loads into the runner.
     xdg = RUNNER_DIR / ".state" / "xdg"
     for name in ("config", "data", "state", "cache"):
         (xdg / name).mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1784,7 +1791,7 @@ def run(
             f"scope: {len(final_ids)}/{len(mapped.inventory.components)}; "
             f"source errors: {len(collected.checks.get('errors', []))}; "
             f"Dependabot new: {len(new_branches)}; "
-            f"repair rounds: {summary.get('repairs', 0) if isinstance(summary, dict) else 0}; "
+            f"repair rounds: {repairs}; "
             f"notification: {'requested' if send_notifications else 'manual'}"
         )
         return 2 if partial else 0

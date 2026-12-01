@@ -317,7 +317,21 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
   });
 
   try {
-    await using opencode = await Promise.race([OpenCode.create(), deadline]);
+    await using opencode = await Promise.race([
+      OpenCode.create({
+        // Isolation: project-config discovery is off and only the runner's
+        // own opencode.json loads explicitly. Discovery would otherwise walk
+        // up to the repo root and load the host's /opt/stacks/opencode.json -
+        // its MCP servers and plugins then run inside this process. The XDG
+        // homes set by the orchestrator keep the global config and all
+        // data/state/cache paths private as well.
+        config: {
+          project: false,
+          file: path.join(RUNNER_DIR, "opencode.json"),
+        },
+      }),
+      deadline,
+    ]);
 
     let sessionID: string | undefined;
     let searches = 0;
@@ -476,11 +490,14 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
           message = undefined;
         }
         if (typeof message !== "string" || message === "") continue;
+        // Arm the completion resolver before prompting: a turn that ends
+        // before the prompt call resolves must still settle this promise.
+        const repairedFinish = nextFinish();
         await Promise.race([
           opencode.sessions.prompt({ sessionID: sessionID!, text: message }, { signal: abort.signal }),
           deadline,
         ]);
-        const repaired = await Promise.race([nextFinish(), deadline]);
+        const repaired = await Promise.race([repairedFinish, deadline]);
         if (expired) fail(4, `deadline exceeded after ${cli.deadlineSeconds}s`);
         if (repaired.status !== "succeeded") {
           const detail =

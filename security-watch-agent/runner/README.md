@@ -47,9 +47,12 @@ session and owns no repair policy.
 
 The orchestrator launches the runner with `XDG_CONFIG_HOME`,
 `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME` under
-`runner/.state/xdg/`, so the embedded host loads only `runner/opencode.json`
-(its agent, provider, and websearch pool) and never the user's global
-config: no host MCP servers, plugins, or shared opencode data.
+`runner/.state/xdg/` (global config and all data paths private), and the
+runner creates its embedded host with project-config discovery disabled,
+loading only `runner/opencode.json` explicitly. The host repo's
+`/opt/stacks/opencode.json` — MCP servers, plugins, providers — never
+loads into the runner process, and the agent receives no host AGENTS.md
+instructions.
 
 | Exit code | Meaning |
 | --- | --- |
