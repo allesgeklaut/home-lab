@@ -543,7 +543,7 @@ def run_runner(
         command += ["--standing", str(standing_path)]
     if triage_path is not None:
         command += ["--triage", str(triage_path)]
-    log = (run_dir / "runner.log").open("wb")
+    log = (run_dir / "runner.log").open("w", encoding="utf-8")
     try:
         process = subprocess.Popen(
             command,
@@ -552,6 +552,7 @@ def run_runner(
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=log,
+            text=True,
         )
     except OSError as error:
         log.close()

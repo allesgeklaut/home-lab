@@ -368,6 +368,8 @@ def test_runner_command_environment_and_isolation(
 
     assert session.summary["searches"] == 3
     assert captured["cwd"] == orchestrate.RUNNER_DIR
+    # The turn protocol speaks text; binary pipes crash the repair round.
+    assert captured["text"] is True
     environment = captured["env"]
     assert "EXA_API_KEY" not in environment
     assert "OPENCODE_ENABLE_EXA" not in environment
