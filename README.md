@@ -123,9 +123,9 @@ agent ID in `/opt/secrets/security-watch.json`.
 Reports and delivery state are private files in
 `~/.local/state/security-watch/` (directory `0700`, files `0600`):
 
-- `latest.json` — last validated report, inventory, coverage, source checks,
-  original assessments (including not-affected evidence), and usage.
-- `latest.md` — readable current briefing, including not-affected evidence.
+- `latest.json` — last validated report: findings with derived evidence, the
+  raw collected inventory, advisory checks, scope, alert state, and usage.
+- `latest.md` — readable current briefing.
 - `reports/*.json` and `reports/*.md` — dated reports, retained for 30 days.
 - `notified.json` — successfully delivered finding fingerprints; manual reports
   do not consume alerts, and failed deliveries remain retryable.
@@ -143,73 +143,31 @@ Reports and delivery state are private files in
   like the dated reports.
 - `last-run.log` — output of the scheduled run, overwritten each run.
 
-Research input is compacted without changing the local archive: previous
-findings are sent as briefs (identity, status, priority, confidence, installed
-and fixed versions, sources and not-rechecked state; incident records retain
-affected/reason context), post-research resolution metadata is omitted from the
-model input, and KEV candidates are filtered to inventory-related products with
-an explicit omitted count and a heuristic-coverage caveat. The full inventory,
-previous findings and raw advisory checks remain in the JSON report. Omitted KEV
-rows are not evidence of absence.
+Research input is built per run: the mandated news queries, the full
+sanitized component list as triage reference, and standing items as full
+snapshots. The agent can only append a component to the run scope when news
+evidence explicitly names it; it can never remove or rewrite scope entries.
+The full inventory and raw advisory checks stay in the JSON report.
 
-Each report also includes a deterministic OSV coverage summary separate from
-findings: inventory IDs, queried package-version pairs (a query count, not a
-component count), model-reported checked components, historical findings not
-rechecked, raw OSV match receipts (including those without an accepted current
-assessment), and grouped component/package/version advisories. The
-"without an accepted assessment" count is scoped by component, advisory and
-installed version because package name is not part of the model finding
-contract; an assessment for one version does not mark another version reviewed,
-and an unknown installed version marks none. These upstream package matches
-have unverified applicability and never create alerts or confirmed findings.
-The summary is computed locally from existing OSV receipts; it performs no
-extra search.
+Each report also includes the deterministic OSV/CISA collection results
+separate from findings (`advisory_checks`): queried package-version pairs, raw
+OSV match receipts, and grouped component/package/version advisories. These
+upstream package matches have unverified applicability and never create alerts
+or confirmed findings; the summary is computed locally from the collection
+receipts and performs no extra search.
 
-Each validated, high-confidence resolution is handled independently; an
-unrelated rejected research claim does not keep it open. Carried findings also
-receive conservative package reconciliation: exact distro package revisions are
-compared with previously confirmed, high-confidence fixes; Python/npm findings
-require authoritative OSV package identities and explicit successful query
-receipts for the exact current versions. Multi-package advisories require every
-listed package to be fixed or explicitly absent in a successful runtime probe;
-missing inventory alone does not prove absence. Supported, closed OSV ECOSYSTEM
-ranges can prove an individual advisory fixed even while other package advisories
-remain. A match to the advisory or any listed alias always blocks clearing.
-Unsupported or open ranges remain unresolved. For single-package records with
-no ranges, the older path still requires a changed version meeting the recorded
-fix and zero OSV matches for that package.
-Missing or ambiguous evidence never clears a finding. A rejected research
-claim on the same finding still blocks a model-derived not-affected dismissal,
-but measured package evidence (distro revisions, OSV receipts, runtime probes)
-is independent of research claims and can clear the finding on its own.
-These resolutions appear in the report;
-unverified carry-over items are separated under **Historical findings** as a
-review backlog, not current action instructions. Versions, priority, rationale
-and advice there are explicitly historical; original evidence stays in JSON.
+Standing findings persist in `standing.json` and are re-verified by every
+run; an item is cleared only after a successful re-check shows no match.
+Alert fingerprints are component-and-title keys, so a renamed finding alerts
+again as changed rather than being silently merged.
 
-Incident identity normalization uses only allowlisted, exact incident-specific
-source URLs (currently the October 21 LiteLLM incident's official report and
-Datadog analysis). Renamed findings citing those sources share a notification
-identity; delivered legacy keys are migrated on the next run. Generic recap
-articles, similar titles and unknown sources are never merged heuristically.
-Normalization does not dismiss an incident or prove deployment applicability;
-material changes still alert. Research input requests affected artifact evidence
-and canonical incident citations without changing the dedicated agent settings.
-
-For Paperless advisories absent from OSV, an allowlisted fallback reads the
-official `paperless-ngx/paperless-ngx` repository advisory API. It validates the
-published advisory ID/source and requires the expected running image plus a
-runtime-probed application version strictly newer than every listed patched
-version. Unknown versions, complex patch ranges, exact boundary equality, or
-conflicting assessments remain unresolved. This handles repository-only GHSAs
-without assuming a global-index 404 means the advisory does not exist.
-
-Runs **daily at 07:00 Europe/Vienna** from the existing user crontab; the daily
-server-health entry runs at 06:30. The command is
-`/usr/bin/python3 -S /opt/stacks/scripts/security-watch.py --notify`, redirecting
-output to `~/.local/state/security-watch/last-run.log`. To disable it, remove
-only the security-watch entry with `crontab -e`. Live inventory, findings and
-delivery records stay in private runtime state, never in this repository.
+Runs **daily at 07:00 Europe/Vienna** from the user crontab; the daily
+server-health entry runs at 06:30. The installed command is the successor
+(`security_watch.orchestrate --notify`, launched keyless with
+`EXA_API_KEY`/`OPENCODE_ENABLE_EXA` stripped), redirecting output to
+`~/.local/state/security-watch/last-run.log`. To disable it, remove only the
+security-watch entry with `crontab -e`. Live inventory, findings and delivery
+records stay in private runtime state, never in this repository.
 
 ### Remote inventory over existing SSH
 
@@ -243,9 +201,9 @@ the runner never automatically accepts them.
 Only the sanitized result goes to research, never SSH targets, usernames,
 connection stderr or credentials. Remote containers use IDs such as `nas:app`;
 remote distro packages use `host:nas:openssl`, retaining each host's distro
-context. An unreachable host remains a coverage gap and makes the research run
-partial (exit `2`, with a failure notice when `--notify` is enabled). To opt out
-of remote collection, remove `remote_hosts_file` from the configuration.
+context. An unreachable host remains a coverage gap and becomes a partial-run
+signal and limitation in the report. To opt out of remote collection, remove
+`remote_hosts_file` from the configuration.
 
 ### Scope and safeguards
 
@@ -254,54 +212,31 @@ of remote collection, remove `remote_hosts_file` from the configuration.
   raw configuration, private registry domains, IP addresses or host paths.
 - Runtime binary/Python/npm versions are preferred. Image tags/labels are marked
   as hints; inherited Ubuntu/uv labels must not masquerade as app versions.
-  Tool requirement pins are explicitly marked as declared, not runtime verified.
 - Unknown exposure is not assumed private. Cloudflare Access is context, not
   proof that a vulnerability is fixed or irrelevant.
 - Host package assessment requires distro-aware research because of backports.
-  The script only reads the local apt cache; it does not refresh or upgrade it.
-- This is **not a full image or transitive-dependency scan**. Unconfigured hosts, custom
-  app dependencies and unexamined components remain explicit coverage gaps.
-  Existing Dependabot checks remain complementary.
-- Findings require source URLs observed in actual search/advisory results.
-  The prompt requires exact copies; one unretrieved extra URL rejects the whole
-  claim. A currently supplied OSV match may accept the exact global
-  `https://github.com/advisories/<GHSA>` URL for the same component, advisory
-  and observed version; it is mapped to the OSV URL and recorded in the report,
-  and the GitHub page is not fetched. Repository security URLs and NVD links are
-  not broadly allowlisted. Rejected claims retain bounded public
-  `supplied_sources`/`unmatched_sources` diagnostics only. These citations
-  establish provenance, not a guarantee that an LLM interpreted them correctly.
-  Review urgent advice against the original advisory.
-- Application package/version matches are conservatively classified `possible`,
-  even if the model claims `confirmed`: installed metadata cannot establish use
-  of an affected transport, parser, build type or code path. These can still
-  generate update recommendations, not claims of confirmed exploitability.
-- A bad individual assessment is excluded, recorded in limitations, and cannot
-  alert or dismiss a prior issue. If any are excluded, the model's summary is
-  replaced with a factual partial-report notice and the run returns `2`. Sound
-  findings can still notify; a completely invalid report is rejected outright.
-- Repeated unchanged source errors and rejected claims remain in the local
-  report and still return `2`, but `--notify` pushes only new/changed coverage
-  issues. Delivery state is recorded only after a successful notification;
-  manual runs and failed deliveries do not consume it.
-- Omitted prior findings remain marked not rechecked. A model-derived dismissal
-  still requires high confidence and a researched component; a rejected claim
-  on the same component/advisory blocks it. Unrelated source failures or
-  rejected claims do not dismiss or block other findings. A failed run returns
-  exit code `2` and, with `--notify`, sends a failure alert rather than an
-  all-clear message.
-- Explicit high-confidence resolutions apply only to researched components;
-  unrelated coverage gaps do not block them. A rejected claim on the same
-  component/advisory blocks a model-derived dismissal, but measured package
-  evidence can still resolve it.
-- Pushes summarize up to eight findings and explicitly count any additional
-  ones; the complete briefing stays local rather than being silently truncated.
-- A lock prevents concurrent research runs. A 30-minute deadline bounds the
-  whole run; the research API timeout is 20 minutes. Advisory requests have one retry; paid research POSTs have none
-  because a timed-out request may still be running/billed remotely.
-- `max_tokens` limits individual completions, not total hosted tool costs.
-  The prompt asks for at most eight focused searches; that is a soft limit,
-  **not a hard spending cap**. Search executions and token usage are recorded.
+  The collector only reads the local apt cache; it does not refresh or upgrade
+  it.
+- This is **not a full image or transitive-dependency scan**. Unconfigured hosts,
+  custom app dependencies and unexamined components remain explicit coverage
+  gaps. Existing Dependabot checks remain complementary.
+- Findings require source URLs copied exactly from actual search results; the
+  report contract rejects any citation the run's evidence ledger does not
+  contain. These citations establish provenance, not a guarantee that the model
+  interpreted them correctly. Review urgent advice against the original
+  advisory.
+- Evidence IDs are derived locally from the cited URLs against the run's event
+  log; nothing the model writes about evidence is trusted.
+- Validation is fail-closed: a report that breaks the contract publishes
+  nothing and sends no alerts, and the previous state stays live. Failed runs
+  exit nonzero and, with `--notify` enabled, send a failure notice rather than
+  an all-clear.
+- Delivery state is recorded only after a successful notification; runs without
+  `--notify` and failed deliveries do not consume it, and unchanged findings
+  do not re-alert.
+- A lock prevents concurrent runs; the configured one-hour deadline bounds the
+  runner. The researcher is a local model using keyless built-in websearch — no
+  paid API and no per-search budget is involved.
 
 ## Dotfiles
 
