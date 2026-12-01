@@ -8,7 +8,6 @@ validated component attribution used for coverage checks.
 
 from __future__ import annotations
 
-import os
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -80,16 +79,6 @@ def clean_text(value: object, limit: int) -> str:
     return text[:limit]
 
 
-def redact_text(value: object, limit: int) -> str:
-    """Bound text and remove the live API key if it appears."""
-
-    text = clean_text(value, limit)
-    key = os.environ.get("MISTRAL_API_KEY")
-    if key:
-        text = text.replace(key, "[REDACTED]")
-    return text
-
-
 def normalize_url(raw: object) -> str | None:
     """Return the canonical Pydantic ``HttpUrl`` string, or None.
 
@@ -135,33 +124,12 @@ def normalize_url(raw: object) -> str | None:
     return canonical
 
 
-class SearchBudgetExceeded(RuntimeError):
-    """The ledger's search budget is exhausted, including in-flight calls."""
-
-    def __init__(self, max_calls: int) -> None:
-        self.max_calls = max_calls
-        super().__init__(f"search budget exhausted (max {max_calls} calls per run)")
-
-
-@dataclass
-class SearchReservation:
-    """One reserved search call that must be settled exactly once."""
-
-    query: str
-    _ledger: EvidenceLedger = field(repr=False)
-    component_id: str | None = None
-    _settled: bool = field(default=False, repr=False)
-
-
 class EvidenceLedger:
-    """Per-run or per-turn search evidence and search-budget authority.
+    """Per-run search evidence reconstructed from the runner's events log.
 
-    The ledger is shared by every runtime for a run or hosted turn. A search
-    call reserves budget before its first await, so concurrent tool calls
-    cannot all pass a limit check and then exceed the cap. Reservations are
-    settled exactly once as evidence, empty, or error. Cancellation settles the
-    reservation as an error and still consumes budget, so a cancelled paid call
-    cannot be retried for free.
+    The ledger is the only provenance source: every evidence ID and URL in a
+    report must resolve to a result recorded here, and attempts record the
+    component attribution used for coverage checks.
     """
 
     def __init__(self) -> None:
@@ -171,7 +139,6 @@ class EvidenceLedger:
         self.successful_calls = 0
         self.empty_calls = 0
         self.failed_calls = 0
-        self._in_flight = 0
         self._lock = threading.RLock()
 
     @property
@@ -179,107 +146,6 @@ class EvidenceLedger:
         """Completed search attempts, including empty and failed ones."""
         with self._lock:
             return len(self.attempts)
-
-    @property
-    def in_flight_calls(self) -> int:
-        """Reserved calls that have not been settled yet."""
-        with self._lock:
-            return self._in_flight
-
-    @property
-    def budget_used(self) -> int:
-        """Completed attempts plus in-flight reservations."""
-        with self._lock:
-            return len(self.attempts) + self._in_flight
-
-    def remaining(self, max_calls: int) -> int:
-        """Budget left after completed attempts and in-flight reservations."""
-        with self._lock:
-            return max(0, max_calls - len(self.attempts) - self._in_flight)
-
-    def reserve_search(
-        self,
-        query: str,
-        max_calls: int,
-        *,
-        component_id: str | None = None,
-    ) -> SearchReservation:
-        """Atomically reserve one call before any backend await.
-
-        Raises ``SearchBudgetExceeded`` when completed attempts plus in-flight
-        reservations already reach ``max_calls``.
-        """
-
-        query_text = clean_text(query, MAX_QUERY_CHARS)
-        if not query_text:
-            raise ValueError("search query is empty")
-        with self._lock:
-            if len(self.attempts) + self._in_flight >= max_calls:
-                raise SearchBudgetExceeded(max_calls)
-            self._in_flight += 1
-        return SearchReservation(
-            query=query_text,
-            component_id=component_id,
-            _ledger=self,
-        )
-
-    def complete_reservation(
-        self,
-        reservation: SearchReservation,
-        results: Sequence[SearchResult],
-    ) -> list[EvidenceItem]:
-        """Settle a reservation with the backend's results.
-
-        If recording the results fails, the call is still counted as a failed
-        attempt so the reservation cannot free budget after a paid call.
-        """
-
-        with self._lock:
-            self._claim_locked(reservation)
-            try:
-                recorded = self._record_success_locked(
-                    reservation.query,
-                    results,
-                    component_id=reservation.component_id,
-                )
-            except Exception:
-                self._record_failure_locked(
-                    reservation.query,
-                    "failed to record search results",
-                    component_id=reservation.component_id,
-                )
-                raise
-            finally:
-                self._in_flight -= 1
-            return recorded
-
-    def fail_reservation(self, reservation: SearchReservation, error: object) -> None:
-        """Settle a reservation as a failed attempt."""
-
-        with self._lock:
-            self._claim_locked(reservation)
-            self._in_flight -= 1
-            self._record_failure_locked(
-                reservation.query,
-                error,
-                component_id=reservation.component_id,
-            )
-
-    def cancel_reservation(
-        self,
-        reservation: SearchReservation,
-        reason: object = "search call was cancelled",
-    ) -> None:
-        """Settle a cancelled reservation as a failed, budget-consuming call."""
-
-        self.fail_reservation(reservation, reason)
-
-    def _claim_locked(self, reservation: SearchReservation) -> None:
-        if reservation._ledger is not self:
-            raise RuntimeError("search reservation belongs to a different ledger")
-        if reservation._settled:
-            raise RuntimeError("search reservation was already settled")
-        reservation._settled = True
 
     @property
     def evidence(self) -> tuple[EvidenceItem, ...]:
@@ -312,10 +178,10 @@ class EvidenceLedger:
         *,
         component_id: str | None = None,
     ) -> list[EvidenceItem]:
-        """Record a completed call directly, without a reservation.
+        """Record one completed search call.
 
-        Used by fixtures and tests. Runtime searches use ``reserve_search`` and
-        ``complete_reservation`` so the budget check happens before the await.
+        The runner validator's reconstruction calls this for every search in
+        the events log; tests use it directly.
         """
 
         with self._lock:
@@ -424,52 +290,3 @@ class EvidenceLedger:
                 for attempt in self.attempts
                 if attempt.outcome == "evidence" and attempt.component_id
             }
-
-    @property
-    def attempted_component_ids(self) -> set[str]:
-        """Components with any completed search attempt, including failures."""
-
-        with self._lock:
-            return {
-                attempt.component_id
-                for attempt in self.attempts
-                if attempt.component_id
-            }
-
-    def snapshot(self) -> dict[str, object]:
-        with self._lock:
-            return {
-                "calls": len(self.attempts),
-                "in_flight_calls": self._in_flight,
-                "budget_used": len(self.attempts) + self._in_flight,
-                "successful_calls": self.successful_calls,
-                "empty_calls": self.empty_calls,
-                "failed_calls": self.failed_calls,
-                "searched_component_ids": sorted(self.successful_component_ids),
-                "attempted_component_ids": sorted(self.attempted_component_ids),
-                "attempts": [attempt.as_dict() for attempt in self.attempts],
-                "evidence": [item.as_dict() for item in self.evidence],
-            }
-
-
-class LedgerRegistry:
-    """Per-turn ledgers for a long-lived hosted agent process.
-
-    Local CLI runs use one explicit ledger and register it for their session.
-    A future hosted inventory binding can use this registry so evidence from
-    one turn is never visible to another turn. It is in-memory only and is not
-    durable deployment state.
-    """
-
-    def __init__(self) -> None:
-        self._ledgers: dict[tuple[str, str], EvidenceLedger] = {}
-        self._lock = threading.Lock()
-
-    def for_turn(self, session_id: str, turn_id: str) -> EvidenceLedger:
-        key = (session_id, turn_id)
-        with self._lock:
-            ledger = self._ledgers.get(key)
-            if ledger is None:
-                ledger = EvidenceLedger()
-                self._ledgers[key] = ledger
-            return ledger

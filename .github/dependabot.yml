@@ -29,8 +29,8 @@ updates:
       timezone: "Europe/Vienna"
   # security-watch-agent/runner: the @opencode/sdk pin. Bun projects use the
   # "bun" ecosystem value with the text bun.lock (not "npm"). No deployment on
-  # merge: the runner executes via the npx-cached bun, so a merged bump applies
-  # on the next local `bun install` and verified re-run.
+  # merge: the runner executes via the user-level bun at ~/.bun/bin/bun, so a
+  # merged bump applies on the next local `bun install` and verified re-run.
   - package-ecosystem: "bun"
     directory: "/security-watch-agent/runner"
     schedule:

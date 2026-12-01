@@ -81,60 +81,44 @@ See [setup, restricted SMART permissions and tests](scripts/server-health.md).
 
 ## Security watch
 
-An independent SDK-based successor is being developed in
-[`security-watch-agent/`](security-watch-agent/README.md). Its next stage is an
-OpenCode SDK runner: an in-process host, keyless built-in web search
-(`provider: "random"`), the local `qwen3.8-flash-next` as the researcher, and
-fail-closed report checks. The offline-tested agent contract is retained. It
-does not replace or change the scheduled watcher described below.
+The scheduled daily watcher is the keyless SDK successor in
+[`security-watch-agent/`](security-watch-agent/README.md): it collects the
+inventory through the legacy script's collection functions, triages the day's
+security news against the full component list with a local OpenCode SDK runner
+(`qwen3.8-flash-next`, built-in keyless websearch), re-verifies standing
+findings, validates the report fail-closed against a reconstructed evidence
+ledger, publishes dashboard-compatible state, and notifies via ntfy. It owns
+the 07:00 cron.
 
-`scripts/security-watch.py` is a standard-library-only Python security briefing
-runner. It inventories the **main host and configured SSH hosts**, queries OSV for selected npm/Python
-versions and CISA's known-exploited catalog, then asks a dedicated Mistral Studio
-web-search agent to research applicability and supply-chain incidents. It never
-patches anything, changes containers, or executes model-generated commands. Each
-run also fetches the repository's `dependabot/*` remote branches (scoped refspec;
-no working-tree changes) so pending image-update PRs are listed in the report and
-announced in the ntfy summary.
+`scripts/security-watch.py` is the retired legacy watcher, kept as the
+collection library the successor imports. It is standard-library-only Python:
+it inventories the **main host and configured SSH hosts**, queries OSV for
+selected npm/Python versions, fetches CISA's known-exploited catalog and the
+repository's `dependabot/*` remote branches (scoped refspec; no working-tree
+changes), and delivers ntfy notifications. It never patched anything, changed
+containers, or executed model-generated commands. Its Mistral Studio research
+and report-merge stages are retired.
 
-### Legacy watcher status
+### Legacy watcher (retired)
 
-`scripts/security-watch.py` is the legacy scheduled watcher and remains the
-production path. The `security-watch-agent/` SDK successor is separate and does
-not replace or change it.
+`scripts/security-watch.py` is no longer scheduled; the 07:00 cron runs the
+successor. The legacy research commands and `--setup-agent` are retired: they
+mutate the decommissioned Mistral Studio agent and would overwrite the
+successor's published state. Collection-only commands remain supported for
+debugging:
 
 ```bash
 # Sanitized local/SSH inventory: no LLM/API calls, API-key reads, or alerts
 python3 -S scripts/security-watch.py --inventory
 
-# Create/reconcile only the dedicated agent after editing its tracked settings
-python3 -S scripts/security-watch.py --setup-agent
-
-# Manual research report, without notifications
-python3 -S scripts/security-watch.py
-
-# Research and notify about new/changed findings, coverage issues, and failures
-python3 -S scripts/security-watch.py --notify
-
 # Offline tests; no credentials, network, or live container changes
 python3 -S -B -m unittest discover -s scripts -p test_security_watch.py -v
 ```
 
-Settings live in `scripts/security-watch.json`; the agent's instructions live in
-`scripts/security-watch-prompt.txt`. After changing the model, prompt, token limit,
-or response settings, run `--setup-agent` to apply them to **this agent only**.
-Normal runs verify its configuration before using it. Other Studio agents are
-not modified. The runner reads `MISTRAL_API_KEY` from `/opt/secrets/mistral.env`
-and stores its agent ID in `/opt/secrets/security-watch.json`; the key is never
-included in prompts or logs. Conversations use `store: false` (no saved Mistral
-conversation history; this is not a promise about all provider logging).
-
-The model is pinned to **`mistral-large-4`** (low reasoning, 65,536-token
-completion limit, no automatic or price-changing fallback). The agent returns
-JSON as plain text so hosted search remains available; reports are validated
-locally against the expected fields, classifications, observed versions and
-source URLs. Avoid `latest` aliases: the API's deprecation fields can lag the
-published [lifecycle notices](https://docs.mistral.ai/inference/model-lifecycle).
+Settings live in `scripts/security-watch.json`; the retired agent's
+instructions live in `scripts/security-watch-prompt.txt`. The retired research
+path read `MISTRAL_API_KEY` from `/opt/secrets/mistral.env` and stored its
+agent ID in `/opt/secrets/security-watch.json`.
 
 Reports and delivery state are private files in
 `~/.local/state/security-watch/` (directory `0700`, files `0600`):
@@ -151,6 +135,12 @@ Reports and delivery state are private files in
   state.
 - `dependabot.json` — Dependabot update branches already announced; same
   delivery semantics (manual runs do not consume them, failures retry).
+- `standing.json` — standing findings re-verified every run; cleared only
+  after a successful re-check shows no match.
+- `inventory.json` — committed inventory baseline for new/changed-component
+  scope.
+- `runs/<stamp>/` — per-run artifacts (scope, report, events log), retained
+  like the dated reports.
 - `last-run.log` — output of the scheduled run, overwritten each run.
 
 Research input is compacted without changing the local archive: previous

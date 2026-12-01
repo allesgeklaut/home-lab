@@ -275,6 +275,7 @@ Its live mode used the paid Mistral API with `MISTRAL_API_KEY` from
 `/opt/secrets/mistral.env`, pinned at `mistralai-agents==1.1.3`.
 
 The legacy watcher `scripts/security-watch.py` remains in place only as the
-collection/OSV/CISA/Dependabot library imported by the orchestrator. Its
-Mistral research, report merge/reconciliation, and notification code are
-decommissioned: since the cron switch nothing schedules or calls them.
+library imported by the orchestrator: its collection/OSV/CISA/Dependabot
+functions and its `notify` ntfy transport. Its Mistral research and report
+merge/reconciliation code is decommissioned; nothing schedules or calls it
+since the cron switch.

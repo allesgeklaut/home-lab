@@ -1,7 +1,7 @@
 [project]
 name = "security-watch-agent"
 version = "0.1.0"
-description = "Focused Security Watch agent built on the Mistral Agents SDK"
+description = "Daily security-watch orchestration with a fail-closed report contract"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 dependencies = [

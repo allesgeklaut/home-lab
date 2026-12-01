@@ -42,6 +42,7 @@ MAX_COMPONENTS = 50
 COVERAGE_ISSUE_LIMIT = 200
 NTFY_BYTE_LIMIT = 3500
 REPORT_STAMP = re.compile(r"\d{8}T\d{12}Z\.(?:json|md)\Z")
+RUN_STAMP = re.compile(r"\d{8}T\d{12}Z\Z")
 ADVISORY_TOKEN = re.compile(
     r"\b(?:GHSA-[0-9A-Za-z]{4}-[0-9A-Za-z]{4}-[0-9A-Za-z]{4}|CVE-\d{4}-\d{4,})\b",
     re.IGNORECASE,
@@ -279,8 +280,8 @@ def map_inventory(collected: Collected, config: dict) -> Mapped:
     # PORT NOTE: a full 50-component live run produced 456 evidence entries
     # across 64 searches against the contract's 40-ID report cap; the runner
     # could not reconcile them and validation rejected the report. The cap is
-    # the only in-scope lever; the runner's evidence strategy needs a fix
-    # before the cron switch.
+    # the only in-scope lever. The news-triage redesign resolved this before
+    # the cron switch: daily scope is triage-driven, not the full inventory.
     for package in source.get("packages", []):
         if not isinstance(package, dict):
             continue
@@ -1477,6 +1478,7 @@ def run(
             )
         finally:
             _copy_runner_artifacts(run_dir, staging)
+            shutil.rmtree(staging, ignore_errors=True)
 
         final_path = run_dir / "scope.json"
         try:
@@ -1654,6 +1656,13 @@ def run(
         for path in reports.iterdir():
             if REPORT_STAMP.fullmatch(path.name) and path.stat().st_mtime < cutoff:
                 path.unlink()
+        for path in (state / "runs").iterdir():
+            if (
+                path.is_dir()
+                and RUN_STAMP.fullmatch(path.name)
+                and path.stat().st_mtime < cutoff
+            ):
+                shutil.rmtree(path, ignore_errors=True)
 
         partial = bool(
             collected.checks.get("errors")

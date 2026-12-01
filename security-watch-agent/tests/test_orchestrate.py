@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -353,6 +354,32 @@ def test_runner_rejects_missing_summary(tmp_path: Path, monkeypatch: pytest.Monk
         orchestrate.run_runner(
             config(tmp_path), tmp_path / "inventory.json", tmp_path / "staging"
         )
+
+
+def test_old_run_dirs_are_pruned_with_reports(tmp_path: Path) -> None:
+    run_once(tmp_path)
+    runs = Path(config(tmp_path)["state_dir"]) / "runs"
+    stale = runs / "20260101T000000000000Z"
+    stale.mkdir()
+    (stale / "events.jsonl").write_text("{}\n")
+    os.utime(stale, (0, 0))
+    current = runs / "20991231T000000000000Z"
+    current.mkdir()
+    (current / "events.jsonl").write_text("{}\n")
+
+    run_once(tmp_path)
+
+    assert not stale.exists()
+    assert current.exists()
+
+
+def test_runner_staging_is_cleared_after_artifacts_are_copied(tmp_path: Path) -> None:
+    run_once(tmp_path)
+    runs = Path(config(tmp_path)["state_dir"]) / "runs"
+    stamp = next(runs.iterdir()).name
+
+    assert (runs / stamp / "report.json").exists()
+    assert not (orchestrate.RUNNER_DIR / ".state" / "runs" / stamp).exists()
 
 
 def _events() -> list[dict]:

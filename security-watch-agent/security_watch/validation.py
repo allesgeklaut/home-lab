@@ -72,11 +72,6 @@ def validate_report(
                 "no_actionable_findings is not allowed after empty search results; "
                 "use inconclusive"
             )
-        if ledger.in_flight_calls:
-            errors.append(
-                "no_actionable_findings is not allowed while search calls are in flight; "
-                "use inconclusive"
-            )
         missing_searched = inventory_ids - searched_components
         if missing_searched:
             errors.append(

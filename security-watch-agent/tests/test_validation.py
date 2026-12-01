@@ -6,7 +6,6 @@ from security_watch.evidence import (
     EvidenceLedger,
     SearchResult,
     normalize_url,
-    redact_text,
 )
 from security_watch.validation import ReportValidationError, validate_report
 
@@ -135,20 +134,6 @@ def test_all_clear_rejected_after_empty_search() -> None:
         validate_report(report(**all_clear_payload()), inventory(), ledger)
 
 
-def test_all_clear_rejected_while_search_in_flight() -> None:
-    ledger = ledger_with_full_coverage()
-    reservation = ledger.reserve_search(
-        "slow query",
-        max_calls=4,
-        component_id="web-app",
-    )
-    try:
-        with pytest.raises(ReportValidationError, match="in flight"):
-            validate_report(report(**all_clear_payload()), inventory(), ledger)
-    finally:
-        ledger.cancel_reservation(reservation, "test cleanup")
-
-
 def test_all_clear_accepted_with_clean_successful_evidence() -> None:
     validated = validate_report(
         report(**all_clear_payload()), inventory(), ledger_with_full_coverage()
@@ -193,21 +178,6 @@ def test_inconclusive_zero_evidence_allowed_after_empty_search() -> None:
         report(**zero_evidence_inconclusive_payload()), inventory(), ledger
     )
     assert validated.assessment == "inconclusive"
-
-
-def test_inconclusive_zero_evidence_allowed_after_cancelled_search() -> None:
-    ledger = EvidenceLedger()
-    reservation = ledger.reserve_search(
-        "slow query",
-        max_calls=1,
-        component_id="web-app",
-    )
-    ledger.cancel_reservation(reservation, "search call was cancelled")
-    validated = validate_report(
-        report(**zero_evidence_inconclusive_payload()), inventory(), ledger
-    )
-    assert validated.assessment == "inconclusive"
-    assert ledger.failed_calls == 1
 
 
 def test_inconclusive_zero_evidence_requires_an_attempt() -> None:
@@ -282,11 +252,6 @@ def test_schema_rejects_finding_without_sources() -> None:
     no_sources["findings"][0]["sources"] = []
     with pytest.raises(ValidationError):
         SecurityReport.model_validate(no_sources)
-
-
-def test_redact_text_removes_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MISTRAL_API_KEY", "super-secret-value")
-    assert redact_text("failed super-secret-value", 100) == "failed [REDACTED]"
 
 
 def test_ledger_urls_are_normalized() -> None:
