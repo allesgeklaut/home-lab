@@ -7,13 +7,16 @@
 // keyboard first cancels it. Subagent runs stay silent: the parent session
 // reports the whole turn. Events are applied in arrival order.
 
-import { sanitizeError } from "./ntfy.js"
+import { clip, sanitizeError } from "./ntfy.js"
 
 const SESSION_LOOKUP_TIMEOUT_MS = 2_000
 const MAX_CONCURRENT_PUBLISHES = 16
+/** One live record per session; the oldest is evicted beyond this. */
 const MAX_SESSIONS_TRACKED = 4_096
 /** Long enough to dedup one tool invocation seen by every loaded copy. */
 const CLAIM_TTL_MS = 5_000
+/** Lock-screen budget for the session title inside a push title. */
+const TITLE_LIMIT = 25
 
 /** State shared by every copy of this plugin loaded in the server process. */
 const MACHINE = Symbol.for("session-notify.machine")
@@ -39,9 +42,10 @@ export function createHandlers({ options, publisher, deps }) {
   const titles = new Map() // sessionID -> latest title
   const locations = new Map() // sessionID -> location directory
   const busySince = new Map() // sessionID -> run started at (ms)
-  const lastPush = new Map() // sessionID -> last push of any kind (ms)
+  const lastPush = new Map() // sessionID -> last idle/error/interrupt push (ms)
+  const lastQuestion = new Map() // sessionID -> last question push (ms)
   const failedAt = new Map() // sessionID -> last error push (ms)
-  const pendingPermissions = new Map() // requestID -> timer
+  const pendingPermissions = new Map() // requestID -> { timer, sessionID }
   let disposed = false
   let inFlight = 0
   let overflowWarned = false
@@ -50,6 +54,14 @@ export function createHandlers({ options, publisher, deps }) {
   const project = () => {
     const parts = String(deps.directory).split("/").filter(Boolean)
     return parts.length > 0 ? parts[parts.length - 1] : "opencode"
+  }
+
+  /** Insert or refresh a per-session record, evicting the oldest past the cap. */
+  const touch = (map, key, value) => {
+    map.delete(key)
+    map.set(key, value)
+    if (map.size > MAX_SESSIONS_TRACKED) map.delete(map.keys().next().value)
+    return value
   }
 
   /** True only for the first caller per key, for CLAIM_TTL_MS.
@@ -103,7 +115,10 @@ export function createHandlers({ options, publisher, deps }) {
     try {
       const session = await withTimeout(deps.getSession(sessionID), SESSION_LOOKUP_TIMEOUT_MS)
       const parentID = session?.parentID ?? null
-      parents.set(sessionID, parentID)
+      touch(parents, sessionID, parentID)
+      if (typeof session?.title === "string" && session.title.trim() !== "") {
+        touch(titles, sessionID, session.title)
+      }
       return parentID != null
     } catch {
       // Unknown is treated as a root session: one wrong notification is
@@ -112,9 +127,10 @@ export function createHandlers({ options, publisher, deps }) {
     }
   }
 
-  const titleOf = (sessionID) => {
+  /** The session's title for a push, clipped, with a kind-specific fallback. */
+  const titleOf = (sessionID, fallback = "session") => {
     const title = titles.get(sessionID)
-    return title && title.trim() !== "" ? title : "session"
+    return title && title.trim() !== "" ? clip(title, TITLE_LIMIT) : fallback
   }
 
   const onFinished = async (sessionID) => {
@@ -123,11 +139,13 @@ export function createHandlers({ options, publisher, deps }) {
     if (await isSubagent(sessionID)) return
     const at = now()
     // The idle transition also fires when a background shell ends, and a
-    // failure push already told this run's story.
+    // failure push already told this run's story. Only idle and interrupt
+    // pushes open this window: a question must never swallow the one push
+    // that says a long run finished.
     if (at - (lastPush.get(sessionID) ?? 0) < options.quietMs) return
     if (at - (failedAt.get(sessionID) ?? -Infinity) < options.failureQuietMs) return
     if (startedAt !== undefined && at - startedAt < options.minDurationMs) return
-    lastPush.set(sessionID, at)
+    touch(lastPush, sessionID, at)
     const duration = startedAt === undefined ? "" : ` after ${humanDuration(at - startedAt)}`
     await push({
       kind: "idle",
@@ -145,8 +163,8 @@ export function createHandlers({ options, publisher, deps }) {
     // Only a short window: a retry loop must not spam, but a real failure is
     // never swallowed by an earlier push of another kind.
     if (at - (failedAt.get(sessionID) ?? -Infinity) < options.failureQuietMs) return
-    failedAt.set(sessionID, at)
-    lastPush.set(sessionID, at)
+    touch(failedAt, sessionID, at)
+    touch(lastPush, sessionID, at)
     await push({
       kind: "error",
       title: `${project()} · ${titleOf(sessionID)}`,
@@ -161,7 +179,7 @@ export function createHandlers({ options, publisher, deps }) {
     if (await isSubagent(sessionID)) return
     const at = now()
     if (at - (lastPush.get(sessionID) ?? 0) < options.quietMs) return
-    lastPush.set(sessionID, at)
+    touch(lastPush, sessionID, at)
     await push({
       kind: "interrupted",
       title: `${project()} · ${titleOf(sessionID)}`,
@@ -172,10 +190,27 @@ export function createHandlers({ options, publisher, deps }) {
   }
 
   const schedulePermission = (data) => {
+    const sessionID = typeof data.sessionID === "string" ? data.sessionID : ""
     const requestID = typeof data.id === "string" && data.id !== "" ? data.id : null
     if (requestID !== null && pendingPermissions.has(requestID)) return
-    const fire = () => {
+    const fire = async () => {
       if (requestID !== null) pendingPermissions.delete(requestID)
+      // A session this copy never saw created (it predates the load) can
+      // still be named: one bounded lookup during the delay.
+      if (
+        sessionID !== "" &&
+        typeof deps.getSession === "function" &&
+        !titles.has(sessionID)
+      ) {
+        try {
+          const session = await withTimeout(deps.getSession(sessionID), SESSION_LOOKUP_TIMEOUT_MS)
+          if (typeof session?.title === "string" && session.title.trim() !== "") {
+            touch(titles, sessionID, session.title)
+          }
+        } catch {
+          // An unnamed session pushes with the generic title.
+        }
+      }
       const action = typeof data.action === "string" && data.action !== "" ? data.action : "permission"
       const patterns = Array.isArray(data.resources)
         ? data.resources.filter((resource) => typeof resource === "string" && resource !== "")
@@ -183,8 +218,8 @@ export function createHandlers({ options, publisher, deps }) {
       const what = patterns.length > 0 ? ` · ${patterns.join(", ")}` : ""
       void push({
         kind: "permission",
-        title: `${project()} · approval needed`,
-        message: `${action}${what}`,
+        title: `${project()} · ${titleOf(sessionID, "approval needed")}`,
+        message: `Approval needed: ${action}${what}`,
         priority: 4,
         tags: ["🔐"],
       })
@@ -196,20 +231,50 @@ export function createHandlers({ options, publisher, deps }) {
     }
     const timer = setTimeoutFn(fire, options.permissionDelayMs)
     if (typeof timer?.unref === "function") timer.unref()
-    pendingPermissions.set(requestID, timer)
+    pendingPermissions.set(requestID, { timer, sessionID })
   }
 
   const cancelPermission = (requestID) => {
-    const timer = pendingPermissions.get(requestID)
-    if (timer === undefined) return
+    const pending = pendingPermissions.get(requestID)
+    if (pending === undefined) return
     pendingPermissions.delete(requestID)
-    clearTimeoutFn(timer)
+    clearTimeoutFn(pending.timer)
   }
 
-  const onQuestion = (event) => {
+  /** Cancel every pending permission push of a session (session.deleted). */
+  const cancelPermissionsFor = (sessionID) => {
+    for (const [requestID, pending] of [...pendingPermissions]) {
+      if (pending.sessionID !== sessionID) continue
+      pendingPermissions.delete(requestID)
+      clearTimeoutFn(pending.timer)
+    }
+  }
+
+  const onQuestion = async (event) => {
     if (disposed || !options.events.question) return
     if (event?.tool !== "question") return
     const sessionID = typeof event.sessionID === "string" ? event.sessionID : ""
+    // Ownership first: the question hook reaches every loaded copy, but only
+    // the copy of the session's own location may push — otherwise the push
+    // would carry the wrong project name (or, under per-location options,
+    // even the wrong topic). The hook event carries no location (per the
+    // @opencode/plugin execute.before declarations): the registry decides,
+    // with one bounded lookup for sessions the registry never saw.
+    let owner = sessionID !== "" ? locations.get(sessionID) : undefined
+    if (owner === undefined && sessionID !== "" && typeof deps.getSession === "function") {
+      try {
+        const session = await withTimeout(deps.getSession(sessionID), SESSION_LOOKUP_TIMEOUT_MS)
+        if (typeof session?.location?.directory === "string") {
+          owner = touch(locations, sessionID, session.location.directory)
+        }
+        if (typeof session?.title === "string" && session.title.trim() !== "") {
+          touch(titles, sessionID, session.title)
+        }
+      } catch {
+        // Undetermined: the push below stays fail-open, once, via the claim.
+      }
+    }
+    if (owner !== undefined && owner !== deps.directory) return
     const questions = Array.isArray(event.input?.questions) ? event.input.questions : []
     const first = questions.find((question) => question !== null && typeof question === "object") ?? {}
     const header = typeof first.header === "string" && first.header !== "" ? `${first.header}: ` : ""
@@ -218,15 +283,19 @@ export function createHandlers({ options, publisher, deps }) {
         ? first.question
         : "Open the conversation to answer"
     const more = questions.length > 1 ? ` (+${questions.length - 1} more)` : ""
-    // One push per question: a short-lived claim dedups the copies of this
-    // plugin that each see the hook; the quiet window rate-limits the rest.
-    const claimKey = sessionID !== "" ? `question:${sessionID}` : `question:${header}${text}`
-    if (sessionID !== "" && now() - (lastPush.get(sessionID) ?? 0) < options.quietMs) return
+    // The claim dedups the one tool invocation every loaded copy sees: the
+    // tool call id names the invocation exactly; an event without one falls
+    // back to the question text.
+    const callID = typeof event.id === "string" && event.id !== "" ? event.id : null
+    const claimKey = callID !== null ? `question:${callID}` : `question:${sessionID}:${header}${text}`
+    // Questions rate-limit among themselves only; they never open the
+    // quiet window that gates idle and interrupt pushes.
+    if (sessionID !== "" && now() - (lastQuestion.get(sessionID) ?? 0) < options.quietMs) return
     if (!claim(claimKey)) return
-    if (sessionID !== "") lastPush.set(sessionID, now())
+    if (sessionID !== "") touch(lastQuestion, sessionID, now())
     void push({
       kind: "question",
-      title: `${project()} · question`,
+      title: `${project()} · ${titleOf(sessionID, "question")}`,
       message: `${header}${text}${more}`,
       priority: 4,
       tags: ["❓"],
@@ -241,9 +310,7 @@ export function createHandlers({ options, publisher, deps }) {
     // their one handling instance.
     const directory = typeof event.location?.directory === "string" ? event.location.directory : undefined
     if (directory !== undefined && typeof data.sessionID === "string") {
-      locations.delete(data.sessionID)
-      locations.set(data.sessionID, directory)
-      if (locations.size > MAX_SESSIONS_TRACKED) locations.delete(locations.keys().next().value)
+      touch(locations, data.sessionID, directory)
     }
     if (directory !== undefined) {
       // Every location loads its own copy: only the event's own location may
@@ -258,14 +325,14 @@ export function createHandlers({ options, publisher, deps }) {
     switch (event.type) {
       case "session.created": {
         if (typeof data.sessionID === "string") {
-          parents.set(data.sessionID, typeof data.parentID === "string" ? data.parentID : null)
-          if (typeof data.title === "string") titles.set(data.sessionID, data.title)
+          touch(parents, data.sessionID, typeof data.parentID === "string" ? data.parentID : null)
+          if (typeof data.title === "string") touch(titles, data.sessionID, data.title)
         }
         break
       }
       case "session.renamed": {
         if (typeof data.sessionID === "string" && typeof data.title === "string") {
-          titles.set(data.sessionID, data.title)
+          touch(titles, data.sessionID, data.title)
         }
         break
       }
@@ -276,12 +343,21 @@ export function createHandlers({ options, publisher, deps }) {
           locations.delete(data.sessionID)
           busySince.delete(data.sessionID)
           lastPush.delete(data.sessionID)
+          lastQuestion.delete(data.sessionID)
           failedAt.delete(data.sessionID)
+          cancelPermissionsFor(data.sessionID)
         }
         break
       }
       case "session.execution.started": {
-        if (typeof data.sessionID === "string") busySince.set(data.sessionID, now())
+        if (typeof data.sessionID === "string") {
+          touch(busySince, data.sessionID, now())
+          // A long run must not lose its location to newer sessions: refresh
+          // the registry's recency for sessions it already knows.
+          if (locations.has(data.sessionID)) {
+            touch(locations, data.sessionID, locations.get(data.sessionID))
+          }
+        }
         break
       }
       case "session.execution.succeeded": {
@@ -329,7 +405,7 @@ export function createHandlers({ options, publisher, deps }) {
 
   const dispose = () => {
     disposed = true
-    for (const timer of pendingPermissions.values()) clearTimeoutFn(timer)
+    for (const pending of pendingPermissions.values()) clearTimeoutFn(pending.timer)
     pendingPermissions.clear()
   }
 

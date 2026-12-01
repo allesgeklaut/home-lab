@@ -66,7 +66,9 @@ export default {
     let toolHook
     if (options.events.question && typeof ctx.tool?.hook === "function") {
       try {
-        toolHook = await ctx.tool.hook("execute.before", (event) => handlers.onQuestion(event))
+        toolHook = await ctx.tool.hook("execute.before", (event) => {
+          void handlers.onQuestion(event).catch(() => warn("question notification failed"))
+        })
       } catch {
         warn("could not register the question hook; question notifications are disabled")
       }

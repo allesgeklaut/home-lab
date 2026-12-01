@@ -11,7 +11,7 @@ OpenCode configuration at `~/.config/opencode/opencode.json`:
 {
   "package": "/opt/stacks/.opencode/session-notify-plugin",
   "options": {
-    "server": "http://127.0.0.1:10000",
+    "server": "https://ntfy.johannesnetwork.org",
     "topic": "opencode",
     "tokenFile": "/opt/secrets/ntfy-backup.token",
     "minDurationMs": 60000,
@@ -25,6 +25,18 @@ All options have defaults; `events` toggles kinds individually
 (`idle`, `error`, `permission`, `question`). Invalid values fail plugin
 setup loudly instead of silently dropping notifications.
 
+## What the phone shows
+
+Every push is titled `project · session-name` (the session title clipped
+to 25 characters; a session no push could name falls back to the kind, and
+a session this copy never saw named is looked up once during the
+permission delay). The kind rides on the emoji and the body:
+
+- `✅ stacks · Deploy nightly` — `Finished after 2m 41s · 17:42`
+- `❌ stacks · Deploy nightly` — `Failed: api_error: … · 17:42`
+- `🔐 stacks · Deploy nightly` — `Approval needed: shell · rm *`
+- `❓ stacks · Deploy nightly` — `Deploy: Ship it? (+1 more)`
+
 ## Behavior
 
 - **Finished runs** (`session.execution.succeeded`) notify only when they
@@ -36,16 +48,25 @@ setup loudly instead of silently dropping notifications.
 - **Errors** (`session.execution.failed`) always notify, with the error
   type and message — never a stack trace or response body. `failureQuietMs`
   (default 10s) keeps a retry loop from spamming without ever swallowing
-  the first failure. Interrupted runs notify too, except on shutdown.
+  the first failure — at most one error push per session per
+  `failureQuietMs`. Interrupted runs notify too, except on shutdown.
 - **Permission asks** (`permission.asked`) notify after `permissionDelayMs`
   (default 2s); answering at the keyboard first cancels the push
   (`permission.replied`), so an approval you give while present never buzzes.
+  A pending push is also cancelled when its session is deleted.
 - **Questions** (the built-in `question` tool, via the `execute.before` tool
-  hook) notify immediately with the question text.
+  hook) notify immediately with the question text, one per session per
+  `quietMs`, deduplicated across loaded copies by the tool call id. Only the
+  session's own location may push; a session whose location no copy can
+  resolve (registry miss and a failed lookup) is pushed once by the first
+  copy that sees the question — a rare, documented fail-open.
 - Subagent runs never notify: the parent session reports the whole turn.
 - Each event notifies exactly once: only the plugin instance of the event's
-  own location handles it, and a shared claim dedups the question hook
-  across loaded copies.
+  own location handles it, and per-session bookkeeping (locations, titles,
+  parents, timings) is bounded to 4096 sessions with least-recently-used
+  eviction; a run's start refreshes its session, so a long run keeps its
+  location. An event for a session evicted from the location registry
+  stays quiet.
 
 ## Delivery
 

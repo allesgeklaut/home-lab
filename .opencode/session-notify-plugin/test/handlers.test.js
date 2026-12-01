@@ -227,7 +227,213 @@ test("an unanswered permission push fires with action and resources", async () =
   assert.equal(h.pushes.length, 1)
   assert.equal(h.pushes[0].kind, "permission")
   assert.equal(h.pushes[0].title, "stacks · approval needed")
-  assert.equal(h.pushes[0].message, "shell · rm *")
+  assert.equal(h.pushes[0].message, "Approval needed: shell · rm *")
+})
+
+test("permission pushes carry the session's title", async () => {
+  const h = makeHandlers()
+  await h.handlers.onEvent(event("session.created", { sessionID: "sesA", title: "Deploy nightly" }))
+  await h.handlers.onEvent(
+    event("permission.asked", { id: "p1", sessionID: "sesA", action: "shell", resources: ["rm *"] }),
+  )
+  h.advance(3_000)
+  assert.equal(h.pushes.length, 1)
+  assert.equal(h.pushes[0].title, "stacks · Deploy nightly")
+  assert.equal(h.pushes[0].message, "Approval needed: shell · rm *")
+})
+
+test("permission pushes name sessions the copy never saw created", async () => {
+  const h = makeHandlers({
+    getSession: async () => ({ parentID: undefined, title: "Fetched title" }),
+  })
+  await h.handlers.onEvent(
+    event("permission.asked", { id: "p1", sessionID: "sesA", action: "shell", resources: [] }),
+  )
+  h.advance(3_000)
+  await new Promise((resolve) => setImmediate(resolve)) // fire() awaits the title lookup
+  assert.equal(h.pushes.length, 1)
+  assert.equal(h.pushes[0].title, "stacks · Fetched title")
+})
+
+test("push titles clip long session names", async () => {
+  const h = makeHandlers()
+  await h.handlers.onEvent(
+    event("session.created", { sessionID: "sesA", title: "Investigate why the nightly reconciliation job fails" }),
+  )
+  await h.handlers.onEvent(event("session.execution.started", { sessionID: "sesA" }))
+  h.advance(90_000)
+  await h.handlers.onEvent(event("session.execution.succeeded", { sessionID: "sesA" }))
+  assert.equal(h.pushes.length, 1)
+  assert.ok(h.pushes[0].title.length <= "stacks · ".length + 25)
+  assert.ok(h.pushes[0].title.endsWith("…"))
+})
+
+test("question pushes carry the session's title when it is known", async () => {
+  resetClaims()
+  const h = makeHandlers()
+  await h.handlers.onEvent(event("session.created", { sessionID: "sesA", title: "Deploy nightly" }))
+  h.handlers.onQuestion({
+    tool: "question",
+    sessionID: "sesA",
+    input: { questions: [{ header: "Deploy", question: "Ship it?", options: [] }] },
+  })
+  assert.equal(h.pushes.length, 1)
+  assert.equal(h.pushes[0].title, "stacks · Deploy nightly")
+  assert.equal(h.pushes[0].message, "Deploy: Ship it?")
+})
+
+test("a question of a session owned by another location does not push", async () => {
+  resetClaims()
+  const h = makeHandlers()
+  await h.handlers.onEvent(event("session.inbox.enqueued", { sessionID: "sesB" }, "/srv/other"))
+  h.handlers.onQuestion({
+    tool: "question",
+    sessionID: "sesB",
+    id: "call-own-1",
+    input: { questions: [{ question: "Q?" }] },
+  })
+  assert.equal(h.pushes.length, 0)
+})
+
+test("only the owning copy pushes a question", async () => {
+  resetClaims()
+  const h1 = makeHandlers()
+  const h2 = makeHandlers({ directory: "/srv/other" })
+  // In production every copy sees every located event, so both registries
+  // learn where the session lives.
+  const seed = event("session.inbox.enqueued", { sessionID: "sesB" }, "/srv/other")
+  await h1.handlers.onEvent(seed)
+  await h2.handlers.onEvent(seed)
+  const question = {
+    tool: "question",
+    sessionID: "sesB",
+    id: "call-own-2",
+    input: { questions: [{ question: "Q?" }] },
+  }
+  h1.handlers.onQuestion(question)
+  h2.handlers.onQuestion(question)
+  assert.equal(h1.pushes.length, 0)
+  assert.equal(h2.pushes.length, 1)
+  assert.equal(h2.pushes[0].title, "other · question")
+})
+
+test("an unknown question resolves its owner by lookup; only the owner pushes", async () => {
+  resetClaims()
+  const lookup = async () => ({ location: { directory: "/opt/stacks" }, title: "Owned" })
+  const h1 = makeHandlers({ getSession: lookup })
+  const h2 = makeHandlers({ directory: "/srv/other", getSession: lookup })
+  const question = {
+    tool: "question",
+    sessionID: "sesA",
+    id: "call-own-3",
+    input: { questions: [{ question: "Q?" }] },
+  }
+  await h1.handlers.onQuestion(question)
+  await h2.handlers.onQuestion(question)
+  assert.equal(h1.pushes.length, 1)
+  assert.equal(h2.pushes.length, 0)
+  assert.equal(h1.pushes[0].title, "stacks · Owned")
+})
+
+test("a question no copy can attribute pushes exactly once (fail-open)", async () => {
+  resetClaims()
+  const h1 = makeHandlers()
+  const h2 = makeHandlers()
+  const question = {
+    tool: "question",
+    sessionID: "sesA",
+    id: "call-own-4",
+    input: { questions: [{ question: "Q?" }] },
+  }
+  await h1.handlers.onQuestion(question)
+  await h2.handlers.onQuestion(question)
+  assert.equal(h1.pushes.length + h2.pushes.length, 1)
+})
+
+test("a question push never swallows the finish push", async () => {
+  resetClaims()
+  const h = makeHandlers()
+  await h.handlers.onEvent(event("session.inbox.enqueued", { sessionID: "sesA" }))
+  h.handlers.onQuestion({
+    tool: "question",
+    sessionID: "sesA",
+    id: "call-quiet-1",
+    input: { questions: [{ question: "Proceed with delete?" }] },
+  })
+  assert.equal(h.pushes.length, 1)
+  await h.handlers.onEvent(event("session.execution.started", { sessionID: "sesA" }, null))
+  h.advance(90_000)
+  await h.handlers.onEvent(event("session.execution.succeeded", { sessionID: "sesA" }, null))
+  assert.equal(h.pushes.length, 2)
+  assert.match(h.pushes[1].message, /Finished after 1m 30s/)
+})
+
+test("distinct questions in the same session both push", async () => {
+  resetClaims()
+  const h = makeHandlers({ options: { quietMs: 0 } })
+  await h.handlers.onEvent(event("session.inbox.enqueued", { sessionID: "sesA" }))
+  h.handlers.onQuestion({
+    tool: "question",
+    sessionID: "sesA",
+    id: "call-distinct-1",
+    input: { questions: [{ question: "First question?" }] },
+  })
+  h.advance(1_000)
+  h.handlers.onQuestion({
+    tool: "question",
+    sessionID: "sesA",
+    id: "call-distinct-2",
+    input: { questions: [{ question: "Second, different question?" }] },
+  })
+  assert.equal(h.pushes.length, 2)
+})
+
+test("the same tool invocation seen by two copies pushes once", async () => {
+  resetClaims()
+  const h1 = makeHandlers()
+  const h2 = makeHandlers()
+  const question = {
+    tool: "question",
+    sessionID: "sesA",
+    id: "call-dedup-1",
+    input: { questions: [{ question: "Same invocation?" }] },
+  }
+  h1.handlers.onQuestion(question)
+  h2.handlers.onQuestion(question)
+  assert.equal(h1.pushes.length + h2.pushes.length, 1)
+})
+
+test("session.deleted cancels pending permission pushes", async () => {
+  const h = makeHandlers()
+  await h.handlers.onEvent(event("session.inbox.enqueued", { sessionID: "sesA" }))
+  await h.handlers.onEvent(
+    event("permission.asked", { id: "p1", sessionID: "sesA", action: "shell", resources: [] }),
+  )
+  await h.handlers.onEvent(event("session.deleted", { sessionID: "sesA" }, null))
+  h.advance(10_000)
+  assert.equal(h.pushes.length, 0)
+})
+
+test("per-session location records are bounded", async () => {
+  const h = makeHandlers()
+  await h.handlers.onEvent(event("session.inbox.enqueued", { sessionID: "sesA" }))
+  for (let i = 0; i < 5_000; i += 1) {
+    await h.handlers.onEvent(event("session.inbox.enqueued", { sessionID: `flood-${i}` }))
+  }
+  await h.handlers.onEvent(event("session.execution.succeeded", { sessionID: "sesA" }, null))
+  assert.equal(h.pushes.length, 0) // evicted from the registry: unattributed, quiet
+})
+
+test("a long run keeps its location past the bound", async () => {
+  const h = makeHandlers()
+  await h.handlers.onEvent(event("session.inbox.enqueued", { sessionID: "sesA" }))
+  await h.handlers.onEvent(event("session.execution.started", { sessionID: "sesA" }, null))
+  for (let i = 0; i < 4_095; i += 1) {
+    await h.handlers.onEvent(event("session.inbox.enqueued", { sessionID: `busy-flood-${i}` }))
+  }
+  h.advance(90_000)
+  await h.handlers.onEvent(event("session.execution.succeeded", { sessionID: "sesA" }, null))
+  assert.equal(h.pushes.length, 1) // the run start refreshed its recency
 })
 
 test("dispose cancels pending permission pushes", async () => {
