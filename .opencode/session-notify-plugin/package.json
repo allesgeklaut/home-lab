@@ -1,0 +1,13 @@
+{
+  "name": "opencode-session-notify",
+  "version": "0.1.0",
+  "description": "OpenCode server plugin that pushes session events to ntfy.",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

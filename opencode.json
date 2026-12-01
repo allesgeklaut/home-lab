@@ -30,6 +30,17 @@
         "tui": { "panel": true, "footer": true },
         "gui": { "panel": true, "composerPill": true }
       }
+    },
+    {
+      "package": "/opt/stacks/.opencode/session-notify-plugin",
+      "options": {
+        "server": "https://ntfy.johannesnetwork.org",
+        "topic": "opencode",
+        "tokenFile": "/opt/secrets/ntfy-backup.token",
+        "minDurationMs": 60000,
+        "quietMs": 30000,
+        "permissionDelayMs": 2000
+      }
     }
   ],
   "websearch": {
