@@ -4,6 +4,11 @@ services:
     # Bumps come as deliberate Dependabot PRs; Watchtower skips pinned tags.
     image: ghcr.io/berriai/litellm:1.111.1
     container_name: litellm
+    # 1.111.x images ship as uid 65532, which can read neither the 0600
+    # master key nor the 700 ChatGPT token dir — both are owned by uid 1000
+    # on this host. Run as 1000 to match that ownership model instead of
+    # root; auth.json was chowned from its old root-run artifact.
+    user: "1000:1000"
     restart: unless-stopped
     ports:
       # LAN binding: consumed by OpenWebUI (container) and other devices.
@@ -100,7 +105,7 @@ services:
       - /bin/sh
       - /run/entrypoint.sh
     command:
-      - /app/docker/prod_entrypoint.sh
+      - /app/docker-entrypoint.sh
       - --config
       - /app/config.yaml
       - --port
