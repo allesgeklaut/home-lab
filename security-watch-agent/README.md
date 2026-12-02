@@ -102,8 +102,12 @@ scope containment, validation, mandate, state, or notification).
 
 ## Standing findings
 
-`<state>/standing.json` is an open-item map keyed by `component_id:title`. Each
-item stores the finding snapshot (severity, status, advisory, sources,
+`<state>/standing.json` is an open-item map keyed by the finding's canonical
+identity: `component_id:GHSA-set` when the finding cites GHSAs, otherwise
+`component_id:CVE-set`, otherwise `component_id:title` (see
+`security_watch/identity.py`). GHSA wins over CVE so a re-worded finding keeps
+its key when a report cites both one day and only the GHSA the next. Each item
+stores the finding snapshot (severity, status, advisory, sources,
 installed/affected/fixed versions, exploited, confidence, impact,
 recommendation), `first_seen`, `last_checked`, and the alert fingerprint
 (severity, status, sorted source URLs).
@@ -220,9 +224,13 @@ the human-readable rendering. A failed run keeps the collected inventory and
 diagnostics for diagnosis; `report.json` and the latest files are written only
 after a successful runner exit, scope containment, and validation.
 
-Recurrence uses `notified.json`, keyed by `component_id:title`. The fingerprint
-is severity, status, and sorted source URLs. A finding alerts only when its key
-is new or its fingerprint changed. Delivery is recorded only after ntfy
+Recurrence uses `notified.json`, keyed by the canonical finding identity. The
+fingerprint is severity, status, and sorted source URLs. A finding alerts only
+when its key is new or its fingerprint changed. Legacy title-keyed state is
+re-keyed on load and its notified keys are remapped with it; when several old
+keys collapse into one, the surviving (most recently checked) snapshot's
+delivered fingerprint carries over, so a consistent state migrates without
+spurious alerts. Delivery is recorded only after ntfy
 succeeds: manual runs and failed deliveries consume nothing. `dependabot.json`
 records branches listed in a successful delivery; `coverage_notified.json`
 deduplicates coverage issues the same way. Alerts are urgent when any finding

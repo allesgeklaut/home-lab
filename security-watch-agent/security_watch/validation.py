@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from .evidence import EvidenceLedger, normalize_url
+from .identity import finding_key
 from .models import Inventory, SecurityReport
 
 
@@ -125,7 +126,8 @@ def validate_report(
     if report.assessment in {"no_actionable_findings", "inconclusive"} and report.findings:
         errors.append(f"{report.assessment} cannot contain findings")
 
-    seen_findings: set[tuple[str, str]] = set()
+    seen_findings: set[str] = set()
+    seen_titles: set[tuple[str, str]] = set()
     for index, finding in enumerate(report.findings, start=1):
         if finding.component_id not in inventory_ids:
             errors.append(f"finding {index} uses unknown component ID: {finding.component_id}")
@@ -165,10 +167,13 @@ def validate_report(
                 f"{_brief(missing_top_sources)}"
             )
 
-        identity = (finding.component_id, finding.title.strip().lower())
-        if identity in seen_findings:
+        identity = finding_key(finding.component_id, finding.title, finding.advisory)
+        normalized_title = (finding.component_id, finding.title.strip().lower())
+        duplicate = identity in seen_findings or normalized_title in seen_titles
+        if duplicate:
             errors.append(f"finding {index} duplicates an earlier finding")
         seen_findings.add(identity)
+        seen_titles.add(normalized_title)
 
         for field in (
             "advisory",
