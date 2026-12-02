@@ -209,16 +209,6 @@ model_list:
       allowed_openai_params:
         - reasoning_effort
 
-  - model_name: kimi-k2.7-code
-    litellm_params:
-      model: openai/kimi-k2.7-code
-      api_base: https://opencode.ai/zen/go/v1
-      api_key: os.environ/OPENCODE_GO_API_KEY
-      # Go supports reasoning_effort (budget-mapped upstream); without this
-      # litellm rejects the param as unsupported for the model.
-      allowed_openai_params:
-        - reasoning_effort
-
   - model_name: mimo-v2.6-flash
     litellm_params:
       model: openai/mimo-v2.6-flash
@@ -292,16 +282,12 @@ model_list:
         - reasoning_effort
 
   # ------------------------------------------------------------------------
-  # OpenCode Go catalog expansion (Nov 2026): the current Go catalog minus
-  # Grok (deliberately excluded). Same openai/ chat-completions pattern as the
-  # routes above; none of these are live-verified yet — qwen4-max in
-  # particular may need the Anthropic endpoint style (the claude-haiku-5-5
-  # pattern with api_base https://opencode.ai/zen/go) if it 400s/404s.
-  # Free-tier routes (beam-free, hungerg-free, hy4-flash-free,
-  # iceman-contributor-free, minimax-m3.1-flash-free, step-5-preview-free,
-  # longcat-2.5-free, cat-jam-free, crouton-alpha-free) are daily-limited;
-  # fine for light task models, not for heavy traffic. Keep OPENCODE_GO_MODELS
-  # in compose.yml in sync with this list.
+  # OpenCode Go catalog expansion: the chat models this workspace serves on
+  # the Go gateway, minus Grok (deliberately excluded). Same openai/
+  # chat-completions pattern as the routes above. The two free-tier routes
+  # (beam-free, iceman-contributor-free) are daily-limited; fine for light
+  # task models, not for heavy traffic. Keep OPENCODE_GO_MODELS in
+  # compose.yml in sync with this list.
   # ------------------------------------------------------------------------
   - model_name: kimi-k3.1-pro
     litellm_params:
@@ -335,13 +321,19 @@ model_list:
       allowed_openai_params:
         - reasoning_effort
 
-  - model_name: step-5-preview
+  - model_name: hy4-flash
     litellm_params:
-      model: openai/step-5-preview
+      model: openai/hy4-flash
       api_base: https://opencode.ai/zen/go/v1
       api_key: os.environ/OPENCODE_GO_API_KEY
       allowed_openai_params:
         - reasoning_effort
+
+  - model_name: step-5
+    litellm_params:
+      model: openai/step-5
+      api_base: https://opencode.ai/zen/go/v1
+      api_key: os.environ/OPENCODE_GO_API_KEY
 
   - model_name: minimax-m3
     litellm_params:
@@ -377,65 +369,9 @@ model_list:
       allowed_openai_params:
         - reasoning_effort
 
-  - model_name: hungerg-free
-    litellm_params:
-      model: openai/hungerg-free
-      api_base: https://opencode.ai/zen/go/v1
-      api_key: os.environ/OPENCODE_GO_API_KEY
-      allowed_openai_params:
-        - reasoning_effort
-
-  - model_name: hy4-flash-free
-    litellm_params:
-      model: openai/hy4-flash-free
-      api_base: https://opencode.ai/zen/go/v1
-      api_key: os.environ/OPENCODE_GO_API_KEY
-      allowed_openai_params:
-        - reasoning_effort
-
   - model_name: iceman-contributor-free
     litellm_params:
       model: openai/iceman-contributor-free
-      api_base: https://opencode.ai/zen/go/v1
-      api_key: os.environ/OPENCODE_GO_API_KEY
-      allowed_openai_params:
-        - reasoning_effort
-
-  - model_name: minimax-m3.1-flash-free
-    litellm_params:
-      model: openai/minimax-m3.1-flash-free
-      api_base: https://opencode.ai/zen/go/v1
-      api_key: os.environ/OPENCODE_GO_API_KEY
-      allowed_openai_params:
-        - reasoning_effort
-
-  - model_name: step-5-preview-free
-    litellm_params:
-      model: openai/step-5-preview-free
-      api_base: https://opencode.ai/zen/go/v1
-      api_key: os.environ/OPENCODE_GO_API_KEY
-      allowed_openai_params:
-        - reasoning_effort
-
-  - model_name: longcat-2.5-free
-    litellm_params:
-      model: openai/longcat-2.5-free
-      api_base: https://opencode.ai/zen/go/v1
-      api_key: os.environ/OPENCODE_GO_API_KEY
-      allowed_openai_params:
-        - reasoning_effort
-
-  - model_name: cat-jam-free
-    litellm_params:
-      model: openai/cat-jam-free
-      api_base: https://opencode.ai/zen/go/v1
-      api_key: os.environ/OPENCODE_GO_API_KEY
-      allowed_openai_params:
-        - reasoning_effort
-
-  - model_name: crouton-alpha-free
-    litellm_params:
-      model: openai/crouton-alpha-free
       api_base: https://opencode.ai/zen/go/v1
       api_key: os.environ/OPENCODE_GO_API_KEY
       allowed_openai_params:
