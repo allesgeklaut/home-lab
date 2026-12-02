@@ -21,6 +21,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from .identity import ADVISORY_TOKEN, finding_key
 from .inventory import InventoryError, load_inventory
 from .models import Inventory, InventoryComponent, SecurityReport
 from .runner_validate import (
@@ -44,10 +45,6 @@ NTFY_BYTE_LIMIT = 3500
 REPORT_STAMP = re.compile(r"\d{8}T\d{12}Z\.(?:json|md)\Z")
 RUN_STAMP = re.compile(r"\d{8}T\d{12}Z\Z")
 MAX_REPAIR_ROUNDS = 5
-ADVISORY_TOKEN = re.compile(
-    r"\b(?:GHSA-[0-9A-Za-z]{4}-[0-9A-Za-z]{4}-[0-9A-Za-z]{4}|CVE-\d{4}-\d{4,})\b",
-    re.IGNORECASE,
-)
 
 
 class OrchestrateError(RuntimeError):
@@ -657,9 +654,43 @@ def _load_standing(path: Path) -> dict[str, dict]:
             isinstance(source, str) and source for source in sources
         ):
             raise OrchestrateError("standing.json is invalid")
-        if key != item["component_id"] + ":" + item["title"]:
-            raise OrchestrateError("standing.json is invalid")
+    # Keys are derived, not trusted: _canonicalize_standing re-keys the items
+    # from their content, which also migrates legacy title keys.
     return data
+
+
+def _canonicalize_standing(
+    stored: dict[str, dict],
+) -> tuple[dict[str, dict], dict[str, str], dict[str, str]]:
+    """Re-key items by canonical identity; return items, key map, survivors.
+
+    Keys are derived from item content, so legacy title-keyed files migrate on
+    load. Two keys that collapse into one keep the earliest first_seen and the
+    latest last_checked; the most recently checked snapshot wins the content,
+    and its old key is recorded as the survivor so delivery fingerprints can
+    follow it unambiguously.
+    """
+
+    canonical: dict[str, dict] = {}
+    key_map: dict[str, str] = {}
+    survivors: dict[str, str] = {}
+    for key, item in stored.items():
+        new_key = _snapshot_key(item)
+        key_map[key] = new_key
+        previous = canonical.get(new_key)
+        if previous is None:
+            canonical[new_key] = item
+            survivors[new_key] = key
+            continue
+        latest = (
+            previous if previous["last_checked"] >= item["last_checked"] else item
+        )
+        merged = dict(latest)
+        merged["first_seen"] = min(previous["first_seen"], item["first_seen"])
+        merged["last_checked"] = max(previous["last_checked"], item["last_checked"])
+        canonical[new_key] = merged
+        survivors[new_key] = survivors[new_key] if latest is previous else key
+    return canonical, key_map, survivors
 
 
 def _load_snapshot(path: Path) -> Inventory | None:
@@ -843,7 +874,11 @@ def _atomic_json(path: Path, data) -> None:
 
 
 def _finding_key(finding) -> str:
-    return finding.component_id + ":" + finding.title
+    return finding_key(finding.component_id, finding.title, finding.advisory)
+
+
+def _snapshot_key(item: dict) -> str:
+    return finding_key(item["component_id"], item["title"], item.get("advisory"))
 
 
 def _fingerprint(finding) -> str:
@@ -1531,7 +1566,9 @@ def run(
         snapshot_path = state / "inventory.json"
         snapshot = _load_snapshot(snapshot_path)
         standing_path = state / "standing.json"
-        stored_standing = _load_standing(standing_path)
+        stored_standing, standing_key_map, standing_survivors = (
+            _canonicalize_standing(_load_standing(standing_path))
+        )
         scope = build_scope(mapped, stored_standing, collected, snapshot)
         _atomic_json(
             run_dir / "base_scope.json", scope.inventory.model_dump(mode="json")
@@ -1657,7 +1694,15 @@ def run(
         limitations = _unique(limitations)
 
         notified_path = state / "notified.json"
-        stored_notified = _load_notified(notified_path)
+        # Migration: title keys follow their items to the canonical key. When
+        # several old keys collapse, only the surviving snapshot's delivered
+        # fingerprint may carry over, independent of file order.
+        stored_notified = {}
+        for key, value in _load_notified(notified_path).items():
+            new_key = standing_key_map.get(key, key)
+            if standing_survivors.get(new_key, key) != key:
+                continue
+            stored_notified[new_key] = value
         active = {_finding_key(finding) for finding in validated.report.findings}
         retained = {
             key: value for key, value in stored_notified.items() if key in active

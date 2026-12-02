@@ -207,6 +207,28 @@ def test_duplicate_finding_rejected() -> None:
         validate_report(report(**payload), inventory(), ledger_with_evidence())
 
 
+def test_duplicate_advisory_identity_rejected() -> None:
+    first = dict(report_payload()["findings"][0])
+    first["advisory"] = "GHSA-aaaa-bbbb-cccc"
+    second = dict(first)
+    second["title"] = "Reworded finding for the same advisory"
+    payload = report_payload()
+    payload["findings"] = [first, second]
+    with pytest.raises(ReportValidationError, match="duplicates an earlier finding"):
+        validate_report(report(**payload), inventory(), ledger_with_evidence())
+
+
+def test_duplicate_title_without_advisory_is_case_insensitive() -> None:
+    first = dict(report_payload()["findings"][0])
+    first["title"] = "Same issue"
+    second = dict(first)
+    second["title"] = "  same ISSUE "
+    payload = report_payload()
+    payload["findings"] = [first, second]
+    with pytest.raises(ReportValidationError, match="duplicates an earlier finding"):
+        validate_report(report(**payload), inventory(), ledger_with_evidence())
+
+
 def test_finding_component_must_be_checked() -> None:
     payload = report_payload(checked_component_ids=["api-service", "edge-proxy"])
     with pytest.raises(ReportValidationError, match="not in checked_component_ids"):

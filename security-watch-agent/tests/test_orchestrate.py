@@ -869,6 +869,139 @@ def _standing_item(component_id: str = "os-openssl") -> dict:
     }
 
 
+def _migrated_item(component_id: str, advisory: str, title: str = "Known issue") -> dict:
+    item = _standing_item(component_id)
+    item["title"] = title
+    item["advisory"] = advisory
+    return item
+
+
+def test_standing_migration_rekeys_legacy_title_keys() -> None:
+    item = _migrated_item("os-openssl", "CVE-2026-107496")
+    items, key_map, survivors = orchestrate._canonicalize_standing(
+        {"os-openssl:Known issue": item}
+    )
+    assert key_map == {"os-openssl:Known issue": "os-openssl:CVE-2026-107496"}
+    assert survivors == {"os-openssl:CVE-2026-107496": "os-openssl:Known issue"}
+    assert list(items) == ["os-openssl:CVE-2026-107496"]
+    assert items["os-openssl:CVE-2026-107496"]["first_seen"] == item["first_seen"]
+
+
+def test_standing_migration_prefers_ghsa_over_backfilled_cve() -> None:
+    item = _migrated_item("litellm", "CVE-2026-40217")
+    item["title"] = "Guardrail sandbox escape (CVE-2026-40217, GHSA-wxxx-gvqv-xp7p)"
+    items, _, _ = orchestrate._canonicalize_standing({"litellm:old wording": item})
+    assert list(items) == ["litellm:GHSA-WXXX-GVQV-XP7P"]
+
+
+def test_standing_migration_collision_keeps_earliest_and_latest() -> None:
+    older = _migrated_item("os-openssl", "CVE-2026-107496", title="Old wording")
+    older["first_seen"] = "2026-11-01T00:00:00+00:00"
+    older["last_checked"] = "2026-11-02T00:00:00+00:00"
+    older["severity"] = "low"
+    newer = _migrated_item("os-openssl", "CVE-2026-107496", title="New wording")
+    newer["first_seen"] = "2026-11-03T00:00:00+00:00"
+    newer["last_checked"] = "2026-11-04T00:00:00+00:00"
+    newer["severity"] = "high"
+    items, key_map, survivors = orchestrate._canonicalize_standing(
+        {"os-openssl:Old wording": older, "os-openssl:New wording": newer}
+    )
+    merged = items["os-openssl:CVE-2026-107496"]
+    assert merged["first_seen"] == "2026-11-01T00:00:00+00:00"
+    assert merged["last_checked"] == "2026-11-04T00:00:00+00:00"
+    assert merged["severity"] == "high"
+    assert set(key_map.values()) == {"os-openssl:CVE-2026-107496"}
+    assert survivors == {"os-openssl:CVE-2026-107496": "os-openssl:New wording"}
+
+
+@pytest.mark.parametrize("canonical_first", [True, False])
+def test_colliding_notified_fingerprints_follow_survivor(
+    tmp_path: Path, canonical_first: bool
+) -> None:
+    cfg = config(tmp_path)
+    state_dir = Path(cfg["state_dir"])
+    state_dir.mkdir(parents=True)
+    finding = finding_report(advisory="GHSA-aaaa-bbbb-cccc")
+    matching = orchestrate._fingerprint(finding.findings[0])
+    canonical_key = "web-app:GHSA-AAAA-BBBB-CCCC"
+    legacy_key = "web-app:Legacy wording"
+    survivor = _migrated_item(
+        "web-app", "GHSA-aaaa-bbbb-cccc", title="Canonical wording"
+    )
+    survivor["first_seen"] = "2026-11-01T00:00:00+00:00"
+    survivor["last_checked"] = "2026-11-04T00:00:00+00:00"
+    loser = _migrated_item("web-app", "GHSA-aaaa-bbbb-cccc", title="Legacy wording")
+    loser["first_seen"] = "2026-10-01T00:00:00+00:00"
+    loser["last_checked"] = "2026-11-02T00:00:00+00:00"
+    if canonical_first:
+        standing = {canonical_key: survivor, legacy_key: loser}
+        notified = {canonical_key: matching, legacy_key: "stale-fingerprint"}
+    else:
+        standing = {legacy_key: loser, canonical_key: survivor}
+        notified = {legacy_key: "stale-fingerprint", canonical_key: matching}
+    (state_dir / "standing.json").write_text(json.dumps(standing))
+    (state_dir / "notified.json").write_text(json.dumps(notified))
+
+    code, cfg, state = run_once(tmp_path, notify=True, value=finding)
+    assert code == 0
+    assert state["notify"] == []
+    items = json.loads((state_dir / "standing.json").read_text())
+    assert list(items) == [canonical_key]
+    assert items[canonical_key]["first_seen"] == "2026-10-01T00:00:00+00:00"
+
+
+def test_rewording_keeps_standing_identity_and_silence(tmp_path: Path) -> None:
+    first = finding_report(
+        title="Possible issue in Acme Web App",
+        advisory="GHSA-aaaa-bbbb-cccc",
+    )
+    code, cfg, state = run_once(tmp_path, notify=True, value=first)
+    assert code == 0
+    assert len(state["notify"]) == 1
+    state_dir = Path(cfg["state_dir"])
+    key = "web-app:GHSA-AAAA-BBBB-CCCC"
+    standing = json.loads((state_dir / "standing.json").read_text())
+    assert list(standing) == [key]
+    first_seen = standing[key]["first_seen"]
+
+    reworded = finding_report(
+        title="Acme Web App flagged for the same advisory",
+        advisory="CVE-2026-123456 / GHSA-aaaa-bbbb-cccc",
+    )
+    code, cfg, state = run_once(tmp_path, notify=True, value=reworded)
+    assert code == 0
+    assert state["notify"] == []
+    standing = json.loads((state_dir / "standing.json").read_text())
+    assert list(standing) == [key]
+    assert standing[key]["first_seen"] == first_seen
+
+
+def test_legacy_standing_and_notified_migrate_without_alerts(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    state_dir = Path(cfg["state_dir"])
+    state_dir.mkdir(parents=True)
+    item = _migrated_item("web-app", "GHSA-aaaa-bbbb-cccc")
+    item["title"] = "Possible issue in Acme Web App"
+    item["severity"] = "high"
+    item["status"] = "possible"
+    item["sources"] = [URL1]
+    item["fingerprint"] = orchestrate._fingerprint(
+        finding_report(advisory="GHSA-aaaa-bbbb-cccc").findings[0]
+    )
+    legacy_key = "web-app:Possible issue in Acme Web App"
+    (state_dir / "standing.json").write_text(json.dumps({legacy_key: item}))
+    (state_dir / "notified.json").write_text(json.dumps({legacy_key: item["fingerprint"]}))
+
+    code, cfg, state = run_once(
+        tmp_path, notify=True, value=finding_report(advisory="GHSA-aaaa-bbbb-cccc")
+    )
+    assert code == 0
+    assert state["notify"] == []
+    standing = json.loads((state_dir / "standing.json").read_text())
+    assert list(standing) == ["web-app:GHSA-AAAA-BBBB-CCCC"]
+    assert standing["web-app:GHSA-AAAA-BBBB-CCCC"]["first_seen"] == item["first_seen"]
+
+
 def test_build_scope_unions_standing_advisory_and_changed(tmp_path: Path) -> None:
     mapped = orchestrate.map_inventory(collected(), config(tmp_path))
     snapshot = Inventory.model_validate(

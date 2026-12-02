@@ -158,8 +158,10 @@ receipts and performs no extra search.
 
 Standing findings persist in `standing.json` and are re-verified by every
 run; an item is cleared only after a successful re-check shows no match.
-Alert fingerprints are component-and-title keys, so a renamed finding alerts
-again as changed rather than being silently merged.
+Alert identity is the component plus its cited advisory IDs (GHSA preferred
+over CVE, title only when no ID is cited), so re-wording alone no longer
+re-alerts; the model is prompted to keep standing items' advisory IDs and
+titles.
 
 Runs **daily at 07:00 Europe/Vienna** from the user crontab; the daily
 server-health entry runs at 06:30. The installed command is the successor
