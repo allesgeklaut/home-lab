@@ -157,6 +157,17 @@ def version(value):
     return match.group(1) if match else None
 
 
+def probe_version(output):
+    r"""Version from a runtime probe's output, or None.
+
+    The optional leading "v" must be consumed before the digits: "AdGuard
+    Home, version v1.0.1" has no word boundary between "v" and "1", so a
+    bare \b form would capture the tail ("0.1") instead of the version.
+    """
+    match = re.search(r"\bv?(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?)\b", output)
+    return match[1] if match else None
+
+
 def command(args, timeout=15):
     try:
         return subprocess.run(args, check=True, capture_output=True, text=True, timeout=timeout,
@@ -518,9 +529,9 @@ def collect_local_inventory(config):
         if binary and item["state"] == "running":
             try:
                 output = command(["docker", "exec", name, *binary])
-                match = re.search(r"\b(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?)\b", output)
+                match = probe_version(output)
                 if match:
-                    component.update(version=match[1], version_source="runtime binary --version")
+                    component.update(version=match, version_source="runtime binary --version")
             except WatchError:
                 inventory["coverage_gaps"].append(f"{name}: binary runtime version unavailable.")
         if name in config["python_containers"] and item["state"] == "running":
@@ -566,7 +577,7 @@ def remote_collector_source(config):
     for name in ("PYTHON_PACKAGES", "BINARY_PROBES", "PROBE_PYTHON", "PROBE_NPM"):
         source += f"{name} = {globals()[name]!r}\n"
     source += "class WatchError(Exception): pass\n"
-    for function in (now, version, command, public_url, image_reference, label_matches_image, exposure, collect_local_inventory):
+    for function in (now, version, probe_version, command, public_url, image_reference, label_matches_image, exposure, collect_local_inventory):
         source += inspect.getsource(function) + "\n"
     return source + f"print(json.dumps(collect_local_inventory({config!r})))\n"
 

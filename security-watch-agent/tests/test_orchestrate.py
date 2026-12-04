@@ -830,21 +830,26 @@ def test_notification_body_is_bounded() -> None:
     assert "additional findings in the local report" in body
 
 
-def test_fingerprint_ignores_source_order() -> None:
+def test_fingerprint_ignores_sources() -> None:
     first = finding_report(sources=[URL1, URL2]).findings[0]
-    second = SecurityReport.model_validate(
+    resourced = SecurityReport.model_validate(
         report_payload(
             findings=[
                 {
                     **report_payload()["findings"][0],
-                    "sources": [URL2, URL1],
+                    "sources": [URL2],
                 }
             ]
         )
     ).findings[0]
-    assert orchestrate._fingerprint(first) == orchestrate._fingerprint(second)
+    # The model re-picks source URLs between runs; only severity and
+    # status changes may re-alert.
+    assert orchestrate._fingerprint(first) == orchestrate._fingerprint(resourced)
     assert orchestrate._fingerprint(first) != orchestrate._fingerprint(
         finding_report(sources=[URL1, URL2], severity="critical").findings[0]
+    )
+    assert orchestrate._fingerprint(first) != orchestrate._fingerprint(
+        finding_report(sources=[URL1, URL2], status="confirmed").findings[0]
     )
 
 
@@ -974,6 +979,110 @@ def test_rewording_keeps_standing_identity_and_silence(tmp_path: Path) -> None:
     standing = json.loads((state_dir / "standing.json").read_text())
     assert list(standing) == [key]
     assert standing[key]["first_seen"] == first_seen
+
+
+def test_advisory_id_drift_rekeys_standing_without_alert(tmp_path: Path) -> None:
+    first = finding_report(advisory="GHSA-WWWW-XXXX-YYYY and CVE-2026-41448")
+    code, cfg, state = run_once(tmp_path, notify=True, value=first)
+    assert code == 0
+    assert len(state["notify"]) == 1
+    state_dir = Path(cfg["state_dir"])
+    old_key = "web-app:GHSA-WWWW-XXXX-YYYY"
+    standing = json.loads((state_dir / "standing.json").read_text())
+    assert list(standing) == [old_key]
+    first_seen = standing[old_key]["first_seen"]
+
+    # The next report drops the GHSA and cites only the CVE alias: a
+    # different identity key for the same open item.
+    drift = finding_report(advisory="CVE-2026-41448")
+    code, cfg, state = run_once(tmp_path, notify=True, value=drift)
+    assert code == 0
+    assert state["notify"] == []
+    new_key = "web-app:CVE-2026-41448"
+    standing = json.loads((state_dir / "standing.json").read_text())
+    assert list(standing) == [new_key]
+    assert standing[new_key]["first_seen"] == first_seen
+    archive = json.loads((state_dir / "latest.json").read_text())
+    assert archive["notification"]["alerts"] == 0
+    assert archive["notification"]["resolved"] == 0
+    assert "resolved_findings" not in archive
+    notified = json.loads((state_dir / "notified.json").read_text())
+    assert list(notified) == [new_key]
+
+
+def test_absorbed_advisory_duplicates_keep_oldest_history(tmp_path: Path) -> None:
+    base = report_payload()["findings"][0]
+    day_one = SecurityReport.model_validate(
+        report_payload(
+            findings=[
+                {**base, "title": "First issue", "advisory": "GHSA-AAAA-BBBB-CCCC"},
+                {**base, "title": "Second issue", "advisory": "GHSA-DDDD-EEEE-FFFF / CVE-2026-1"},
+            ]
+        )
+    )
+    code, cfg, state = run_once(tmp_path, notify=True, value=day_one)
+    assert code == 0
+    state_dir = Path(cfg["state_dir"])
+    standing = json.loads((state_dir / "standing.json").read_text())
+    assert list(standing) == [
+        "web-app:GHSA-AAAA-BBBB-CCCC",
+        "web-app:GHSA-DDDD-EEEE-FFFF",
+    ]
+    earliest = standing["web-app:GHSA-AAAA-BBBB-CCCC"]["first_seen"]
+
+    # One finding citing both items' identifiers merges the two standing
+    # items: the duplicate is absorbed, not resolved, and history survives.
+    merged = finding_report(
+        advisory="GHSA-AAAA-BBBB-CCCC, GHSA-DDDD-EEEE-FFFF, CVE-2026-1"
+    )
+    code, cfg, state = run_once(tmp_path, notify=True, value=merged)
+    assert code == 0
+    assert state["notify"] == []
+    merged_key = "web-app:GHSA-AAAA-BBBB-CCCC+GHSA-DDDD-EEEE-FFFF"
+    standing = json.loads((state_dir / "standing.json").read_text())
+    assert list(standing) == [merged_key]
+    assert standing[merged_key]["first_seen"] == earliest
+    archive = json.loads((state_dir / "latest.json").read_text())
+    assert archive["notification"]["alerts"] == 0
+    assert archive["notification"]["resolved"] == 0
+    assert "resolved_findings" not in archive
+    notified = json.loads((state_dir / "notified.json").read_text())
+    assert list(notified) == [merged_key]
+
+
+def test_retired_fingerprint_format_migrates_without_storm(tmp_path: Path) -> None:
+    finding = finding_report(advisory="GHSA-aaaa-bbbb-cccc")
+    code, cfg, state = run_once(tmp_path, notify=True, value=finding)
+    assert code == 0
+    assert len(state["notify"]) == 1
+    state_dir = Path(cfg["state_dir"])
+    key = "web-app:GHSA-AAAA-BBBB-CCCC"
+    # State as the retired source-list format wrote it: the standing
+    # snapshot and its delivered fingerprint hashed sources too.
+    retired = "0" * 64
+    standing = json.loads((state_dir / "standing.json").read_text())
+    standing[key]["fingerprint"] = retired
+    (state_dir / "standing.json").write_text(json.dumps(standing))
+    (state_dir / "notified.json").write_text(json.dumps({key: retired}))
+
+    code, cfg, state = run_once(tmp_path, notify=True, value=finding)
+    assert code == 0
+    assert state["notify"] == []
+    notified = json.loads((state_dir / "notified.json").read_text())
+    assert notified[key] == orchestrate._fingerprint(finding.findings[0])
+
+    # A snapshot moved by a manual run no longer mirrors its delivered
+    # entry: a real severity/status change still alerts, once.
+    changed = finding_report(advisory="GHSA-aaaa-bbbb-cccc", status="confirmed")
+    standing = json.loads((state_dir / "standing.json").read_text())
+    standing[key]["fingerprint"] = "moved-by-a-manual-run"
+    (state_dir / "standing.json").write_text(json.dumps(standing))
+    code, cfg, state = run_once(tmp_path, notify=True, value=changed)
+    assert code == 0
+    assert len(state["notify"]) == 1
+    code, cfg, state = run_once(tmp_path, notify=True, value=changed)
+    assert code == 0
+    assert state["notify"] == []
 
 
 def test_legacy_standing_and_notified_migrate_without_alerts(tmp_path: Path) -> None:

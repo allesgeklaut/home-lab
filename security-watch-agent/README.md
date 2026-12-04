@@ -110,11 +110,15 @@ its key when a report cites both one day and only the GHSA the next. Each item
 stores the finding snapshot (severity, status, advisory, sources,
 installed/affected/fixed versions, exploited, confidence, impact,
 recommendation), `first_seen`, `last_checked`, and the alert fingerprint
-(severity, status, sorted source URLs).
+(severity, status).
 
 After a validated run, every reported finding either updates its open item
-(refresh snapshot and `last_checked`) or becomes a new item. A new item or a
-changed fingerprint alerts through `notified.json`. An open item is cleared
+(refresh snapshot and `last_checked`) or becomes a new item. A finding matches
+an open item when their identities are equal or their cited advisory IDs
+overlap on the same component, so a re-cited advisory with a drifted ID set
+(a CVE one day, its GHSA the next) updates the item under the new key instead
+of resolving the old one and re-alerting. A new item or a changed fingerprint
+alerts through `notified.json`. An open item is cleared
 only when its component is in the final scope, had a successful search in the
 run, and no matching finding was reported; it is appended to
 `resolved_findings` in `latest.json` with a resolution text and `resolved_at`,
@@ -225,12 +229,17 @@ diagnostics for diagnosis; `report.json` and the latest files are written only
 after a successful runner exit, scope containment, and validation.
 
 Recurrence uses `notified.json`, keyed by the canonical finding identity. The
-fingerprint is severity, status, and sorted source URLs. A finding alerts only
-when its key is new or its fingerprint changed. Legacy title-keyed state is
-re-keyed on load and its notified keys are remapped with it; when several old
-keys collapse into one, the surviving (most recently checked) snapshot's
-delivered fingerprint carries over, so a consistent state migrates without
-spurious alerts. Delivery is recorded only after ntfy
+fingerprint is severity and status; sources are recorded in the snapshot but
+do not trigger alerts, since the model re-picks URLs between runs. A finding
+alerts only when its key is new (no identity match, no advisory-ID overlap
+with an open item on the same component) or its fingerprint changed. Legacy
+title-keyed state is re-keyed on load and its notified keys are remapped with
+it; when several old keys collapse into one, the surviving (most recently
+checked) snapshot's delivered fingerprint carries over, so a consistent state
+migrates without spurious alerts. Delivered fingerprints written by the
+retired source-list format are rewritten in the current severity/status form
+when they mirror their standing item's snapshot, so the format change itself
+does not re-alert open items. Delivery is recorded only after ntfy
 succeeds: manual runs and failed deliveries consume nothing. `dependabot.json`
 records branches listed in a successful delivery; `coverage_notified.json`
 deduplicates coverage issues the same way. Alerts are urgent when any finding

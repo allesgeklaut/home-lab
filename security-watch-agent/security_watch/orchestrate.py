@@ -21,7 +21,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from .identity import ADVISORY_TOKEN, finding_key
+from .identity import ADVISORY_TOKEN, advisory_ids, finding_key
 from .inventory import InventoryError, load_inventory
 from .models import Inventory, InventoryComponent, SecurityReport
 from .runner_validate import (
@@ -881,9 +881,14 @@ def _snapshot_key(item: dict) -> str:
     return finding_key(item["component_id"], item["title"], item.get("advisory"))
 
 
+def _alert_fingerprint(severity: str, status: str) -> str:
+    return hashlib.sha256(json.dumps([severity, status]).encode()).hexdigest()
+
+
 def _fingerprint(finding) -> str:
-    fields = [finding.severity, finding.status, sorted(str(url) for url in finding.sources)]
-    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+    # Severity and status only: source lists churn between runs as the model
+    # re-picks URLs, and title re-wording is already absorbed by the identity.
+    return _alert_fingerprint(finding.severity, finding.status)
 
 
 def _first_advisory(title: str) -> str:
@@ -928,28 +933,95 @@ def _standing_snapshot(
     }
 
 
+def _match_standing(
+    findings: list,
+    stored: dict[str, dict],
+) -> tuple[dict[int, str], dict[int, list[str]]]:
+    """Match findings to standing items by identity, then by shared advisory IDs.
+
+    The model re-cites advisories with drifting identifier sets: a GHSA one
+    day, its CVE the next, both the day after. Exact identity keys would turn
+    each drift into a resolve-plus-re-alert pair. A non-empty advisory
+    intersection on the same component means the report is describing the
+    same open item, so the finding adopts the stored key's history and the
+    stored item is consumed instead of resolved. Returns the per-finding
+    matches (finding index -> stored key) and absorbed keys (finding index ->
+    stored keys folded into that finding).
+    """
+
+    ids_by_key = {
+        key: advisory_ids(item.get("advisory"), item["title"])
+        for key, item in stored.items()
+    }
+    ids_by_finding = [
+        advisory_ids(finding.advisory, finding.title) for finding in findings
+    ]
+    matches: dict[int, str] = {}
+    taken: set[str] = set()
+    for index, finding in enumerate(findings):
+        key = _finding_key(finding)
+        if key in stored:
+            matches[index] = key
+            taken.add(key)
+            continue
+        identifiers = ids_by_finding[index]
+        if not identifiers:
+            continue
+        for stored_key, item in stored.items():
+            if stored_key in taken or item["component_id"] != finding.component_id:
+                continue
+            if ids_by_key[stored_key] & identifiers:
+                matches[index] = stored_key
+                taken.add(stored_key)
+                break
+    absorbed: dict[int, list[str]] = {}
+    for stored_key, item in stored.items():
+        if stored_key in taken or not ids_by_key[stored_key]:
+            continue
+        for index, finding in enumerate(findings):
+            if index not in matches or item["component_id"] != finding.component_id:
+                continue
+            if ids_by_key[stored_key] & ids_by_finding[index]:
+                absorbed.setdefault(index, []).append(stored_key)
+                taken.add(stored_key)
+                break
+    return matches, absorbed
+
+
 def _reconcile_standing(
     stored: dict[str, dict],
     findings: list,
+    matches: dict[int, str],
+    absorbed: dict[int, list[str]],
     mapped: Mapped,
     checked_at: str,
     final_ids: set[str],
     searched_ids: set[str],
 ) -> tuple[dict[str, dict], list[dict]]:
-    current = {_finding_key(finding) for finding in findings}
     next_items: dict[str, dict] = {}
-    for finding in findings:
-        key = _finding_key(finding)
-        existing = stored.get(key, {})
-        next_items[key] = _standing_snapshot(
+    for index, finding in enumerate(findings):
+        prior: list[dict] = []
+        matched_key = matches.get(index)
+        if matched_key is not None and matched_key in stored:
+            prior.append(stored[matched_key])
+        for absorbed_key in absorbed.get(index, []):
+            if absorbed_key in stored:
+                prior.append(stored[absorbed_key])
+        first_seen = min(
+            (item["first_seen"] for item in prior), default=checked_at
+        )
+        next_items[_finding_key(finding)] = _standing_snapshot(
             finding,
             mapped,
             checked_at,
-            existing.get("first_seen", checked_at),
+            first_seen,
         )
     resolved: list[dict] = []
+    handled = set(matches.values())
+    for keys in absorbed.values():
+        handled.update(keys)
     for key, item in stored.items():
-        if key in current:
+        if key in handled or key in next_items:
             continue
         component_id = item["component_id"]
         if component_id in final_ids and component_id in searched_ids:
@@ -1703,14 +1775,27 @@ def run(
             if standing_survivors.get(new_key, key) != key:
                 continue
             stored_notified[new_key] = value
-        active = {_finding_key(finding) for finding in validated.report.findings}
-        retained = {
-            key: value for key, value in stored_notified.items() if key in active
-        }
+        # Migration: fingerprints written by the retired source-list format
+        # can never equal the current severity/status hash. An entry that
+        # mirrors its standing item's recorded fingerprint provably describes
+        # that delivered snapshot, so it is rewritten in the current format;
+        # diverged entries (a manual run moved the snapshot) still alert.
+        for key, item in stored_standing.items():
+            if stored_notified.get(key) == item.get("fingerprint"):
+                stored_notified[key] = _alert_fingerprint(
+                    item.get("severity"), item.get("status")
+                )
+        matches, absorbed = _match_standing(
+            validated.report.findings, stored_standing
+        )
+        # A matched finding compares its fingerprint against the notified
+        # entry of the standing item it adopts, so advisory-set drift re-keys
+        # the item silently instead of alerting as new.
         alerts = [
             finding
-            for finding in validated.report.findings
-            if retained.get(_finding_key(finding)) != _fingerprint(finding)
+            for index, finding in enumerate(validated.report.findings)
+            if stored_notified.get(matches.get(index, _finding_key(finding)))
+            != _fingerprint(finding)
         ]
         # PORT NOTE: the report contract has no priority field; every validated
         # finding is eligible for new/changed delivery. Legacy alerted only
@@ -1719,6 +1804,8 @@ def run(
         standing_next, resolved = _reconcile_standing(
             stored_standing,
             validated.report.findings,
+            matches,
+            absorbed,
             mapped,
             checked_at,
             set(final_ids),
@@ -1792,10 +1879,12 @@ def run(
                     raise OrchestrateError(
                         f"Notification failed ({type(error).__name__})"
                     ) from None
-            delivered_notified = dict(retained)
-            delivered_notified.update(
-                {_finding_key(finding): _fingerprint(finding) for finding in alerts}
-            )
+            # Notified mirrors the active standing items: one entry per
+            # finding, under its (possibly re-keyed) identity.
+            delivered_notified = {
+                _finding_key(finding): _fingerprint(finding)
+                for finding in validated.report.findings
+            }
             _atomic_json(notified_path, delivered_notified)
             _atomic_json(
                 delivered_path,

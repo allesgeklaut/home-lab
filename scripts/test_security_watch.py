@@ -175,6 +175,14 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(watch.version("v1.2.3"), "1.2.3")
         self.assertEqual(watch.version("1:9.6p1-3ubuntu13.20"), "1:9.6p1-3ubuntu13.20")
 
+    def test_probe_version_keeps_v_prefixed_releases(self):
+        # "version v1.0.1" has no word boundary between "v" and "1"; a bare
+        # \b form would capture the tail "0.1" instead of the release.
+        self.assertEqual(watch.probe_version("AdGuard Home, version v1.0.1"), "1.0.1")
+        self.assertEqual(watch.probe_version("Redis server v=7.4.0 (Built...)"), "7.4.0")
+        self.assertEqual(watch.probe_version("cloudflared version 2026.10.0"), "2026.10.0")
+        self.assertIsNone(watch.probe_version("no release number in this output"))
+
     def test_inherited_base_labels_are_not_application_versions(self):
         self.assertFalse(watch.label_matches_image("training-log:local", "https://github.com/astral-sh/uv"))
         self.assertFalse(watch.label_matches_image("storyteller:latest", None))
