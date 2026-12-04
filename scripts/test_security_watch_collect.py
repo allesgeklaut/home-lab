@@ -243,6 +243,39 @@ class ApiTests(unittest.TestCase):
             checks = watch.advisory_checks(data)
         self.assertEqual(len(checks["errors"]), 2)
 
+    def test_osv_query_receipts_require_whole_valid_response(self):
+        data = inventory()
+        package = {"component": "app", "name": "brotli", "ecosystem": "PyPI", "version": "1.2.1"}
+        data["packages"] = [package]
+        feed = {"vulnerabilities": [], "catalogVersion": "test"}
+        for results, expected in [([{}], [{**package, "advisories": []}]),
+                                  ([], []), ([{"vulns": "invalid"}], [])]:
+            with patch.object(watch, "request_json", side_effect=[{"results": results}, feed]):
+                checks = watch.advisory_checks(data)
+            self.assertEqual(checks["osv_queries"], expected)
+            if not expected:
+                self.assertTrue(checks["errors"])
+
+    def test_notify_sends_body_with_bearer_token_and_priority(self):
+        message = "Example findings body."
+        with tempfile.TemporaryDirectory() as directory:
+            token = Path(directory) / "token"
+            token.write_text("test-token\n")
+            config = {"ntfy_token_file": str(token), "ntfy_url": "http://localhost/topic"}
+            with patch.object(watch, "build_opener") as opener:
+                watch.notify(config, message, urgent=True)
+        request = opener.return_value.open.call_args.args[0]
+        self.assertEqual(request.data, message.encode())
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
+        self.assertEqual(request.get_header("Priority"), "high")
+
+    def test_notification_transport_refuses_silent_truncation(self):
+        with patch.object(watch, "read_key") as credential, patch.object(watch, "build_opener") as opener:
+            with self.assertRaises(watch.WatchError):
+                watch.notify({}, "\u754c" * 1200)
+        credential.assert_not_called()
+        opener.assert_not_called()
+
 
 BRANCH_LISTING = ("origin/dependabot/docker_compose/paperless/library/postgres-18\t2026-10-24\tb1573cca\n"
                   "origin/dependabot/docker_compose/engram/postgres-18-alpine\t2026-10-25\t17aaa369\n")

@@ -136,10 +136,11 @@ news, CISA KEV additions, and exploitation in the wild.
 ## Config
 
 `security_watch/orchestrate.json` is tracked and contains no secrets. The
-collection values are ported verbatim from `scripts/security-watch.json`:
-`host_alias`, `remote_hosts_file`, `exposure`, `host_packages`,
-`host_package_prefixes`, `python_containers`, `state_dir`, `retention_days`,
-`ntfy_url`, and `ntfy_token_file`. Runner settings are `deadline_seconds`
+collection values are ported verbatim from
+`scripts/security-watch-collect.json` (`host_alias`, `remote_hosts_file`,
+`exposure`, `host_packages`, `host_package_prefixes`, `python_containers`),
+with run state and delivery keys of its own (`state_dir`, `retention_days`,
+`ntfy_url`, and `ntfy_token_file`). Runner settings are `deadline_seconds`
 (3600, passed to the runner), `max_components` (50; at most 50), and
 `news_queries`. The whole run also has an alarm-style bound of
 `deadline_seconds + 300`.

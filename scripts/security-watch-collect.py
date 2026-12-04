@@ -4,8 +4,9 @@
 Inventories the main host and configured SSH hosts (Docker containers with
 runtime binary/Python/npm probes, host OS packages), queries OSV for the
 selected packages, fetches CISA's known-exploited catalog, and lists the
-repository's Dependabot branches. Standard library only: no LLM calls, no
-credential-value reads, and no model output is ever executed. The successor
+repository's Dependabot branches. Standard library only: no LLM calls and no
+model output is ever executed; the collection path reads no credential values
+(notify() reads only its ntfy token). The successor
 (security-watch-agent/) imports this script's collection functions plus the
 ntfy notify() helper and owns the 07:00 cron; running this file directly
 prints the sanitized inventory for debugging. Remote collection ships a
