@@ -18,7 +18,7 @@ from security_watch.validation import ReportValidationError
 
 from .helpers import URL1, URL2, report, report_payload
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "legacy_inventory.json"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "collected_inventory.json"
 DASHBOARD_REPORT = Path("/opt/stacks/dashboard/app/security_report.py")
 
 
@@ -94,7 +94,7 @@ def collected(inventory: dict | None = None, checks: dict | None = None, **kwarg
     )
 
 
-def fake_legacy(
+def fake_collector(
     inventory: dict | None = None,
     checks: dict | None = None,
     dependabot: list | None = None,
@@ -211,16 +211,16 @@ def run_once(
     notifier=None,
 ):
     cfg = config(tmp_path)
-    legacy, state = fake_legacy(inventory, checks, dependabot, gap)
+    collector, state = fake_collector(inventory, checks, dependabot, gap)
     runner = fake_runner()
     validator = fake_validator(value, degraded, failures=failures)
     code = orchestrate.run(
         cfg,
         notify,
-        legacy=legacy,
+        collector=collector,
         runner=runner,
         validator=validator,
-        notifier=notifier or legacy.notify,
+        notifier=notifier or collector.notify,
     )
     return code, cfg, state
 
@@ -295,7 +295,7 @@ def test_map_inventory_requires_at_least_one_component(tmp_path: Path) -> None:
         )
 
 
-def test_collect_uses_legacy_functions_with_adapter(tmp_path: Path) -> None:
+def test_collect_uses_collector_functions_with_adapter(tmp_path: Path) -> None:
     seen = {}
     inventory = json.loads(json.dumps(CLEAN_INVENTORY))
     inventory["collection_errors"] = ["edge: SSH inventory failed (timeout)."]
@@ -454,7 +454,7 @@ def test_runner_staging_is_cleared_after_artifacts_are_copied(tmp_path: Path) ->
 
 def test_repair_round_fixes_a_rejected_report(tmp_path: Path) -> None:
     cfg = config(tmp_path)
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
     runner = fake_runner()
     validator = fake_validator(
         failures=[
@@ -463,7 +463,7 @@ def test_repair_round_fixes_a_rejected_report(tmp_path: Path) -> None:
         ],
     )
 
-    code = orchestrate.run(cfg, False, legacy=legacy, runner=runner, validator=validator)
+    code = orchestrate.run(cfg, False, collector=collector, runner=runner, validator=validator)
 
     assert code == 0
     assert len(runner.messages) == 1
@@ -476,12 +476,12 @@ def test_repair_round_fixes_a_rejected_report(tmp_path: Path) -> None:
 
 def test_repair_rounds_are_bounded_at_five(tmp_path: Path) -> None:
     cfg = config(tmp_path)
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
     runner = fake_runner()
     validator = fake_validator(failures=["Report validation failed: broken"] * 8)
 
     with pytest.raises(orchestrate.OrchestrateError, match="broken"):
-        orchestrate.run(cfg, False, legacy=legacy, runner=runner, validator=validator)
+        orchestrate.run(cfg, False, collector=collector, runner=runner, validator=validator)
 
     assert len(runner.messages) == 5
     assert not (Path(cfg["state_dir"]) / "latest.json").exists()
@@ -648,12 +648,12 @@ def test_operational_failure_exits_3(
 ) -> None:
     cfg_path = tmp_path / "orchestrate.json"
     cfg_path.write_text(json.dumps(config(tmp_path)))
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
 
     def bad_runner(cfg, inventory_path, run_dir, **kwargs):
         raise orchestrate.OrchestrateError("runner exploded")
 
-    monkeypatch.setattr(orchestrate, "load_legacy", lambda: legacy)
+    monkeypatch.setattr(orchestrate, "load_collector", lambda: collector)
     monkeypatch.setattr(orchestrate, "run_runner", bad_runner)
 
     assert orchestrate.main(["--config", str(cfg_path)]) == 3
@@ -707,15 +707,15 @@ def test_manual_run_does_not_prune_stale_state(tmp_path: Path) -> None:
     state_dir = Path(cfg["state_dir"])
     state_dir.mkdir(parents=True)
     (state_dir / "notified.json").write_text(json.dumps({"stale:key": "value"}))
-    legacy, state = fake_legacy()
+    collector, state = fake_collector()
 
     code = orchestrate.run(
         cfg,
         False,
-        legacy=legacy,
+        collector=collector,
         runner=fake_runner(),
         validator=fake_validator(),
-        notifier=legacy.notify,
+        notifier=collector.notify,
     )
 
     assert code == 0
@@ -788,7 +788,7 @@ def test_coverage_issue_notified_once(tmp_path: Path) -> None:
 
 def test_notify_failure_does_not_consume_state(tmp_path: Path) -> None:
     cfg = config(tmp_path)
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
 
     def failing_notifier(cfg, body, urgent=False):
         raise RuntimeError("ntfy down")
@@ -797,7 +797,7 @@ def test_notify_failure_does_not_consume_state(tmp_path: Path) -> None:
         orchestrate.run(
             cfg,
             True,
-            legacy=legacy,
+            collector=collector,
             runner=fake_runner(),
             validator=fake_validator(),
             notifier=failing_notifier,
@@ -881,7 +881,7 @@ def _migrated_item(component_id: str, advisory: str, title: str = "Known issue")
     return item
 
 
-def test_standing_migration_rekeys_legacy_title_keys() -> None:
+def test_standing_migration_rekeys_old_title_keys() -> None:
     item = _migrated_item("os-openssl", "CVE-2026-107496")
     items, key_map, survivors = orchestrate._canonicalize_standing(
         {"os-openssl:Known issue": item}
@@ -929,21 +929,21 @@ def test_colliding_notified_fingerprints_follow_survivor(
     finding = finding_report(advisory="GHSA-aaaa-bbbb-cccc")
     matching = orchestrate._fingerprint(finding.findings[0])
     canonical_key = "web-app:GHSA-AAAA-BBBB-CCCC"
-    legacy_key = "web-app:Legacy wording"
+    old_key = "web-app:Old wording"
     survivor = _migrated_item(
         "web-app", "GHSA-aaaa-bbbb-cccc", title="Canonical wording"
     )
     survivor["first_seen"] = "2026-11-01T00:00:00+00:00"
     survivor["last_checked"] = "2026-11-04T00:00:00+00:00"
-    loser = _migrated_item("web-app", "GHSA-aaaa-bbbb-cccc", title="Legacy wording")
+    loser = _migrated_item("web-app", "GHSA-aaaa-bbbb-cccc", title="Old wording")
     loser["first_seen"] = "2026-10-01T00:00:00+00:00"
     loser["last_checked"] = "2026-11-02T00:00:00+00:00"
     if canonical_first:
-        standing = {canonical_key: survivor, legacy_key: loser}
-        notified = {canonical_key: matching, legacy_key: "stale-fingerprint"}
+        standing = {canonical_key: survivor, old_key: loser}
+        notified = {canonical_key: matching, old_key: "stale-fingerprint"}
     else:
-        standing = {legacy_key: loser, canonical_key: survivor}
-        notified = {legacy_key: "stale-fingerprint", canonical_key: matching}
+        standing = {old_key: loser, canonical_key: survivor}
+        notified = {old_key: "stale-fingerprint", canonical_key: matching}
     (state_dir / "standing.json").write_text(json.dumps(standing))
     (state_dir / "notified.json").write_text(json.dumps(notified))
 
@@ -1085,7 +1085,7 @@ def test_retired_fingerprint_format_migrates_without_storm(tmp_path: Path) -> No
     assert state["notify"] == []
 
 
-def test_legacy_standing_and_notified_migrate_without_alerts(tmp_path: Path) -> None:
+def test_old_standing_and_notified_migrate_without_alerts(tmp_path: Path) -> None:
     cfg = config(tmp_path)
     state_dir = Path(cfg["state_dir"])
     state_dir.mkdir(parents=True)
@@ -1097,9 +1097,9 @@ def test_legacy_standing_and_notified_migrate_without_alerts(tmp_path: Path) -> 
     item["fingerprint"] = orchestrate._fingerprint(
         finding_report(advisory="GHSA-aaaa-bbbb-cccc").findings[0]
     )
-    legacy_key = "web-app:Possible issue in Acme Web App"
-    (state_dir / "standing.json").write_text(json.dumps({legacy_key: item}))
-    (state_dir / "notified.json").write_text(json.dumps({legacy_key: item["fingerprint"]}))
+    old_key = "web-app:Possible issue in Acme Web App"
+    (state_dir / "standing.json").write_text(json.dumps({old_key: item}))
+    (state_dir / "notified.json").write_text(json.dumps({old_key: item["fingerprint"]}))
 
     code, cfg, state = run_once(
         tmp_path, notify=True, value=finding_report(advisory="GHSA-aaaa-bbbb-cccc")
@@ -1201,7 +1201,7 @@ def _scope_rewriting_runner(change) -> object:
 
 def test_final_scope_cannot_rewrite_base_component(tmp_path: Path) -> None:
     cfg = config(tmp_path)
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
 
     def rewrite(data: dict) -> None:
         data["components"][0]["version"] = "9.9.9"
@@ -1210,7 +1210,7 @@ def test_final_scope_cannot_rewrite_base_component(tmp_path: Path) -> None:
         orchestrate.run(
             cfg,
             False,
-            legacy=legacy,
+            collector=collector,
             runner=_scope_rewriting_runner(rewrite),
             validator=fake_validator(),
         )
@@ -1218,7 +1218,7 @@ def test_final_scope_cannot_rewrite_base_component(tmp_path: Path) -> None:
 
 def test_final_scope_cannot_add_unknown_component(tmp_path: Path) -> None:
     cfg = config(tmp_path)
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
 
     def append(data: dict) -> None:
         data["components"].append(
@@ -1234,7 +1234,7 @@ def test_final_scope_cannot_add_unknown_component(tmp_path: Path) -> None:
         orchestrate.run(
             cfg,
             False,
-            legacy=legacy,
+            collector=collector,
             runner=_scope_rewriting_runner(append),
             validator=fake_validator(),
         )
@@ -1242,7 +1242,7 @@ def test_final_scope_cannot_add_unknown_component(tmp_path: Path) -> None:
 
 def test_final_scope_cannot_remove_base_components(tmp_path: Path) -> None:
     cfg = config(tmp_path)
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
 
     def clear(data: dict) -> None:
         data["components"] = []
@@ -1251,7 +1251,7 @@ def test_final_scope_cannot_remove_base_components(tmp_path: Path) -> None:
         orchestrate.run(
             cfg,
             False,
-            legacy=legacy,
+            collector=collector,
             runner=_scope_rewriting_runner(clear),
             validator=fake_validator(),
         )

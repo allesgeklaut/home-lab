@@ -36,7 +36,7 @@ from .runner_validate import (
 from .validation import ReportValidationError, validate_report
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-LEGACY_SCRIPT = PROJECT_ROOT.parent / "scripts" / "security-watch.py"
+COLLECTION_SCRIPT = PROJECT_ROOT.parent / "scripts" / "security-watch-collect.py"
 RUNNER_DIR = PROJECT_ROOT / "runner"
 DEFAULT_CONFIG = Path(__file__).with_name("orchestrate.json")
 MAX_COMPONENTS = 50
@@ -64,7 +64,7 @@ class Mapped:
     inventory: Inventory
     limitations: list[str]
     issues: list[str]
-    legacy_ids: dict[str, str]
+    package_ids: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -103,16 +103,16 @@ def load_config(path: str | Path) -> dict:
     return raw
 
 
-def load_legacy(path: str | Path | None = None):
-    source = Path(path or LEGACY_SCRIPT)
-    spec = importlib.util.spec_from_file_location("security_watch_legacy", source)
+def load_collector(path: str | Path | None = None):
+    source = Path(path or COLLECTION_SCRIPT)
+    spec = importlib.util.spec_from_file_location("security_watch_collector", source)
     if spec is None or spec.loader is None:
-        raise OrchestrateError("Cannot load the legacy watcher")
+        raise OrchestrateError("Cannot load the collection script")
     module = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(module)
     except Exception as error:  # noqa: BLE001 - import boundary
-        raise OrchestrateError(f"Legacy watcher load failed ({type(error).__name__})") from None
+        raise OrchestrateError(f"Collection script load failed ({type(error).__name__})") from None
     return module
 
 
@@ -123,7 +123,7 @@ def _positive_int(config: dict, key: str) -> int:
     return value
 
 
-def collect(legacy, config: dict) -> Collected:
+def collect(collector, config: dict) -> Collected:
     adapter = {
         "host_alias": config["host_alias"],
         "exposure": config["exposure"],
@@ -133,25 +133,25 @@ def collect(legacy, config: dict) -> Collected:
     }
     if config.get("remote_hosts_file"):
         adapter["remote_hosts_file"] = config["remote_hosts_file"]
-    inventory = legacy.collect_inventory(adapter)
+    inventory = collector.collect_inventory(adapter)
     if not isinstance(inventory, dict):
-        raise OrchestrateError("Legacy collection returned an invalid inventory")
-    checks = legacy.advisory_checks(inventory)
+        raise OrchestrateError("Collection returned an invalid inventory")
+    checks = collector.advisory_checks(inventory)
     if not isinstance(checks, dict):
-        raise OrchestrateError("Legacy advisory checks returned an invalid result")
+        raise OrchestrateError("Advisory checks returned an invalid result")
     checks["errors"] = list(checks.get("errors", [])) + list(
         inventory.get("collection_errors", [])
     )
     candidates = checks.get("kev_candidates")
-    relevant = getattr(legacy, "relevant_kev_candidates", None)
+    relevant = getattr(collector, "relevant_kev_candidates", None)
     if isinstance(candidates, list) and relevant is not None:
         checks["kev_candidates_total"] = len(candidates)
         checks["kev_candidates"], checks["kev_candidates_omitted"] = relevant(
             candidates, inventory
         )
-    dependabot, gap = legacy.collect_dependabot()
+    dependabot, gap = collector.collect_dependabot()
     if not isinstance(dependabot, list):
-        raise OrchestrateError("Legacy Dependabot collection returned an invalid result")
+        raise OrchestrateError("Dependabot collection returned an invalid result")
     return Collected(inventory, checks, dependabot, gap)
 
 
@@ -349,21 +349,23 @@ def map_inventory(collected: Collected, config: dict) -> Mapped:
                     name,
                 )
             )
-    for _, name, _, component_id, version, legacy_id in sorted(
+    for _, name, _, component_id, version, package_id in sorted(
         host_candidates, key=lambda item: (item[0], item[1], item[2])
     ):
         candidates.append(
-            (component_id, name, version, "OS", "host OS package", legacy_id)
+            (component_id, name, version, "OS", "host OS package", package_id)
         )
 
     components: list[InventoryComponent] = []
-    legacy_ids: dict[str, str] = {}
+    # Collected package name -> mapped component id: advisory matches
+    # (OSV/KEV entries) carry the collected name, not the mapped id.
+    package_ids: dict[str, str] = {}
     seen: set[str] = set()
     duplicates = 0
     overflow = 0
-    for component_id, name, version, ecosystem, notes, legacy_id in candidates:
-        if legacy_id:
-            legacy_ids.setdefault(legacy_id, component_id)
+    for component_id, name, version, ecosystem, notes, package_id in candidates:
+        if package_id:
+            package_ids.setdefault(package_id, component_id)
         if component_id in seen:
             duplicates += 1
             continue
@@ -409,7 +411,7 @@ def map_inventory(collected: Collected, config: dict) -> Mapped:
         inventory = Inventory(schema_version=1, environment="homelab", components=components)
     except ValidationError as error:
         raise OrchestrateError(f"Mapped inventory is invalid: {error}") from None
-    return Mapped(inventory, _unique(limitations), issues, legacy_ids)
+    return Mapped(inventory, _unique(limitations), issues, package_ids)
 
 
 def _bun() -> str:
@@ -655,7 +657,7 @@ def _load_standing(path: Path) -> dict[str, dict]:
         ):
             raise OrchestrateError("standing.json is invalid")
     # Keys are derived, not trusted: _canonicalize_standing re-keys the items
-    # from their content, which also migrates legacy title keys.
+    # from their content, which also migrates old title keys.
     return data
 
 
@@ -664,7 +666,7 @@ def _canonicalize_standing(
 ) -> tuple[dict[str, dict], dict[str, str], dict[str, str]]:
     """Re-key items by canonical identity; return items, key map, survivors.
 
-    Keys are derived from item content, so legacy title-keyed files migrate on
+    Keys are derived from item content, so old title-keyed files migrate on
     load. Two keys that collapse into one keep the earliest first_seen and the
     latest last_checked; the most recently checked snapshot wins the content,
     and its old key is recorded as the survivor so delivery fingerprints can
@@ -724,7 +726,7 @@ def _advisory_component_ids(collected: Collected, mapped: Mapped) -> set[str]:
         raw = _clean(match.get("component"), 120)
         candidate = (
             by_package.get(package)
-            or mapped.legacy_ids.get(raw)
+            or mapped.package_ids.get(raw)
             or _slug(raw.split(":")[-1])
         )
         if candidate in inventory_ids:
@@ -1609,14 +1611,14 @@ def run(
     config: dict,
     send_notifications: bool = False,
     *,
-    legacy,
+    collector,
     runner=None,
     validator=None,
     notifier=None,
 ) -> int:
     runner = runner or run_runner
     validator = validator or validate_run
-    notifier = notifier or legacy.notify
+    notifier = notifier or collector.notify
 
     state = Path(config["state_dir"]).expanduser()
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1627,7 +1629,7 @@ def run(
             raise OrchestrateError("Another security-watch run is already active") from None
 
         stamp = _stamp()
-        collected = collect(legacy, config)
+        collected = collect(collector, config)
         mapped = map_inventory(collected, config)
         news_queries = _news_queries(config)
         run_dir = state / "runs" / stamp
@@ -1798,8 +1800,8 @@ def run(
             != _fingerprint(finding)
         ]
         # PORT NOTE: the report contract has no priority field; every validated
-        # finding is eligible for new/changed delivery. Legacy alerted only
-        # act_now/update_soon findings.
+        # finding is eligible for new/changed delivery. The retired pipeline
+        # alerted only act_now/update_soon findings.
 
         standing_next, resolved = _reconcile_standing(
             stored_standing,
@@ -1939,7 +1941,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m security_watch.orchestrate",
         description=(
-            "Collect the legacy inventory, run the local research runner, validate "
+            "Collect the inventory, run the local research runner, validate "
             "the report, and write/alert the daily state."
         ),
     )
@@ -1961,14 +1963,14 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     os.umask(0o077)
     config = None
-    legacy = None
+    collector = None
     try:
         config = load_config(args.config)
-        legacy = load_legacy()
+        collector = load_collector()
         signal.signal(signal.SIGALRM, _alarm)
         signal.alarm(_positive_int(config, "deadline_seconds") + 300)
         try:
-            return run(config, args.notify, legacy=legacy)
+            return run(config, args.notify, collector=collector)
         finally:
             signal.alarm(0)
     except (OrchestrateError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
@@ -1978,9 +1980,9 @@ def main(argv: list[str] | None = None) -> int:
             else f"Local operation/configuration error ({type(error).__name__})"
         )
         print("Security watch failed: " + message, file=sys.stderr)
-        if args.notify and config and legacy is not None:
+        if args.notify and config and collector is not None:
             try:
-                legacy.notify(config, "Security check FAILED; no all-clear result. " + message)
+                collector.notify(config, "Security check FAILED; no all-clear result. " + message)
             except Exception:  # noqa: BLE001 - best-effort failure delivery
                 print("Failure notification could not be delivered", file=sys.stderr)
         return 3

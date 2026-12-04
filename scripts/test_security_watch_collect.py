@@ -1,0 +1,279 @@
+import importlib.metadata
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location(
+    "security_watch_collect", Path(__file__).with_name("security-watch-collect.py")
+)
+watch = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(watch)
+URL = "https://github.com/example/app/security/advisories/GHSA-abcd-1234-5678"
+
+
+def inventory():
+    return {
+        "host": {"packages": []},
+        "components": [{"id": "app", "image": "example/app:1.0.0", "version": "1.0.0"}],
+        "packages": [], "coverage_gaps": [],
+    }
+
+
+class InventoryTests(unittest.TestCase):
+    def test_python_probe_includes_brotli_bindings_and_skips_missing_packages(self):
+        self.assertTrue({"brotli", "brotlicffi"}.issubset(watch.PYTHON_PACKAGES))
+        packages = {"brotli": "1.0.0", "brotlicffi": "1.0.0.1"}
+
+        def installed_version(name):
+            if name not in packages:
+                raise importlib.metadata.PackageNotFoundError(name)
+            return packages[name]
+
+        with patch.object(importlib.metadata, "version", side_effect=installed_version), \
+             patch.object(watch.sys, "argv", ["probe", *watch.PYTHON_PACKAGES]), \
+             patch("builtins.print") as output:
+            exec(watch.PROBE_PYTHON, {})
+        output.assert_called_once_with(json.dumps(packages))
+
+    def test_brotli_metadata_is_collected_for_paperless_and_calibre(self):
+        config = json.loads(Path(watch.__file__).with_suffix(".json").read_text())
+        names = ["paperless-webserver-1", "calibre-web"]
+        self.assertTrue(set(names).issubset(config["python_containers"]))
+        packages = {"brotli": "1.0.0", "brotlicffi": "1.0.0.1"}
+
+        def command(args, **kwargs):
+            if args[0] == "uname":
+                return "1.2.3\n"
+            if args[0] == "dpkg-query":
+                return ""
+            if args[0] == "apt":
+                return "Listing...\n"
+            if args[:3] == ["docker", "ps", "-aq"]:
+                return "\n".join(names)
+            if args[:2] == ["docker", "inspect"]:
+                return "\n".join(json.dumps({
+                    "id": "/" + name, "image": "example/app:1.0.0", "state": "running",
+                    "image_id": "sha256:abc", "network": "bridge", "ports": {},
+                }) for name in names)
+            if args[:3] == ["docker", "image", "inspect"]:
+                return json.dumps({"version": None, "source": None, "revision": None})
+            if args[:2] == ["docker", "exec"]:
+                self.assertEqual(args[3:7], ["python", "-B", "-c", watch.PROBE_PYTHON])
+                self.assertEqual(args[7:], list(watch.PYTHON_PACKAGES))
+                return json.dumps(packages)
+            raise AssertionError(args)
+
+        with patch.object(watch, "command", side_effect=command):
+            value = watch.collect_local_inventory(config)
+        self.assertEqual(value["packages"], [
+            {"component": name, "ecosystem": "PyPI", "name": package,
+             "version": installed, "source": "runtime Python metadata"}
+            for name in names for package, installed in packages.items()
+        ])
+        self.assertEqual(len(value["package_probes"]), 2)
+        for probe in value["package_probes"]:
+            self.assertIn("brotlicffi", probe["names"])
+            self.assertNotIn("brotlicffi", probe["missing"])
+            self.assertIn("cryptography", probe["missing"])
+
+        with patch.object(watch, "command", side_effect=lambda args, **kw:
+                          "[]" if args[:2] == ["docker", "exec"] else command(args, **kw)):
+            failed = watch.collect_local_inventory(config)
+        self.assertEqual(failed["package_probes"], [])
+        self.assertEqual(failed["packages"], [])
+        self.assertTrue(any("Python runtime versions could not be read" in gap for gap in failed["coverage_gaps"]))
+
+    def test_remote_collector_contains_only_fixed_inventory_code(self):
+        config = {"host_alias": "remote", "host_packages": [], "exposure": {}, "python_containers": []}
+        source = watch.remote_collector_source(config)
+        compile(source, "remote-collector", "exec")
+        for forbidden in ("MISTRAL", "read_key", "request_json", "research(", "ssh", "setup_agent"):
+            self.assertNotIn(forbidden, source)
+        namespace = {}
+        # Load definitions without running the final collection call.
+        exec(source.rsplit("print(json.dumps", 1)[0], namespace)
+        self.assertIn("collect_local_inventory", namespace)
+        self.assertNotIn("collect_inventory", namespace)
+
+    def test_ssh_inventory_is_namespaced_and_targets_are_not_forwarded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "hosts.json"
+            path.write_text(json.dumps([{"alias": "remote", "target": "user@private.example"}]))
+            remote = inventory()
+            remote.update(collected_at="2026-10-23T00:00:00Z", host={"alias": "remote", "packages": [{"name": "openssl", "version": "3.0.0"}], "kernel": "6.1.0", "release": "12"})
+            remote["packages"] = [{"component": "app", "ecosystem": "PyPI", "name": "example", "version": "1.0.0"}]
+            config = {"host_alias": "main", "host_packages": [], "remote_hosts_file": str(path)}
+            with patch.object(watch, "collect_local_inventory", return_value=inventory()), \
+                 patch.object(watch, "remote_collector_source", return_value="collect_local_inventory"), \
+                 patch.object(watch.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps(remote))) as ssh:
+                result = watch.collect_inventory(config)
+            args = ssh.call_args.args[0]
+            self.assertIn("BatchMode=yes", args)
+            self.assertIn("StrictHostKeyChecking=yes", args)
+            self.assertIn("ForwardAgent=no", args)
+            self.assertIn("ClearAllForwardings=yes", args)
+            self.assertEqual(ssh.call_args.kwargs["timeout"], 120)
+            self.assertIn("collect_local_inventory", ssh.call_args.kwargs["input"])
+            self.assertNotIn("private.example", json.dumps(result))
+            self.assertNotIn('"target"', json.dumps(result))
+            versions = {p["component"]: {p["version"]} for p in result["packages"]}
+            for remote_host in result["remote_hosts"]:
+                versions["host:" + remote_host["alias"]] = set()
+                for package in remote_host["host"]["packages"]:
+                    versions["host:" + remote_host["alias"] + ":" + package["name"]] = {package["version"]}
+            self.assertEqual(versions["remote:app"], {"1.0.0"})
+            self.assertEqual(versions["host:remote:openssl"], {"3.0.0"})
+            self.assertIn("host:remote", versions)
+
+    def test_ssh_failure_keeps_main_inventory_and_hides_stderr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "hosts.json"
+            path.write_text(json.dumps([{"alias": "remote", "target": "user@private.example"}]))
+            error = watch.subprocess.CalledProcessError(255, ["ssh"], stderr="private.example SECRET")
+            with patch.object(watch, "collect_local_inventory", return_value=inventory()), \
+                 patch.object(watch, "remote_collector_source", return_value="fixed collector"), \
+                 patch.object(watch.subprocess, "run", side_effect=error):
+                result = watch.collect_inventory({"host_alias": "main", "host_packages": [], "remote_hosts_file": str(path)})
+            self.assertEqual(result["components"], inventory()["components"])
+            self.assertEqual(len(result["collection_errors"]), 1)
+            self.assertNotIn("SECRET", json.dumps(result))
+            self.assertNotIn("private.example", json.dumps(result))
+
+    def test_invalid_remote_targets_are_not_executed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "hosts.json"
+            for target in ("-oProxyCommand=bad", "user@host; bad", "host\nother"):
+                path.write_text(json.dumps([{"alias": "remote", "target": target}]))
+                with patch.object(watch, "collect_local_inventory", return_value=inventory()), \
+                     patch.object(watch.subprocess, "run") as ssh:
+                    result = watch.collect_inventory({"host_alias": "main", "host_packages": [], "remote_hosts_file": str(path)})
+                ssh.assert_not_called()
+                self.assertTrue(result["collection_errors"])
+
+    def test_version_hints_reject_floating_tags_and_unsafe_values(self):
+        for value in ["latest", "main", "stable", "1.0.0\nSECRET", "/opt/secrets/key"]:
+            self.assertIsNone(watch.version(value))
+        self.assertEqual(watch.version("v1.2.3"), "1.2.3")
+        self.assertEqual(watch.version("1:9.6p1-3ubuntu13.20"), "1:9.6p1-3ubuntu13.20")
+
+    def test_probe_version_keeps_v_prefixed_releases(self):
+        # "version v1.0.1" has no word boundary between "v" and "1"; a bare
+        # \b form would capture the tail "0.1" instead of the release.
+        self.assertEqual(watch.probe_version("AdGuard Home, version v1.0.1"), "1.0.1")
+        self.assertEqual(watch.probe_version("Redis server v=7.4.0 (Built...)"), "7.4.0")
+        self.assertEqual(watch.probe_version("cloudflared version 2026.10.0"), "2026.10.0")
+        self.assertIsNone(watch.probe_version("no release number in this output"))
+
+    def test_inherited_base_labels_are_not_application_versions(self):
+        self.assertFalse(watch.label_matches_image("training-log:local", "https://github.com/astral-sh/uv"))
+        self.assertFalse(watch.label_matches_image("storyteller:latest", None))
+        self.assertTrue(watch.label_matches_image("ghcr.io/immich-app/immich-server:release", "https://github.com/immich-app/immich"))
+
+    def test_private_image_domains_are_not_disclosed(self):
+        self.assertEqual(watch.image_reference("192.168.0.10:5000/private/app:1"), "private-image")
+        self.assertEqual(watch.image_reference("private.example/app:1"), "private-image")
+        self.assertEqual(watch.image_reference("ghcr.io/open-webui/open-webui:v0.12.3"), "ghcr.io/open-webui/open-webui:v0.12.3")
+        self.assertEqual(watch.image_reference("image:1?token=secret"), "local-image")
+
+    def test_exposure_does_not_assume_unpublished_means_private(self):
+        self.assertIn("unknown", watch.exposure({}, "bridge"))
+        self.assertIn("unknown", watch.exposure({}, "host"))
+        bindings = {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "1234"}]}
+        self.assertIn("loopback", watch.exposure(bindings, "bridge"))
+        self.assertNotIn("127.0.0.1", watch.exposure(bindings, "bridge"))
+        self.assertEqual(watch.exposure({}, "bridge", "Cloudflare Access"), "Cloudflare Access")
+
+    def test_collector_uses_allowlisted_fields_not_docker_environment(self):
+        config = {"host_alias": "main", "host_packages": [], "exposure": {}, "python_containers": []}
+        docker_row = {"id": "/app", "image": "private.example/private/app:latest", "state": "running",
+                      "image_id": "sha256:abc", "network": "bridge", "ports": {}}
+        calls = []
+
+        def command(args, **kwargs):
+            calls.append(args)
+            if args == ["uname", "-r"]:
+                return "1.2.3\n"
+            if args[0] == "dpkg-query":
+                return ""
+            if args[0] == "apt":
+                return "Listing...\n"
+            if args[:3] == ["docker", "ps", "-aq"]:
+                return "abc\n"
+            if args[:2] == ["docker", "inspect"]:
+                return json.dumps(docker_row)
+            if args[:3] == ["docker", "image", "inspect"]:
+                return json.dumps({"version": "DO_NOT_SEND_SECRET", "source": None, "revision": "not-a-revision"})
+            raise AssertionError(args)
+
+        with patch.object(watch, "command", side_effect=command):
+            value = watch.collect_inventory(config)
+        text = json.dumps(value)
+        self.assertNotIn("DO_NOT_SEND_SECRET", text)
+        self.assertNotIn("private.example", text)
+        self.assertNotIn("image_id", text)
+        self.assertNotIn("Config.Env", str(calls))
+        self.assertEqual(value["components"][0]["version"], "unknown")
+
+
+class ApiTests(unittest.TestCase):
+    def test_read_key_reads_a_single_secret_value(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "token"
+            path.write_text("test-token\n")
+            self.assertEqual(watch.read_key(path), "test-token")
+            path.write_text("two\nlines\n")
+            with self.assertRaises(watch.WatchError):
+                watch.read_key(path)
+        with self.assertRaises(watch.WatchError):
+            watch.read_key("/nonexistent/credential")
+
+    def test_public_source_urls_exclude_local_or_credentialed_links(self):
+        for value in ["http://example.com", "https://127.0.0.1/", "https://server.local/", "https://a:b@example.com", "https://[", "https://example.com/\nTitle: injected"]:
+            self.assertFalse(watch.public_url(value))
+        self.assertTrue(watch.public_url(URL))
+
+    def test_advisory_failure_is_explicit_not_empty_all_clear(self):
+        data = inventory()
+        data["packages"] = [{"component": "app", "ecosystem": "PyPI", "name": "example", "version": "1.0.0"}]
+        with patch.object(watch, "request_json", side_effect=watch.WatchError("network failure")):
+            checks = watch.advisory_checks(data)
+        self.assertEqual(len(checks["errors"]), 2)
+
+
+BRANCH_LISTING = ("origin/dependabot/docker_compose/paperless/library/postgres-18\t2026-10-24\tb1573cca\n"
+                  "origin/dependabot/docker_compose/engram/postgres-18-alpine\t2026-10-25\t17aaa369\n")
+
+
+BRANCHES = [{"branch": "dependabot/docker_compose/paperless/library/postgres-18", "opened": "2026-10-24", "tip": "b1573cca"},
+            {"branch": "dependabot/docker_compose/engram/postgres-18-alpine", "opened": "2026-10-25", "tip": "17aaa369"}]
+
+
+class DependabotBranchTests(unittest.TestCase):
+    def test_fetch_scopes_the_refspec_and_normalizes_entries(self):
+        with patch.object(watch, "command", side_effect=[None, BRANCH_LISTING]) as git:
+            entries, gap = watch.collect_dependabot()
+        self.assertIsNone(gap)
+        self.assertEqual(entries, BRANCHES)
+        self.assertEqual(git.call_args_list[0].args[0][-1], watch.DEPENDABOT_REFSPEC)
+        self.assertIn("--prune", git.call_args_list[0].args[0])
+
+    def test_fetch_failure_is_an_explicit_gap_never_a_false_all_clear(self):
+        with patch.object(watch, "command", side_effect=watch.WatchError("no network")):
+            entries, gap = watch.collect_dependabot()
+        self.assertEqual(entries, [])
+        self.assertIn("unknown", gap)
+
+    def test_malformed_listing_rows_are_skipped_not_fatal(self):
+        listing = BRANCH_LISTING + "origin/dependabot/docker_compose/orphan\n\n"
+        with patch.object(watch, "command", side_effect=[None, listing]):
+            entries, gap = watch.collect_dependabot()
+        self.assertIsNone(gap)
+        self.assertEqual(entries, BRANCHES)
+
+
+if __name__ == "__main__":
+    unittest.main()
