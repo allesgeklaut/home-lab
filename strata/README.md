@@ -51,28 +51,33 @@ request for its model and stopped when idle. It runs Qwen4-35B-A3B — the
 shape engine (`strata-q4-lite`, bundled with the 0.2.27 image as
 0.1.74.1-hip-rx9070).
 
-The build is the **Balanced** `.strata` tier: 22.64 GB, experts averaging
-4.85 bits (quantization-aware trained), **96.8% same-next-word against the
-original BF16** (Ultra 97.6%/28.08 GB, Compact 89.3%/11.49 GB). Upstream
-recommends a 24 GB card for Balanced; on this 16 GB card the tier keeps ~58%
-of the expert chunks in VRAM and pins the rest in host RAM — same answers,
-slower. Compact is the speed tier (all 10,240 experts fit a 16 GB card:
-77–82 tok/s on an RX 6950 XT, issue #7882) at 89.3% fidelity.
+The build is the **Compact** `.strata` tier (chosen 2026-12-05): 11.49 GB,
+experts averaging 2.13 bits, **89.3% same-next-word against the original
+BF16** (Balanced 96.8%/22.64 GB, Ultra 97.6%/28.08 GB). Upstream recommends
+Compact for 12 GB cards; on this 16 GB card all 10,240 experts fit in VRAM
+(100% residency, zero drive reads) — measured 1,600–1,660 tok/s prefill,
+62 tok/s decode, a 43K-token prompt in 28 s with no OOM, and cached
+continuation turns in 0.28 s. Balanced stays on disk as the one-line
+quality alternative (`MODEL=balanced`: 96.8% fidelity, ~58% residency,
+~700 tok/s prefill, ~49 tok/s decode).
 
 Beside the pack the engine reads the **PLE n-gram lookup table** — the same
 mechanism as the main tenant's 28.8 GB shard 2: `per_layer_token_embd`, ~160M
 rows, no VRAM cost. `PLE=q8` pins the 21.76 GB Q8_0 table (the engine's own
 pick when the host's RAM holds it; q4 would be 11.52 GB). Total first
-download: ~45.7 GB.
+download: ~34.5 GB (Compact 11.49 + PLE 21.76 + MTP 0.38 + vision 0.89).
 
 Measured on this host (2026-12-05, engine 0.1.74.1, 256K/int8, drafter off):
 
 | What | Result |
 | --- | ---: |
-| Cold start (files on disk) | **19 s** |
-| Decode, 450 tokens, thinking off | **48.9–49.2 tok/s** |
-| Prefill, 34K prompt | **728 tok/s** |
-| Placement | 5,722–5,836 of 10,240 experts in VRAM (11.4 GiB), the rest pinned in RAM |
+| Cold start (files on disk) | **~7 s** (5.2 s tier; was 19 s on Balanced) |
+| Decode, thinking off | **62.3–62.8 tok/s** (Balanced: 48.9–49.2) |
+| Prefill, 26.5K prompt | **1,600–1,660 tok/s** (Balanced: ~700–728) |
+| Fresh 26.5K turn, wall | **17 s** (Balanced: ~40–42 s) |
+| 43K-token prompt | **28 s, no OOM** (Balanced at floor 256: gdn_run OOM) |
+| Cached continuation turn | **0.28 s** (exact-extension rule, same as Balanced) |
+| Placement | all 10,240 experts in VRAM (8.0 GiB), none pinned in RAM |
 | Chat memory | 0.12 of 2.58 GiB mapped at start (virtual, grows elastically from expert chunks) |
 
 Deliberate settings:
@@ -86,7 +91,8 @@ Deliberate settings:
   1.32x). Revisit when upstream fixes serve dispatch.
 - **`VISION` stays at its default `off`.** The engine refuses pictures for
   this model on every build right now (issue #8048): "Qwen4-35B-A3B
-  Balanced cannot read pictures yet". Flip it on when a release reads them.
+  <build> cannot read pictures yet" (the warning names the build). Flip it
+  on when a release reads them.
 
 `vram-reserve` lowers the q4-lite tier floor (default 640 MiB on this
 card) so more expert chunks stay on the card, but it is deliberately NOT
@@ -104,10 +110,10 @@ tuner (native `.strata` pack), verified 2026-12-05 — `TUNE=quick` with
 | --- | --- |
 | Service / container | `strata-qwen4`, port `8091` |
 | Settings | `strata/.env-qwen4` (gitignored; `.env-qwen4.example` is the mirror) |
-| Build | Balanced `.strata` (22.64 GB) + PLE-Q8 (21.76 GB), ~58% of the expert chunks on the card, the rest pinned in RAM |
+| Build | Compact `.strata` (11.49 GB) + PLE-Q8 (21.76 GB), 100% of the expert chunks on the card |
 | `PRESET` | `qwen4` — both tenants share `/data`, so the preset name keeps their presets, launch files and engine logs apart |
 | Context | `262144` (the `.strata` tiers support 512K; chat memory is 10,560 B/token at int8) |
-| Route | `qwen4-35b` → `http://<lan>:8091/v1`; upstream id `qwen4-35b-a3b-balanced`; OpenCode lists only this one |
+| Route | `qwen4-35b` → `http://<lan>:8091/v1`; upstream id `qwen4-35b-a3b-compact`; OpenCode lists only this one |
 | Vision | off — engine 0.1.74.1 refuses pictures for this model (issue #8048) |
 | Idle management | its own `MODEL_CONTAINERS` entry, `boot_timeout` 1800 (first start downloads ~45.7 GB) |
 
@@ -188,8 +194,8 @@ prepared pack from the SSD — still tens of seconds to minutes, which is why
 ### Qwen4 tenant first start
 
 The second tenant has its own settings file and its own service. Its first
-start downloads the 22.64 GB Balanced pack, the 21.76 GB PLE-Q8 table and the
-0.38 GB MTP sidecar (~45.7 GB); `boot_timeout` is 1800 for that reason. Run
+start downloads the 11.49 GB Compact pack, the 21.76 GB PLE-Q8 table and the
+0.38 GB MTP sidecar (~34.5 GB); `boot_timeout` is 1800 for that reason. Run
 it only while `strata` is stopped, then stop it again and let litellm
 cold-start it on demand:
 
@@ -295,9 +301,9 @@ curl -s -H "Authorization: Bearer $KEY" 'http://192.168.0.46:8091/metrics?format
 curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8091/v1/models | jq -r '.data[].id'
 ```
 
-Measured `qwen4-35b-a3b-balanced`; that is the upstream name in
+Measured `qwen4-35b-a3b-compact`; that is the upstream name in
 `litellm/config.yaml` and the `MODEL_CONTAINERS` alias. With the files on
-disk a cold start is ~19 s (the first start downloads ~45.7 GB, which is why
+disk a cold start is ~7 s (the first start downloads ~34.5 GB, which is why
 `boot_timeout` is 1800). The stop gate is the same
 vLLM gauges; the watcher's backend-probe line must say `idle`, never
 `unknown; not stopping`. The stop-grace numbers above are from `strata`;

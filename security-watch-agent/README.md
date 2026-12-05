@@ -199,7 +199,7 @@ for the dashboard, matching what it expects.
 
 `runner/README.md` documents the runner. It is an in-process OpenCode host
 with the `security-watch` agent: websearch-only, deny-all permissions with
-workspace-relative allows, model `llama-cpp/qwen3.8-flash-next`, 60 steps. It
+workspace-relative allows, model `llama-cpp/qwen4-35b#xhigh`, 60 steps. It
 writes `report.json` and the JSONL event log, counts successful websearch
 calls fail-closed, and exits 0/2/3/4 for ok/input/contract/deadline.
 

@@ -91,14 +91,14 @@ model_list:
       allowed_openai_params:
         - chat_template_kwargs
 
-  # Qwen4-35B-A3B Balanced on the Strata tenant (`strata-qwen4`, port 8091):
+  # Qwen4-35B-A3B Compact on the Strata tenant (`strata-qwen4`, port 8091):
   # the 22.64 GB .strata build (experts avg 4.85 bits, 96.8% same-next-word
   # against the original BF16) with the 21.76 GB Q8 PLE table. 3B active of
   # 35B; chat memory is 10,560 B/token, so 256K costs ~2.6 GiB. Replaced the
   # Inkling-2-Mini tenant on 2026-12-05.
   - model_name: qwen4-35b
     litellm_params:
-      model: openai/qwen4-35b-a3b-balanced
+      model: openai/qwen4-35b-a3b-compact
       api_base: os.environ/STRATA_QWEN4_API_BASE
       api_key: os.environ/API_KEY
       allowed_openai_params:
