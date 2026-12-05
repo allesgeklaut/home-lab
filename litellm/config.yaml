@@ -91,15 +91,15 @@ model_list:
       allowed_openai_params:
         - chat_template_kwargs
 
-  # Inkling-2-Mini on the Strata tenant (`strata-inkling`, port 8091): the
-  # native SQ-15 build (14.35 GB), the 16 GiB-card build. 256K/fp8 with an
-  # 11.46 GiB expert cap (+0.82 GiB RAM fallback); measured 40.7 tok/s decode
-  # and 1284 tok/s prefill on a 2.4K prompt, 42.5 tok/s on a 27-token prompt.
-  # This is the only Inkling route; the llama.cpp Inkling slot was retired.
-  - model_name: inkling-2-mini
+  # Qwen4-35B-A3B Balanced on the Strata tenant (`strata-qwen4`, port 8091):
+  # the 22.64 GB .strata build (experts avg 4.85 bits, 96.8% same-next-word
+  # against the original BF16) with the 21.76 GB Q8 PLE table. 3B active of
+  # 35B; chat memory is 10,560 B/token, so 256K costs ~2.6 GiB. Replaced the
+  # Inkling-2-Mini tenant on 2026-12-05.
+  - model_name: qwen4-35b
     litellm_params:
-      model: openai/inkling-2-mini-sq-15
-      api_base: os.environ/STRATA_INKLING_API_BASE
+      model: openai/qwen4-35b-a3b-balanced
+      api_base: os.environ/STRATA_QWEN4_API_BASE
       api_key: os.environ/API_KEY
       allowed_openai_params:
         - reasoning_effort

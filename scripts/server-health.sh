@@ -91,7 +91,7 @@ NAS_MOUNTS=${NAS_MOUNTS:-}
 # kept stopped pending security hardening) and chatgpt-images (unused image-API
 # shim; stopped 2026-11-30, kept in the stack for a possible future re-add).
 # Space-separated; the word-splitting in the loops below is deliberate.
-ALLOW_STOPPED=${ALLOW_STOPPED:-"llama-server llama-companion llama-bolt comfyui strata strata-inkling power-monitor chatgpt-images"}
+ALLOW_STOPPED=${ALLOW_STOPPED:-"llama-server llama-companion llama-bolt comfyui strata strata-qwen4 power-monitor chatgpt-images"}
 
 NTFY_HOST=${NTFY_HOST:-http://localhost:10000}
 NTFY_TOPIC=${NTFY_TOPIC:-backup-popos}                # same topic as backup.sh

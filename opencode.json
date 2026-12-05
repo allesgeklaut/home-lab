@@ -105,18 +105,16 @@
             }
           ]
         },
-        "inkling-2-mini": {
-          "name": "inkling-2-mini",
+        "qwen4-35b": {
+          "name": "qwen4-35b",
           "limit": { "context": 262144, "output": 8192 },
-          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "modalities": { "input": ["text"], "output": ["text"] },
           "settings": { "reasoningEffort": "high" },
           "variants": [
-            { "id": "none", "settings": { "reasoningEffort": "none" } },
+            { "id": "none", "settings": { "reasoningEffort": "off" } },
             { "id": "low", "settings": { "reasoningEffort": "low" } },
-            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
             { "id": "high", "settings": { "reasoningEffort": "high" } },
-            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } },
-            { "id": "max", "settings": { "reasoningEffort": "max" } }
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } }
           ]
         },
         "qwen3.8-flash-next": {

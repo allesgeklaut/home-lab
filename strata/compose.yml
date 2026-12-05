@@ -91,23 +91,23 @@ services:
     # No memory limit on purpose: Strata plans from the whole computer's RAM
     # and loads tens of GB. A limit would make it OOM instead of fitting.
 
-  # Second Strata tenant: Inkling-2-Mini, which runs on its own shape engine
-  # (`strata-inkling`, downloaded on first start) instead of the Qwen engine.
-  # The build is the native SQ-15 (14.35 GB), the 16 GiB-card build. At 256K
-  # with KV=fp8 the `--vram-experts-gb 11.46` GiB cap holds all 11.44 GiB of
-  # experts on the card; `--ram-experts-gb 0.82` GiB is an unused fallback, and
-  # the global K/V spills to host-mapped pinned memory as the context grows.
-  # DSpark drafting is off: measured slower on every workload and it costs
-  # ~1 GiB of KV room.
+  # Second Strata tenant: Qwen4-35B-A3B Balanced, on the strata-q4-lite shape
+  # engine (downloaded on first start). The build is the 22.64 GB Balanced
+  # .strata pack (experts avg 4.85 bits, 96.8% same-next-word against the
+  # original BF16) plus the 21.76 GB Q8 PLE lookup table, the 0.38 GB MTP
+  # sidecar and the 0.89 GB vision file — ~45.7 GB on the first start, which
+  # is why this tenant's boot_timeout in litellm is 1800. The 16 GB card is
+  # below Balanced's 24 GB recommendation: what does not fit on the card is
+  # read from RAM or the drive, same answers, slower.
   #
   # Same shape as the other managed GPU tenants: another tenant of the one card,
   # cold-started by litellm on the first request for its model and stopped when
   # idle. Strata does not run two models from one data volume at the same
   # time (runtime dir and preset are shared), so never start both services by
   # hand — litellm's mutual exclusion is what keeps them apart.
-  strata-inkling:
+  strata-qwen4:
     image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.27-rocm-gfx120x}
-    container_name: strata-inkling
+    container_name: strata-qwen4
     restart: "no"
 
     devices:
@@ -121,14 +121,14 @@ services:
       - no-new-privileges:true
 
     ports:
-      - "${STRATA_HOST_IP}:${STRATA_INKLING_PORT:-8091}:8080"
-      - "127.0.0.1:${STRATA_INKLING_PORT:-8091}:8080"
+      - "${STRATA_HOST_IP}:${STRATA_QWEN4_PORT:-8091}:8080"
+      - "127.0.0.1:${STRATA_QWEN4_PORT:-8091}:8080"
 
-    # Its own settings file: FAMILY/MODEL/PRESET and a context sized for the
-    # inkling shape engine. It must NOT inherit .env, which pins the Qwen pack,
-    # its 196k window, MODEL_PATH and the conversation-cache STRATA_SET.
+    # Its own settings file: FAMILY/MODEL/PRESET/PLE and a context sized for
+    # the q4-lite shape engine. It must NOT inherit .env, which pins the Qwen
+    # pack, its 196k window, MODEL_PATH and the conversation-cache STRATA_SET.
     env_file:
-      - /opt/stacks/strata/.env-inkling
+      - /opt/stacks/strata/.env-qwen4
       - /opt/secrets/strata.env
 
     environment:
@@ -140,9 +140,9 @@ services:
     stop_grace_period: 2m
 
     volumes:
-      # Shared with the Qwen tenant on purpose: PRESET=inkling keeps the two
-      # presets, launch files and engine logs apart, and the 15 GB pack lands in
-      # the same Strata-data/ tree that the backup already excludes.
+      # Shared with the Qwen tenant on purpose: PRESET=qwen4 keeps the two
+      # presets, launch files and engine logs apart, and the ~46 GB pack lands
+      # in the same Strata-data/ tree that the backup already excludes.
       - /opt/stacks/strata/data:/data
     # No /models mount: MODEL_PATH is unset here, so this tenant always uses the
     # pack Strata prepares in its own volume.
