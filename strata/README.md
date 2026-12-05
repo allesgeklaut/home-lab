@@ -75,23 +75,28 @@ Measured on this host (2026-12-05, engine 0.1.74.1, 256K/int8, drafter off):
 | Placement | 5,722–5,836 of 10,240 experts in VRAM (11.4 GiB), the rest pinned in RAM |
 | Chat memory | 0.12 of 2.58 GiB mapped at start (virtual, grows elastically from expert chunks) |
 
-Two settings are deliberate:
+Deliberate settings:
 
-- **`DRAFTING=off`.** With auto the engine dies at load on this card:
+- **`DRAFTING=off`** (default `auto`). With auto the engine dies at load on this card:
   `MTP init: cudaMalloc (MTP scratch + KV): out of memory`. It can be made
   to fit (`--vram-reserve 2560`, issue #8064) but measures *slower* there
   (56.7 vs 60.2 tok/s: the drafter's VRAM cost pushes experts to RAM, where
   drafting does not pay), and in `--serve` mode the MTP never dispatches
   anyway — `draft_n: 0` on every request (issue #7882; direct CLI gets
   1.32x). Revisit when upstream fixes serve dispatch.
-- **`VISION=off`.** The engine refuses pictures for this model on every
-  build right now (issue #8048): "Qwen4-35B-A3B Balanced cannot read
-  pictures yet". Flip it on when a release reads them.
+- **`VISION` stays at its default `off`.** The engine refuses pictures for
+  this model on every build right now (issue #8048): "Qwen4-35B-A3B
+  Balanced cannot read pictures yet". Flip it on when a release reads them.
 
-`STRATA_SET="vram-reserve=256"` lowers the q4-lite tier floor (default 640
-MiB on this card) so a few more expert chunks stay on the card; measured
-+0.3 tok/s — noise, but free on a headless host. `--vram-budget-gib` is
-ignored by q4-lite (Ling-only); `vram-reserve` is the working VRAM knob.
+`vram-reserve` lowers the q4-lite tier floor (default 640 MiB on this
+card) so more expert chunks stay on the card, but it is deliberately NOT
+set: floor 256 bought a noise-level +0.3 tok/s of decode and starved the
+GDN prefill path — `forward: gdn_run(conv): out of memory` from ~34K-token
+prompts (2026-12-05). `--vram-budget-gib` is ignored by q4-lite
+(Ling-only); `vram-reserve` is the working VRAM knob if one is ever
+needed. Likewise `TUNE` is inert here: the Qwen4-35B-A3B family ships no
+tuner (native `.strata` pack), verified 2026-12-05 — `TUNE=quick` with
+`RETUNE=1` announced tuning and ran nothing.
 
 
 
