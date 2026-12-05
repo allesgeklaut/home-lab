@@ -18,7 +18,7 @@ from security_watch.validation import ReportValidationError
 
 from .helpers import URL1, URL2, report, report_payload
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "legacy_inventory.json"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "collected_inventory.json"
 DASHBOARD_REPORT = Path("/opt/stacks/dashboard/app/security_report.py")
 
 
@@ -94,7 +94,7 @@ def collected(inventory: dict | None = None, checks: dict | None = None, **kwarg
     )
 
 
-def fake_legacy(
+def fake_collector(
     inventory: dict | None = None,
     checks: dict | None = None,
     dependabot: list | None = None,
@@ -211,16 +211,16 @@ def run_once(
     notifier=None,
 ):
     cfg = config(tmp_path)
-    legacy, state = fake_legacy(inventory, checks, dependabot, gap)
+    collector, state = fake_collector(inventory, checks, dependabot, gap)
     runner = fake_runner()
     validator = fake_validator(value, degraded, failures=failures)
     code = orchestrate.run(
         cfg,
         notify,
-        legacy=legacy,
+        collector=collector,
         runner=runner,
         validator=validator,
-        notifier=notifier or legacy.notify,
+        notifier=notifier or collector.notify,
     )
     return code, cfg, state
 
@@ -295,7 +295,7 @@ def test_map_inventory_requires_at_least_one_component(tmp_path: Path) -> None:
         )
 
 
-def test_collect_uses_legacy_functions_with_adapter(tmp_path: Path) -> None:
+def test_collect_uses_collector_functions_with_adapter(tmp_path: Path) -> None:
     seen = {}
     inventory = json.loads(json.dumps(CLEAN_INVENTORY))
     inventory["collection_errors"] = ["edge: SSH inventory failed (timeout)."]
@@ -454,7 +454,7 @@ def test_runner_staging_is_cleared_after_artifacts_are_copied(tmp_path: Path) ->
 
 def test_repair_round_fixes_a_rejected_report(tmp_path: Path) -> None:
     cfg = config(tmp_path)
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
     runner = fake_runner()
     validator = fake_validator(
         failures=[
@@ -463,7 +463,7 @@ def test_repair_round_fixes_a_rejected_report(tmp_path: Path) -> None:
         ],
     )
 
-    code = orchestrate.run(cfg, False, legacy=legacy, runner=runner, validator=validator)
+    code = orchestrate.run(cfg, False, collector=collector, runner=runner, validator=validator)
 
     assert code == 0
     assert len(runner.messages) == 1
@@ -476,12 +476,12 @@ def test_repair_round_fixes_a_rejected_report(tmp_path: Path) -> None:
 
 def test_repair_rounds_are_bounded_at_five(tmp_path: Path) -> None:
     cfg = config(tmp_path)
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
     runner = fake_runner()
     validator = fake_validator(failures=["Report validation failed: broken"] * 8)
 
     with pytest.raises(orchestrate.OrchestrateError, match="broken"):
-        orchestrate.run(cfg, False, legacy=legacy, runner=runner, validator=validator)
+        orchestrate.run(cfg, False, collector=collector, runner=runner, validator=validator)
 
     assert len(runner.messages) == 5
     assert not (Path(cfg["state_dir"]) / "latest.json").exists()
@@ -648,12 +648,12 @@ def test_operational_failure_exits_3(
 ) -> None:
     cfg_path = tmp_path / "orchestrate.json"
     cfg_path.write_text(json.dumps(config(tmp_path)))
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
 
     def bad_runner(cfg, inventory_path, run_dir, **kwargs):
         raise orchestrate.OrchestrateError("runner exploded")
 
-    monkeypatch.setattr(orchestrate, "load_legacy", lambda: legacy)
+    monkeypatch.setattr(orchestrate, "load_collector", lambda: collector)
     monkeypatch.setattr(orchestrate, "run_runner", bad_runner)
 
     assert orchestrate.main(["--config", str(cfg_path)]) == 3
@@ -707,15 +707,15 @@ def test_manual_run_does_not_prune_stale_state(tmp_path: Path) -> None:
     state_dir = Path(cfg["state_dir"])
     state_dir.mkdir(parents=True)
     (state_dir / "notified.json").write_text(json.dumps({"stale:key": "value"}))
-    legacy, state = fake_legacy()
+    collector, state = fake_collector()
 
     code = orchestrate.run(
         cfg,
         False,
-        legacy=legacy,
+        collector=collector,
         runner=fake_runner(),
         validator=fake_validator(),
-        notifier=legacy.notify,
+        notifier=collector.notify,
     )
 
     assert code == 0
@@ -788,7 +788,7 @@ def test_coverage_issue_notified_once(tmp_path: Path) -> None:
 
 def test_notify_failure_does_not_consume_state(tmp_path: Path) -> None:
     cfg = config(tmp_path)
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
 
     def failing_notifier(cfg, body, urgent=False):
         raise RuntimeError("ntfy down")
@@ -797,7 +797,7 @@ def test_notify_failure_does_not_consume_state(tmp_path: Path) -> None:
         orchestrate.run(
             cfg,
             True,
-            legacy=legacy,
+            collector=collector,
             runner=fake_runner(),
             validator=fake_validator(),
             notifier=failing_notifier,
@@ -830,21 +830,26 @@ def test_notification_body_is_bounded() -> None:
     assert "additional findings in the local report" in body
 
 
-def test_fingerprint_ignores_source_order() -> None:
+def test_fingerprint_ignores_sources() -> None:
     first = finding_report(sources=[URL1, URL2]).findings[0]
-    second = SecurityReport.model_validate(
+    resourced = SecurityReport.model_validate(
         report_payload(
             findings=[
                 {
                     **report_payload()["findings"][0],
-                    "sources": [URL2, URL1],
+                    "sources": [URL2],
                 }
             ]
         )
     ).findings[0]
-    assert orchestrate._fingerprint(first) == orchestrate._fingerprint(second)
+    # The model re-picks source URLs between runs; only severity and
+    # status changes may re-alert.
+    assert orchestrate._fingerprint(first) == orchestrate._fingerprint(resourced)
     assert orchestrate._fingerprint(first) != orchestrate._fingerprint(
         finding_report(sources=[URL1, URL2], severity="critical").findings[0]
+    )
+    assert orchestrate._fingerprint(first) != orchestrate._fingerprint(
+        finding_report(sources=[URL1, URL2], status="confirmed").findings[0]
     )
 
 
@@ -876,7 +881,7 @@ def _migrated_item(component_id: str, advisory: str, title: str = "Known issue")
     return item
 
 
-def test_standing_migration_rekeys_legacy_title_keys() -> None:
+def test_standing_migration_rekeys_old_title_keys() -> None:
     item = _migrated_item("os-openssl", "CVE-2026-107496")
     items, key_map, survivors = orchestrate._canonicalize_standing(
         {"os-openssl:Known issue": item}
@@ -924,21 +929,21 @@ def test_colliding_notified_fingerprints_follow_survivor(
     finding = finding_report(advisory="GHSA-aaaa-bbbb-cccc")
     matching = orchestrate._fingerprint(finding.findings[0])
     canonical_key = "web-app:GHSA-AAAA-BBBB-CCCC"
-    legacy_key = "web-app:Legacy wording"
+    old_key = "web-app:Old wording"
     survivor = _migrated_item(
         "web-app", "GHSA-aaaa-bbbb-cccc", title="Canonical wording"
     )
     survivor["first_seen"] = "2026-11-01T00:00:00+00:00"
     survivor["last_checked"] = "2026-11-04T00:00:00+00:00"
-    loser = _migrated_item("web-app", "GHSA-aaaa-bbbb-cccc", title="Legacy wording")
+    loser = _migrated_item("web-app", "GHSA-aaaa-bbbb-cccc", title="Old wording")
     loser["first_seen"] = "2026-10-01T00:00:00+00:00"
     loser["last_checked"] = "2026-11-02T00:00:00+00:00"
     if canonical_first:
-        standing = {canonical_key: survivor, legacy_key: loser}
-        notified = {canonical_key: matching, legacy_key: "stale-fingerprint"}
+        standing = {canonical_key: survivor, old_key: loser}
+        notified = {canonical_key: matching, old_key: "stale-fingerprint"}
     else:
-        standing = {legacy_key: loser, canonical_key: survivor}
-        notified = {legacy_key: "stale-fingerprint", canonical_key: matching}
+        standing = {old_key: loser, canonical_key: survivor}
+        notified = {old_key: "stale-fingerprint", canonical_key: matching}
     (state_dir / "standing.json").write_text(json.dumps(standing))
     (state_dir / "notified.json").write_text(json.dumps(notified))
 
@@ -976,7 +981,111 @@ def test_rewording_keeps_standing_identity_and_silence(tmp_path: Path) -> None:
     assert standing[key]["first_seen"] == first_seen
 
 
-def test_legacy_standing_and_notified_migrate_without_alerts(tmp_path: Path) -> None:
+def test_advisory_id_drift_rekeys_standing_without_alert(tmp_path: Path) -> None:
+    first = finding_report(advisory="GHSA-WWWW-XXXX-YYYY and CVE-2026-41448")
+    code, cfg, state = run_once(tmp_path, notify=True, value=first)
+    assert code == 0
+    assert len(state["notify"]) == 1
+    state_dir = Path(cfg["state_dir"])
+    old_key = "web-app:GHSA-WWWW-XXXX-YYYY"
+    standing = json.loads((state_dir / "standing.json").read_text())
+    assert list(standing) == [old_key]
+    first_seen = standing[old_key]["first_seen"]
+
+    # The next report drops the GHSA and cites only the CVE alias: a
+    # different identity key for the same open item.
+    drift = finding_report(advisory="CVE-2026-41448")
+    code, cfg, state = run_once(tmp_path, notify=True, value=drift)
+    assert code == 0
+    assert state["notify"] == []
+    new_key = "web-app:CVE-2026-41448"
+    standing = json.loads((state_dir / "standing.json").read_text())
+    assert list(standing) == [new_key]
+    assert standing[new_key]["first_seen"] == first_seen
+    archive = json.loads((state_dir / "latest.json").read_text())
+    assert archive["notification"]["alerts"] == 0
+    assert archive["notification"]["resolved"] == 0
+    assert "resolved_findings" not in archive
+    notified = json.loads((state_dir / "notified.json").read_text())
+    assert list(notified) == [new_key]
+
+
+def test_absorbed_advisory_duplicates_keep_oldest_history(tmp_path: Path) -> None:
+    base = report_payload()["findings"][0]
+    day_one = SecurityReport.model_validate(
+        report_payload(
+            findings=[
+                {**base, "title": "First issue", "advisory": "GHSA-AAAA-BBBB-CCCC"},
+                {**base, "title": "Second issue", "advisory": "GHSA-DDDD-EEEE-FFFF / CVE-2026-1"},
+            ]
+        )
+    )
+    code, cfg, state = run_once(tmp_path, notify=True, value=day_one)
+    assert code == 0
+    state_dir = Path(cfg["state_dir"])
+    standing = json.loads((state_dir / "standing.json").read_text())
+    assert list(standing) == [
+        "web-app:GHSA-AAAA-BBBB-CCCC",
+        "web-app:GHSA-DDDD-EEEE-FFFF",
+    ]
+    earliest = standing["web-app:GHSA-AAAA-BBBB-CCCC"]["first_seen"]
+
+    # One finding citing both items' identifiers merges the two standing
+    # items: the duplicate is absorbed, not resolved, and history survives.
+    merged = finding_report(
+        advisory="GHSA-AAAA-BBBB-CCCC, GHSA-DDDD-EEEE-FFFF, CVE-2026-1"
+    )
+    code, cfg, state = run_once(tmp_path, notify=True, value=merged)
+    assert code == 0
+    assert state["notify"] == []
+    merged_key = "web-app:GHSA-AAAA-BBBB-CCCC+GHSA-DDDD-EEEE-FFFF"
+    standing = json.loads((state_dir / "standing.json").read_text())
+    assert list(standing) == [merged_key]
+    assert standing[merged_key]["first_seen"] == earliest
+    archive = json.loads((state_dir / "latest.json").read_text())
+    assert archive["notification"]["alerts"] == 0
+    assert archive["notification"]["resolved"] == 0
+    assert "resolved_findings" not in archive
+    notified = json.loads((state_dir / "notified.json").read_text())
+    assert list(notified) == [merged_key]
+
+
+def test_retired_fingerprint_format_migrates_without_storm(tmp_path: Path) -> None:
+    finding = finding_report(advisory="GHSA-aaaa-bbbb-cccc")
+    code, cfg, state = run_once(tmp_path, notify=True, value=finding)
+    assert code == 0
+    assert len(state["notify"]) == 1
+    state_dir = Path(cfg["state_dir"])
+    key = "web-app:GHSA-AAAA-BBBB-CCCC"
+    # State as the retired source-list format wrote it: the standing
+    # snapshot and its delivered fingerprint hashed sources too.
+    retired = "0" * 64
+    standing = json.loads((state_dir / "standing.json").read_text())
+    standing[key]["fingerprint"] = retired
+    (state_dir / "standing.json").write_text(json.dumps(standing))
+    (state_dir / "notified.json").write_text(json.dumps({key: retired}))
+
+    code, cfg, state = run_once(tmp_path, notify=True, value=finding)
+    assert code == 0
+    assert state["notify"] == []
+    notified = json.loads((state_dir / "notified.json").read_text())
+    assert notified[key] == orchestrate._fingerprint(finding.findings[0])
+
+    # A snapshot moved by a manual run no longer mirrors its delivered
+    # entry: a real severity/status change still alerts, once.
+    changed = finding_report(advisory="GHSA-aaaa-bbbb-cccc", status="confirmed")
+    standing = json.loads((state_dir / "standing.json").read_text())
+    standing[key]["fingerprint"] = "moved-by-a-manual-run"
+    (state_dir / "standing.json").write_text(json.dumps(standing))
+    code, cfg, state = run_once(tmp_path, notify=True, value=changed)
+    assert code == 0
+    assert len(state["notify"]) == 1
+    code, cfg, state = run_once(tmp_path, notify=True, value=changed)
+    assert code == 0
+    assert state["notify"] == []
+
+
+def test_old_standing_and_notified_migrate_without_alerts(tmp_path: Path) -> None:
     cfg = config(tmp_path)
     state_dir = Path(cfg["state_dir"])
     state_dir.mkdir(parents=True)
@@ -988,9 +1097,9 @@ def test_legacy_standing_and_notified_migrate_without_alerts(tmp_path: Path) -> 
     item["fingerprint"] = orchestrate._fingerprint(
         finding_report(advisory="GHSA-aaaa-bbbb-cccc").findings[0]
     )
-    legacy_key = "web-app:Possible issue in Acme Web App"
-    (state_dir / "standing.json").write_text(json.dumps({legacy_key: item}))
-    (state_dir / "notified.json").write_text(json.dumps({legacy_key: item["fingerprint"]}))
+    old_key = "web-app:Possible issue in Acme Web App"
+    (state_dir / "standing.json").write_text(json.dumps({old_key: item}))
+    (state_dir / "notified.json").write_text(json.dumps({old_key: item["fingerprint"]}))
 
     code, cfg, state = run_once(
         tmp_path, notify=True, value=finding_report(advisory="GHSA-aaaa-bbbb-cccc")
@@ -1092,7 +1201,7 @@ def _scope_rewriting_runner(change) -> object:
 
 def test_final_scope_cannot_rewrite_base_component(tmp_path: Path) -> None:
     cfg = config(tmp_path)
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
 
     def rewrite(data: dict) -> None:
         data["components"][0]["version"] = "9.9.9"
@@ -1101,7 +1210,7 @@ def test_final_scope_cannot_rewrite_base_component(tmp_path: Path) -> None:
         orchestrate.run(
             cfg,
             False,
-            legacy=legacy,
+            collector=collector,
             runner=_scope_rewriting_runner(rewrite),
             validator=fake_validator(),
         )
@@ -1109,7 +1218,7 @@ def test_final_scope_cannot_rewrite_base_component(tmp_path: Path) -> None:
 
 def test_final_scope_cannot_add_unknown_component(tmp_path: Path) -> None:
     cfg = config(tmp_path)
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
 
     def append(data: dict) -> None:
         data["components"].append(
@@ -1125,7 +1234,7 @@ def test_final_scope_cannot_add_unknown_component(tmp_path: Path) -> None:
         orchestrate.run(
             cfg,
             False,
-            legacy=legacy,
+            collector=collector,
             runner=_scope_rewriting_runner(append),
             validator=fake_validator(),
         )
@@ -1133,7 +1242,7 @@ def test_final_scope_cannot_add_unknown_component(tmp_path: Path) -> None:
 
 def test_final_scope_cannot_remove_base_components(tmp_path: Path) -> None:
     cfg = config(tmp_path)
-    legacy, _ = fake_legacy()
+    collector, _ = fake_collector()
 
     def clear(data: dict) -> None:
         data["components"] = []
@@ -1142,7 +1251,7 @@ def test_final_scope_cannot_remove_base_components(tmp_path: Path) -> None:
         orchestrate.run(
             cfg,
             False,
-            legacy=legacy,
+            collector=collector,
             runner=_scope_rewriting_runner(clear),
             validator=fake_validator(),
         )

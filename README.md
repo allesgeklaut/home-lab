@@ -83,42 +83,36 @@ See [setup, restricted SMART permissions and tests](scripts/server-health.md).
 
 The scheduled daily watcher is the keyless SDK successor in
 [`security-watch-agent/`](security-watch-agent/README.md): it collects the
-inventory through the legacy script's collection functions, triages the day's
-security news against the full component list with a local OpenCode SDK runner
+inventory through the collection script (`scripts/security-watch-collect.py`),
+triages the day's security news against the full component list with a local
+OpenCode SDK runner
 (`qwen3.8-flash-next`, built-in keyless websearch), re-verifies standing
 findings, validates the report fail-closed against a reconstructed evidence
 ledger, publishes dashboard-compatible state, and notifies via ntfy. It owns
 the 07:00 cron.
 
-`scripts/security-watch.py` is the retired legacy watcher, kept as the
-collection library the successor imports. It is standard-library-only Python:
-it inventories the **main host and configured SSH hosts**, queries OSV for
-selected npm/Python versions, fetches CISA's known-exploited catalog and the
-repository's `dependabot/*` remote branches (scoped refspec; no working-tree
-changes), and delivers ntfy notifications. It never patched anything, changed
-containers, or executed model-generated commands. Its Mistral Studio research
-and report-merge stages are retired.
+`scripts/security-watch-collect.py` is the collection script the successor
+imports. It is standard-library-only Python: it inventories the **main host
+and configured SSH hosts**, queries OSV for selected npm/Python versions,
+fetches CISA's known-exploited catalog and the repository's `dependabot/*`
+remote branches (scoped refspec; no working-tree changes), and provides the
+ntfy delivery helper the successor calls. It never patched anything, changed
+containers, or executed model-generated commands.
 
-### Legacy watcher (retired)
+### Collection script (debug commands)
 
-`scripts/security-watch.py` is no longer scheduled; the 07:00 cron runs the
-successor. The legacy research commands and `--setup-agent` are retired: they
-mutate the decommissioned Mistral Studio agent and would overwrite the
-successor's published state. Collection-only commands remain supported for
-debugging:
+The collection script is not scheduled; the 07:00 cron runs the successor.
+Running it directly prints the sanitized inventory for debugging:
 
 ```bash
-# Sanitized local/SSH inventory: no LLM/API calls, API-key reads, or alerts
-python3 -S scripts/security-watch.py --inventory
+# Sanitized local/SSH inventory: no LLM/API calls, credential reads, or alerts
+python3 -S scripts/security-watch-collect.py
 
 # Offline tests; no credentials, network, or live container changes
-python3 -S -B -m unittest discover -s scripts -p test_security_watch.py -v
+python3 -S -B -m unittest discover -s scripts -p test_security_watch_collect.py -v
 ```
 
-Settings live in `scripts/security-watch.json`; the retired agent's
-instructions live in `scripts/security-watch-prompt.txt`. The retired research
-path read `MISTRAL_API_KEY` from `/opt/secrets/mistral.env` and stored its
-agent ID in `/opt/secrets/security-watch.json`.
+Collection settings live in `scripts/security-watch-collect.json`.
 
 Reports and delivery state are private files in
 `~/.local/state/security-watch/` (directory `0700`, files `0600`):
@@ -159,8 +153,11 @@ receipts and performs no extra search.
 Standing findings persist in `standing.json` and are re-verified by every
 run; an item is cleared only after a successful re-check shows no match.
 Alert identity is the component plus its cited advisory IDs (GHSA preferred
-over CVE, title only when no ID is cited), so re-wording alone no longer
-re-alerts; the model is prompted to keep standing items' advisory IDs and
+over CVE, title only when no ID is cited), and a finding also matches an open
+item when their advisory IDs overlap on the same component — so re-wording or
+re-citing the same advisory under a different ID no longer re-alerts. Alerts
+fire only for new items or severity/status changes; the model is prompted to
+keep standing items' advisory IDs and
 titles.
 
 Runs **daily at 07:00 Europe/Vienna** from the user crontab; the daily

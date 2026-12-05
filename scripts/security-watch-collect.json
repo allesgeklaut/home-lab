@@ -1,16 +1,6 @@
 {
   "host_alias": "main",
-  "model": "mistral-large-4",
-  "state_dir": "~/.local/state/security-watch",
-  "mistral_key_file": "/opt/secrets/mistral.env",
-  "agent_file": "/opt/secrets/security-watch.json",
   "remote_hosts_file": "/opt/secrets/security-watch-hosts.json",
-  "timeout_seconds": 1200,
-  "max_tokens": 65536,
-  "reasoning_effort": "low",
-  "retention_days": 30,
-  "ntfy_url": "http://127.0.0.1:10000/backup-popos",
-  "ntfy_token_file": "/opt/secrets/ntfy-backup.token",
   "exposure": {
     "open-webui": "Cloudflare Access; single user",
     "mcpo": "internal only; used by Open WebUI",

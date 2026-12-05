@@ -1,8 +1,8 @@
 # Security Watch Agent
 
 Daily news-driven security triage for the homelab, with standing findings. The
-successor replaces the legacy daily watcher and owns the 07:00 cron;
-`scripts/security-watch.py` survives only as the imported collection library.
+agent owns the 07:00 cron; `scripts/security-watch-collect.py` is the
+collection script it imports.
 
 ```bash
 cd /opt/stacks/security-watch-agent
@@ -47,13 +47,13 @@ chain fails closed exactly like a single rejection.
 
 ## Flow
 
-1. **Collect** — importlib-loads `scripts/security-watch.py` and calls its
+1. **Collect** — importlib-loads `scripts/security-watch-collect.py` and calls its
    `collect_inventory`, `advisory_checks`, and `collect_dependabot` with an
    adapter carrying the collection config keys. Collection code is not
    duplicated. OSV/CISA source errors and SSH collection errors become
    partial-run signals and limitations.
-2. **Map** — builds the bounded full `Inventory` from the legacy result.
-   Running containers need a real version; their `notes` carry the legacy
+2. **Map** — builds the bounded full `Inventory` from the collected result.
+   Running containers need a real version; their `notes` carry the collected
    exposure text. Python/npm packages, the running host kernel, and host OS
    packages follow. IDs are sanitized and deduplicated; remote host aliases
    are stripped from the prompt-facing components. The component cap is
@@ -110,11 +110,15 @@ its key when a report cites both one day and only the GHSA the next. Each item
 stores the finding snapshot (severity, status, advisory, sources,
 installed/affected/fixed versions, exploited, confidence, impact,
 recommendation), `first_seen`, `last_checked`, and the alert fingerprint
-(severity, status, sorted source URLs).
+(severity, status).
 
 After a validated run, every reported finding either updates its open item
-(refresh snapshot and `last_checked`) or becomes a new item. A new item or a
-changed fingerprint alerts through `notified.json`. An open item is cleared
+(refresh snapshot and `last_checked`) or becomes a new item. A finding matches
+an open item when their identities are equal or their cited advisory IDs
+overlap on the same component, so a re-cited advisory with a drifted ID set
+(a CVE one day, its GHSA the next) updates the item under the new key instead
+of resolving the old one and re-alerting. A new item or a changed fingerprint
+alerts through `notified.json`. An open item is cleared
 only when its component is in the final scope, had a successful search in the
 run, and no matching finding was reported; it is appended to
 `resolved_findings` in `latest.json` with a resolution text and `resolved_at`,
@@ -132,10 +136,11 @@ news, CISA KEV additions, and exploitation in the wild.
 ## Config
 
 `security_watch/orchestrate.json` is tracked and contains no secrets. The
-collection values are ported verbatim from `scripts/security-watch.json`:
-`host_alias`, `remote_hosts_file`, `exposure`, `host_packages`,
-`host_package_prefixes`, `python_containers`, `state_dir`, `retention_days`,
-`ntfy_url`, and `ntfy_token_file`. Runner settings are `deadline_seconds`
+collection values are ported verbatim from
+`scripts/security-watch-collect.json` (`host_alias`, `remote_hosts_file`,
+`exposure`, `host_packages`, `host_package_prefixes`, `python_containers`),
+with run state and delivery keys of its own (`state_dir`, `retention_days`,
+`ntfy_url`, and `ntfy_token_file`). Runner settings are `deadline_seconds`
 (3600, passed to the runner), `max_components` (50; at most 50), and
 `news_queries`. The whole run also has an alarm-style bound of
 `deadline_seconds + 300`.
@@ -147,7 +152,7 @@ read at startup; no option overrides the tracked values.
 
 The dashboard at `/opt/stacks/dashboard` reads
 `~/.local/state/security-watch/latest.json` through
-`app/security_report.py`, which validates the legacy report shape. The
+`app/security_report.py`, which validates the original report shape. The
 orchestrator conforms without dashboard changes:
 
 - required fields: `checked_at` (tz-aware ISO), `summary`, `checked_components`,
@@ -156,14 +161,14 @@ orchestrator conforms without dashboard changes:
   `installed_version`, `affected_versions`, `fixed_version`, `reason`, `action`,
   `sources`, plus the dashboard enums for `priority`, `status`, `exploited`,
   and `confidence`;
-- `inventory` is the raw collected legacy inventory; `advisory_checks` carries
+- `inventory` is the raw collected inventory; `advisory_checks` carries
   `osv_matches`, `kev_candidates`, and `errors`; `dependabot` carries `open`
   and `new`; `resolved_findings` appears when items were cleared.
 
 Contract findings map as: `component` ← component ID; `reason` ← impact;
 `action` ← recommendation; installed version ← authoritative mapped inventory
 version; advisory/affected/fixed/exploited/confidence ← the optional contract
-fields with legacy-compatible fallbacks. Status maps `unverified` → `unknown`.
+fields with original-format fallbacks. Status maps `unverified` → `unknown`.
 Priority is `act_now` for critical/high confirmed, `update_soon` for high
 possible or medium confirmed, otherwise `monitor`. Additive archive keys are
 retained by the dashboard. The orchestrator test suite imports the dashboard
@@ -187,8 +192,8 @@ is advisory-only. Everything dropped is listed in the report's limitations.
 
 The prompt-facing Inventory contains no hostnames, paths, users, SSH targets,
 or registry credentials. Remote aliases are removed from IDs, package owners,
-and limitations. `latest.json` intentionally carries the raw legacy inventory
-for the dashboard, matching the legacy watcher's behavior.
+and limitations. `latest.json` intentionally carries the raw collected inventory
+for the dashboard, matching what it expects.
 
 ## Runner
 
@@ -225,18 +230,23 @@ diagnostics for diagnosis; `report.json` and the latest files are written only
 after a successful runner exit, scope containment, and validation.
 
 Recurrence uses `notified.json`, keyed by the canonical finding identity. The
-fingerprint is severity, status, and sorted source URLs. A finding alerts only
-when its key is new or its fingerprint changed. Legacy title-keyed state is
-re-keyed on load and its notified keys are remapped with it; when several old
-keys collapse into one, the surviving (most recently checked) snapshot's
-delivered fingerprint carries over, so a consistent state migrates without
-spurious alerts. Delivery is recorded only after ntfy
+fingerprint is severity and status; sources are recorded in the snapshot but
+do not trigger alerts, since the model re-picks URLs between runs. A finding
+alerts only when its key is new (no identity match, no advisory-ID overlap
+with an open item on the same component) or its fingerprint changed. Old
+title-keyed state is re-keyed on load and its notified keys are remapped with
+it; when several old keys collapse into one, the surviving (most recently
+checked) snapshot's delivered fingerprint carries over, so a consistent state
+migrates without spurious alerts. Delivered fingerprints written by the
+retired source-list format are rewritten in the current severity/status form
+when they mirror their standing item's snapshot, so the format change itself
+does not re-alert open items. Delivery is recorded only after ntfy
 succeeds: manual runs and failed deliveries consume nothing. `dependabot.json`
 records branches listed in a successful delivery; `coverage_notified.json`
 deduplicates coverage issues the same way. Alerts are urgent when any finding
 is critical, or high and confirmed.
 
-Report retention uses `retention_days`, matching the legacy cleanup of
+Report retention uses `retention_days`, matching the original cleanup of
 timestamped report files.
 
 ## Cron
@@ -248,8 +258,8 @@ user crontab (this repository does not install or manage it):
 0 7 * * * cd /opt/stacks/security-watch-agent && env -u EXA_API_KEY -u OPENCODE_ENABLE_EXA .venv/bin/python -m security_watch.orchestrate --config security_watch/orchestrate.json --notify > /home/johannes/.local/state/security-watch/last-run.log 2>&1
 ```
 
-The legacy line was removed in the same edit; `scripts/security-watch.py` is
-reachable only as the imported collection library.
+The original line was removed in the same edit; `scripts/security-watch-collect.py` is
+reachable only as the imported collection script.
 
 ## Validation
 
@@ -276,21 +286,7 @@ uv run --locked pytest -o addopts='' --tb=short
 
 The suite is offline: socket guards, no live model, no runner subprocess, no
 ntfy delivery, and no reads from `/opt/secrets`. Orchestrator tests inject a
-fake legacy collector, runner, validator, and notifier; they cover mapping
+fake collector, runner, validator, and notifier; they cover mapping
 policy, sanitization, cap/overflow, scope construction and containment,
 standing lifecycle and delivery-on-success, dashboard compatibility,
 recurrence, dependabot/coverage state, validation, and exit codes.
-
-## Legacy appendix (superseded)
-
-The earlier `mistral-large-4` prototype (Mistral Agents SDK loop:
-`cli.py`, `runner.py`, `search.py`, `usage.py`, `runtime.py`, `wire.py`)
-was removed after the OpenCode runner superseded it; git history keeps it.
-Its live mode used the paid Mistral API with `MISTRAL_API_KEY` from
-`/opt/secrets/mistral.env`, pinned at `mistralai-agents==1.1.3`.
-
-The legacy watcher `scripts/security-watch.py` remains in place only as the
-library imported by the orchestrator: its collection/OSV/CISA/Dependabot
-functions and its `notify` ntfy transport. Its Mistral research and report
-merge/reconciliation code is decommissioned; nothing schedules or calls it
-since the cron switch.

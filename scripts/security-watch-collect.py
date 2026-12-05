@@ -1,0 +1,623 @@
+#!/usr/bin/python3 -S
+"""Read-only security collection for the security-watch agent.
+
+Inventories the main host and configured SSH hosts (Docker containers with
+runtime binary/Python/npm probes, host OS packages), queries OSV for the
+selected packages, fetches CISA's known-exploited catalog, and lists the
+repository's Dependabot branches. Standard library only: no LLM calls and no
+model output is ever executed; the collection path reads no credential values
+(notify() reads only its ntfy token). The successor
+(security-watch-agent/) imports this script's collection functions plus the
+ntfy notify() helper and owns the 07:00 cron; running this file directly
+prints the sanitized inventory for debugging. Remote collection ships a
+fixed, read-only collector over SSH.
+"""
+
+import argparse
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
+import inspect
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+ROOT = Path(__file__).resolve().parent
+
+
+OSV = "https://api.osv.dev/v1/querybatch"
+
+
+KEV = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+
+
+VERSION = re.compile(r"v?([0-9][A-Za-z0-9_.+~:!-]{0,100})\Z")
+
+
+PYTHON_PACKAGES = (
+    "open-webui", "mcpo", "open-terminal", "litellm", "cryptography",
+    "fastapi", "starlette", "mcp", "fastmcp", "httpx", "aiohttp",
+    "brotli", "brotlicffi",
+)
+
+
+BINARY_PROBES = {
+    "paperless-ngx": ["python", "-S", "-c", "import runpy; print(runpy.run_path('/usr/src/paperless/src/paperless/version.py')['__full_version_str__'])"],
+    "postgres": ["postgres", "--version"],
+    "redis": ["redis-server", "--version"],
+    "valkey": ["valkey-server", "--version"],
+    "cloudflared": ["cloudflared", "--version"],
+    "adguardhome": ["/opt/adguardhome/AdGuardHome", "--version"],
+}
+
+
+DEPENDABOT_REFSPEC = "+refs/heads/dependabot/*:refs/remotes/origin/dependabot/*"
+
+
+PROBE_PYTHON = """
+import importlib.metadata as m, json, sys
+result = {}
+for name in sys.argv[1:]:
+    try: result[name] = m.version(name)
+    except m.PackageNotFoundError: pass
+print(json.dumps(result))
+"""
+
+
+PROBE_NPM = """
+import glob, json, re
+result = set()
+for path in glob.glob('/proc/[0-9]*/cmdline'):
+    try:
+        command = open(path, 'rb').read().replace(b'\\0', b' ').decode()
+    except (OSError, UnicodeError): continue
+    if command.startswith('npm exec '):
+        result.update(re.findall(r'([@a-zA-Z0-9_/.-]+)@(\\d+\\.\\d+\\.\\d+(?:[-+][a-zA-Z0-9.-]+)?)', command))
+print(json.dumps(sorted(result)))
+"""
+
+
+KEV_TOKEN_ALIASES = {"postgresql": "postgres"}
+
+
+KEV_GENERIC_TOKENS = frozenset({
+    "aio", "all", "and", "api", "app", "application", "applications", "base",
+    "bin", "built", "ce", "center", "cli", "client", "cloud", "code", "common",
+    "community", "components", "core", "daemon", "data", "database", "datacenter",
+    "db", "edition", "ee", "enterprise", "for", "gateway", "image", "in", "io",
+    "js", "library", "linux", "manager", "management", "multiple", "node",
+    "office", "on", "one", "online", "open", "os", "oss", "package", "platform",
+    "plug", "plugin", "product", "products", "proxy", "runtime", "secure",
+    "security", "server", "service", "services", "software", "source", "suite",
+    "system", "systems", "the", "tool", "tools", "ui", "web", "webserver",
+    "with",
+})
+
+
+class WatchError(Exception):
+    pass
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # Never forward authentication to a redirect target.
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def version(value):
+    match = VERSION.fullmatch(str(value or ""))
+    return match.group(1) if match else None
+
+
+def probe_version(output):
+    r"""Version from a runtime probe's output, or None.
+
+    The optional leading "v" must be consumed before the digits: "AdGuard
+    Home, version v1.0.1" has no word boundary between "v" and "1", so a
+    bare \b form would capture the tail ("0.1") instead of the version.
+    """
+    match = re.search(r"\bv?(\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?)\b", output)
+    return match[1] if match else None
+
+
+def command(args, timeout=15):
+    try:
+        return subprocess.run(args, check=True, capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, "LC_ALL": "C"}).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise WatchError(f"Local probe failed: {args[0]}") from None
+
+
+def read_key(path):
+    try:
+        value = Path(path).expanduser().read_text().strip()
+    except OSError:
+        raise WatchError(f"Cannot read credential file: {path}") from None
+    if not value or "\n" in value or "\r" in value:
+        raise WatchError("Missing or invalid credential")
+    return value
+
+
+def request_json(url, payload=None, timeout=30, retry=False, method=None):
+    headers = {"Accept": "application/json", "User-Agent": "homelab-security-watch/1"}
+    data = None if payload is None else json.dumps(payload).encode()
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    for attempt in range(2 if retry else 1):
+        try:
+            with build_opener(NoRedirect()).open(Request(url, data=data, headers=headers, method=method), timeout=timeout) as response:
+                raw = response.read(8_000_001)
+                if len(raw) > 8_000_000:
+                    raise WatchError("API response exceeds size limit")
+                return json.loads(raw)
+        except HTTPError as error:
+            if attempt == 0 and retry and error.code in (429, 500, 502, 503, 504):
+                time.sleep(2)
+                continue
+            raise WatchError(f"{urlsplit(url).hostname}: HTTP {error.code}") from None
+        except (URLError, TimeoutError, OSError, HTTPException):
+            if attempt == 0 and retry:
+                time.sleep(2)
+                continue
+            raise WatchError(f"{urlsplit(url).hostname}: network failure") from None
+        except (ValueError, UnicodeError):
+            raise WatchError(f"{urlsplit(url).hostname}: invalid JSON") from None
+
+
+def public_url(value):
+    if not isinstance(value, str) or len(value) > 2000 or any(c.isspace() for c in value):
+        return False
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return False
+    try:
+        host = parsed.hostname.lower()
+    except ValueError:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False  # Reports should cite public named advisory sites, not IPs.
+    except ValueError:
+        return "." in host and not host.endswith((".local", ".internal", ".localhost"))
+
+
+def product_normalized(value):
+    text = re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+    return KEV_TOKEN_ALIASES.get(text, text)
+
+
+def product_tokens(value):
+    tokens = set()
+    for token in re.findall(r"[a-z0-9]+", str(value or "").lower()):
+        token = KEV_TOKEN_ALIASES.get(token, token)
+        if len(token) >= 2 and token not in KEV_GENERIC_TOKENS:
+            tokens.add(token)
+    return tokens
+
+
+def product_keys(value):
+    keys = product_tokens(value)
+    normalized = product_normalized(value)
+    if normalized and normalized not in KEV_GENERIC_TOKENS:
+        keys.add(normalized)
+    return keys
+
+
+def inventory_product_keys(inventory):
+    keys = set()
+
+    def add(value):
+        keys.update(product_keys(value))
+
+    def add_normalized(value):
+        normalized = product_normalized(value)
+        if normalized and normalized not in KEV_GENERIC_TOKENS:
+            keys.add(normalized)
+
+    for component in inventory.get("components", []):
+        image = str(component.get("image", ""))
+        reference = image.split("@", 1)[0]
+        parts = reference.split("/")
+        # Drop a registry host, but keep the repository path as one exact key.
+        if len(parts) > 1 and ("." in parts[0] or ":" in parts[0] or parts[0] == "localhost"):
+            parts = parts[1:]
+        leaf = parts[-1].split(":", 1)[0]
+        add(leaf)
+        # Keep the full repository path as one exact key. Do not add arbitrary
+        # namespace tokens (e.g. "apache" for apache/tika): they over-match
+        # unrelated KEV products such as Apache HTTP Server.
+        add_normalized("/".join(parts).split(":", 1)[0])
+        add(str(component.get("id", "")).split(":")[-1])
+    for package in inventory.get("packages", []):
+        add(package.get("name", ""))
+    for package in inventory.get("host", {}).get("packages", []):
+        add(str(package.get("name", "")).split(":")[0])
+    for remote in inventory.get("remote_hosts", []):
+        for package in remote.get("host", {}).get("packages", []):
+            add(str(package.get("name", "")).split(":")[0])
+    return keys
+
+
+def host_has_kernel(inventory):
+    hosts = [inventory.get("host", {})] + [remote.get("host", {}) for remote in inventory.get("remote_hosts", [])]
+    if any(str(host.get("kernel", "")).strip() not in ("", "unknown") for host in hosts):
+        return True
+    return any(str(package.get("name", "")).split(":")[0].startswith("linux-image")
+               for host in hosts for package in host.get("packages", []))
+
+
+def host_has_docker_engine(inventory):
+    hosts = [inventory.get("host", {})] + [remote.get("host", {}) for remote in inventory.get("remote_hosts", [])]
+    for host in hosts:
+        for package in host.get("packages", []):
+            name = str(package.get("name", "")).split(":")[0]
+            if name == "docker-ce":
+                return True
+    return False
+
+
+def kev_relevant(entry, inventory_keys, kernel, docker_engine):
+    vendor = product_normalized(entry.get("vendorProject"))
+    product = product_normalized(entry.get("product"))
+    if kernel and vendor == "linux" and product == "kernel":
+        return True
+    if docker_engine and vendor == "docker" and product == "dockerengine":
+        return True
+    if product and product in inventory_keys:
+        return True
+    tokens = product_tokens(entry.get("product"))
+    return bool(tokens) and tokens <= inventory_keys
+
+
+def relevant_kev_candidates(candidates, inventory):
+    keys = inventory_product_keys(inventory)
+    kernel = host_has_kernel(inventory)
+    docker_engine = host_has_docker_engine(inventory)
+    relevant = [entry for entry in candidates
+                if isinstance(entry, dict) and kev_relevant(entry, keys, kernel, docker_engine)]
+    return relevant, len(candidates) - len(relevant)
+
+
+def image_reference(raw):
+    # Public registry references only; do not disclose private registry domains.
+    raw = str(raw)
+    if not re.fullmatch(r"[A-Za-z0-9_./:@-]{1,240}", raw):
+        return "local-image"
+    first = raw.split("/")[0]
+    public = {"ghcr.io", "docker.io", "quay.io", "lscr.io", "mcr.microsoft.com", "registry.gitlab.com"}
+    if "/" in raw and ("." in first or ":" in first) and first not in public:
+        return "private-image"
+    if re.fullmatch(r"(?:sha256:)?[0-9a-f]{12,64}", raw):
+        return "local-image"
+    return raw
+
+
+def label_matches_image(image, source):
+    # Locally built images often inherit Ubuntu/uv's OCI version labels.
+    # Only use a label as an application hint if its source matches the image.
+    ignored = {"docker", "server", "image", "library", "linuxserver", "local"}
+    words = lambda text: {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) >= 4} - ignored
+    if not public_url(source or ""):
+        return False
+    return bool(words(image.split(":")[0]) & words(urlsplit(source).path))
+
+
+def exposure(ports, network, override=None):
+    if override:
+        return override
+    if network == "host":
+        return "host networking; external reachability unknown"
+    bindings = [binding for group in (ports or {}).values() if group for binding in group]
+    if not bindings:
+        return "unpublished; proxy/tunnel access unknown"
+    if all(binding.get("HostIp") in ("127.0.0.1", "::1") for binding in bindings):
+        return "loopback-published; proxy/tunnel access unknown"
+    return "network-published; external reachability unknown"
+
+
+def collect_local_inventory(config):
+    os_info = {}
+    for line in Path("/etc/os-release").read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            os_info[key] = value.strip('"')
+    inventory = {
+        "collected_at": now(),
+        "host": {
+            "alias": config["host_alias"], "distribution": os_info.get("ID", "unknown"),
+            "release": os_info.get("VERSION_ID", "unknown"),
+            "base_release": os_info.get("UBUNTU_CODENAME", "unknown"),
+            "kernel": command(["uname", "-r"]).strip(), "packages": [],
+        },
+        "components": [], "packages": [], "package_probes": [],
+        "coverage_gaps": [
+            "Selected host/Python packages and MCP direct dependencies only; no full image/transitive scan.",
+            "Custom application dependencies and host services outside Docker are not fully inventoried.",
+            "Host package applicability requires distro advisory research; apt cache is not refreshed by this script.",
+        ],
+    }
+    installed = command(["dpkg-query", "-W", "-f=${binary:Package}\t${Version}\t${db:Status-Status}\n"])
+    for row in installed.splitlines():
+        name, installed_version, status = row.split("\t")
+        name = name.split(":")[0]
+        if (name in config["host_packages"] or any(name.startswith(p) for p in config.get("host_package_prefixes", []))) and status == "installed":
+            inventory["host"]["packages"].append({"name": row.split("\t")[0], "version": installed_version})
+    # InRelease mtime is the upstream publication date, NOT last apt update.
+    stamp = Path("/var/lib/apt/periodic/update-success-stamp")
+    inventory["host"]["apt_last_successful_refresh"] = (
+        datetime.fromtimestamp(stamp.stat().st_mtime, timezone.utc).isoformat() if stamp.exists() else "unknown"
+    )
+    try:
+        updates = command(["apt", "list", "--upgradable"])
+        inventory["host"]["pending_updates_from_local_cache"] = [
+            {"name": match[1], "candidate": match[2], "installed": match[3]}
+            for line in updates.splitlines()
+            if (match := re.match(r"^([^/]+)/\S+\s+(\S+)\s+\S+\s+\[upgradable from: ([^\]]+)\]", line))
+        ]
+    except WatchError:
+        inventory["coverage_gaps"].append("Host: pending package updates could not be read.")
+    try:
+        ids = command(["docker", "ps", "-aq"]).split()
+    except WatchError:
+        inventory["coverage_gaps"].append("Docker inventory unavailable (not installed or existing user lacks access); no sudo attempted.")
+        return inventory
+    fmt = ('{"id":{{json .Name}},"image":{{json .Config.Image}},"state":{{json .State.Status}},'
+           '"image_id":{{json .Image}},"network":{{json .HostConfig.NetworkMode}},"ports":{{json .NetworkSettings.Ports}}}')
+    rows = command(["docker", "inspect", "--format", fmt, *ids]).splitlines() if ids else []
+    images = {}
+    for row in rows:
+        item = json.loads(row)
+        name = item["id"].lstrip("/")
+        if item["image_id"] not in images:
+            try:
+                label_fmt = ('{"version":{{json (index .Config.Labels "org.opencontainers.image.version")}},'
+                             '"source":{{json (index .Config.Labels "org.opencontainers.image.source")}},'
+                             '"revision":{{json (index .Config.Labels "org.opencontainers.image.revision")}}}')
+                images[item["image_id"]] = json.loads(command(["docker", "image", "inspect", "--format", label_fmt, item["image_id"]]))
+            except WatchError:
+                images[item["image_id"]] = {}
+                inventory["coverage_gaps"].append(f"{name}: deployed image metadata unavailable.")
+        labels = images[item["image_id"]]
+        label_version = version(labels.get("version")) if label_matches_image(item["image"], labels.get("source")) else None
+        tag_version = version(item["image"].rsplit(":", 1)[-1]) if ":" in item["image"].split("/")[-1] else None
+        component = {
+            "id": name, "image": image_reference(item["image"]), "state": item["state"],
+            "version": label_version or tag_version or "unknown",
+            "version_source": "matching image source label (application unverified)" if label_version else "image tag (may not be application version)",
+            "exposure": exposure(item["ports"], item["network"], config["exposure"].get(name)),
+        }
+        revision = labels.get("revision", "") or ""
+        if re.fullmatch(r"[0-9a-f]{7,64}", revision):
+            component["revision"] = revision
+        inventory["components"].append(component)
+        binary = BINARY_PROBES.get(item["image"].split("/")[-1].split(":")[0])
+        if binary and item["state"] == "running":
+            try:
+                output = command(["docker", "exec", name, *binary])
+                match = probe_version(output)
+                if match:
+                    component.update(version=match, version_source="runtime binary --version")
+            except WatchError:
+                inventory["coverage_gaps"].append(f"{name}: binary runtime version unavailable.")
+        if name in config["python_containers"] and item["state"] == "running":
+            try:
+                packages = json.loads(command(["docker", "exec", name, "python", "-B", "-c", PROBE_PYTHON, *PYTHON_PACKAGES]))
+                if (not isinstance(packages, dict) or any(p not in PYTHON_PACKAGES or not isinstance(v, str)
+                                                          or not version(v) for p, v in packages.items())):
+                    raise WatchError("Invalid Python metadata probe")
+                for package, package_version in packages.items():
+                    if version(package_version):
+                        inventory["packages"].append({"component": name, "ecosystem": "PyPI", "name": package, "version": package_version, "source": "runtime Python metadata"})
+                inventory["package_probes"].append({"component": name, "ecosystem": "PyPI",
+                                                    "names": list(PYTHON_PACKAGES),
+                                                    "missing": sorted(set(PYTHON_PACKAGES) - set(packages))})
+                if name in packages:
+                    component.update(version=packages[name], version_source="runtime Python metadata")
+            except (WatchError, ValueError, TypeError):
+                inventory["coverage_gaps"].append(f"{name}: Python runtime versions could not be read.")
+    if any(c["id"] == "mcpo" and c["state"] == "running" for c in inventory["components"]):
+        try:
+            packages = json.loads(command(["docker", "exec", "mcpo", "python", "-B", "-c", PROBE_NPM]))
+            for package, package_version in packages:
+                inventory["packages"].append({"component": "mcpo", "ecosystem": "npm", "name": package, "version": package_version, "source": "running npm process"})
+            if not packages:
+                inventory["coverage_gaps"].append("mcpo: no running npm package versions detected.")
+        except WatchError:
+            inventory["coverage_gaps"].append("mcpo: npm runtime versions unavailable.")
+        requirements = Path("/opt/stacks/webui/mcpo/requirements.txt")
+        if requirements.is_file():
+            for line in requirements.read_text().splitlines():
+                match = re.fullmatch(r"([A-Za-z0-9_.-]+)==([0-9][A-Za-z0-9_.+-]*)", line)
+                if match:
+                    inventory["packages"].append({"component": "mcpo", "ecosystem": "PyPI", "name": match[1], "version": match[2], "source": "declared tool requirement; runtime environment not verified"})
+    inventory["components"].sort(key=lambda c: c["id"])
+    return inventory
+
+
+def remote_collector_source(config):
+    """Ship only our fixed, read-only collector; no agent/API/credential code."""
+    source = "import json, os, re, subprocess, ipaddress\nfrom pathlib import Path\nfrom datetime import datetime, timezone\nfrom urllib.parse import urlsplit\n"
+    for name in ("VERSION",):
+        source += f"{name} = re.compile({globals()[name].pattern!r})\n"
+    for name in ("PYTHON_PACKAGES", "BINARY_PROBES", "PROBE_PYTHON", "PROBE_NPM"):
+        source += f"{name} = {globals()[name]!r}\n"
+    source += "class WatchError(Exception): pass\n"
+    for function in (now, version, probe_version, command, public_url, image_reference, label_matches_image, exposure, collect_local_inventory):
+        source += inspect.getsource(function) + "\n"
+    return source + f"print(json.dumps(collect_local_inventory({config!r})))\n"
+
+
+def collect_inventory(config):
+    inventory = collect_local_inventory(config)
+    inventory["remote_hosts"] = []
+    inventory["collection_errors"] = []
+    hosts_file = config.get("remote_hosts_file")
+    if not hosts_file:
+        return inventory
+    try:
+        hosts = json.loads(Path(hosts_file).expanduser().read_text())
+        if not isinstance(hosts, list):
+            raise ValueError()
+        aliases = set()
+        for host in hosts:
+            alias, target = host["alias"], host["target"]
+            if (not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", alias) or alias in aliases
+                    or alias in ("host", config["host_alias"])
+                    or not re.fullmatch(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9_.-]*", target)):
+                raise ValueError()
+            aliases.add(alias)
+    except (OSError, ValueError, TypeError, KeyError):
+        inventory["collection_errors"].append("Remote host configuration unavailable or invalid; remote coverage missing.")
+        inventory["coverage_gaps"] += inventory["collection_errors"]
+        return inventory
+    for host in hosts:
+        alias = host["alias"]
+        remote_config = {
+            "host_alias": alias, "host_packages": config["host_packages"] + ["docker.io", "openssh-client"],
+            "host_package_prefixes": ["openmediavault", "php", "linux-image"],
+            "exposure": {}, "python_containers": [],
+        }
+        args = ["ssh", "-T", "-x", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
+                "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "ControlMaster=no",
+                "-o", "ControlPath=none", "--", host["target"], "python3 -S -B -"]
+        try:
+            result = subprocess.run(args, input=remote_collector_source(remote_config), check=True,
+                                    capture_output=True, text=True, timeout=120,
+                                    env={**os.environ, "LC_ALL": "C"})
+            if len(result.stdout) > 500_000:
+                raise ValueError()
+            remote = json.loads(result.stdout)
+            # Rebuild the envelope: never forward SSH targets/stderr or arbitrary
+            # top-level remote data into a prompt or a failure notification.
+            inventory["remote_hosts"].append({"alias": alias, "host": remote["host"], "collected_at": remote["collected_at"]})
+            for component in remote["components"]:
+                inventory["components"].append({**component, "id": alias + ":" + component["id"]})
+            for package in remote["packages"]:
+                inventory["packages"].append({**package, "component": alias + ":" + package["component"]})
+            for probe in remote.get("package_probes", []):
+                inventory["package_probes"].append({**probe, "component": alias + ":" + probe["component"]})
+            inventory["coverage_gaps"] += [alias + ": " + gap for gap in remote["coverage_gaps"]]
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            message = alias + ": SSH inventory failed (connection, authentication, host-key, timeout or collector error)."
+            inventory["collection_errors"].append(message)
+            inventory["coverage_gaps"].append(message)
+    return inventory
+
+
+def advisory_checks(inventory):
+    result = {"checked_at": now(), "osv_matches": [], "osv_queries": [], "kev_candidates": [], "errors": []}
+    packages = inventory["packages"]
+    try:
+        queries = [{"package": {"name": p["name"], "ecosystem": p["ecosystem"]}, "version": p["version"]} for p in packages]
+        response = request_json(OSV, {"queries": queries}, retry=True) if queries else {"results": []}
+        if len(response["results"]) != len(packages):
+            raise WatchError("OSV returned incomplete results")
+        successful_queries = []
+        for package, matches in zip(packages, response["results"]):
+            if not isinstance(matches, dict) or not isinstance(matches.get("vulns", []), list):
+                raise WatchError("OSV returned malformed results")
+            for match in matches.get("vulns", []):
+                identifier = match["id"]
+                if not re.fullmatch(r"[A-Za-z0-9_.-]{1,150}", identifier):
+                    raise WatchError("OSV returned an invalid advisory id")
+                result["osv_matches"].append({**package, "advisory": identifier, "url": "https://osv.dev/vulnerability/" + identifier})
+            successful_queries.append({**package, "advisories": [m["id"] for m in matches.get("vulns", [])]})
+        # Publish receipts only after the entire response was validated.
+        result["osv_queries"] = successful_queries
+    except (WatchError, KeyError, TypeError) as error:
+        result["errors"].append(str(error) if isinstance(error, WatchError) else "OSV returned malformed results")
+    try:
+        feed = request_json(KEV, retry=True)
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).date().isoformat()
+        products = [re.sub(r"[^a-z0-9]", "", c["image"].split("/")[-1].split(":")[0].lower()) for c in inventory["components"]]
+        products += [p["name"].lower() for p in inventory["host"]["packages"]]
+        products += [p["name"].lower() for remote in inventory.get("remote_hosts", []) for p in remote["host"]["packages"]]
+        for entry in feed["vulnerabilities"]:
+            product = re.sub(r"[^a-z0-9]", "", entry["product"].lower())
+            if entry["dateAdded"] >= cutoff or (len(product) >= 4 and any(product in p or p in product for p in products if len(p) >= 4)):
+                result["kev_candidates"].append({key: entry[key] for key in ("cveID", "vendorProject", "product", "dateAdded", "knownRansomwareCampaignUse")})
+        result["kev_source"] = KEV
+        result["kev_catalog_version"] = feed["catalogVersion"]
+    except (WatchError, KeyError, TypeError) as error:
+        result["errors"].append(str(error) if isinstance(error, WatchError) else "CISA returned malformed results")
+    return result
+
+
+def collect_dependabot():
+    """Fetch and list origin's Dependabot update branches.
+
+    The scoped refspec fetches and prunes only refs/remotes/origin/dependabot,
+    leaving the working tree and unrelated remote refs untouched. A fetch
+    failure returns an explicit gap instead of a list: the remote state is
+    unknown, which must never read as an all-clear or produce a false
+    new-branch storm on the next successful fetch.
+    """
+    repo = ROOT.parent
+    try:
+        command(["git", "-C", str(repo), "fetch", "--quiet", "--prune", "--no-tags",
+                 "origin", DEPENDABOT_REFSPEC], timeout=90)
+        listing = command(["git", "-C", str(repo), "for-each-ref",
+                           "refs/remotes/origin/dependabot",
+                           "--format=%(refname:short)%09%(committerdate:short)%09%(objectname:short)"])
+    except WatchError:
+        return [], "Dependabot branches could not be fetched; pending update PRs are unknown this run."
+    entries = []
+    for row in listing.splitlines():
+        if not row.strip():
+            continue
+        fields = [field.strip() for field in row.split("\t", 2)]
+        if len(fields) != 3:
+            # Never let one malformed line fail the whole watch.
+            continue
+        ref, opened, tip = fields
+        entries.append({"branch": ref.removeprefix("origin/"), "opened": opened, "tip": tip})
+    return entries, None
+
+
+def notify(config, body, urgent=False):
+    if len(body.encode()) > 3500:
+        raise WatchError("Notification exceeds byte budget; refusing to truncate")
+    key = read_key(config["ntfy_token_file"])
+    request = Request(config["ntfy_url"], data=body.encode(), headers={
+        "Authorization": "Bearer " + key, "Title": "Security watch: main",
+        "Priority": "high" if urgent else "default", "Tags": "shield",
+        "Content-Type": "text/plain; charset=utf-8",
+    })
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=15) as response:
+            response.read(4096)
+    except (HTTPError, URLError, TimeoutError, OSError):
+        raise WatchError("ntfy delivery failed") from None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=ROOT / "security-watch-collect.json")
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        config = json.loads(args.config.read_text())
+        print(json.dumps(collect_inventory(config), indent=2))
+        return 0
+    except (WatchError, OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+        message = str(error) if isinstance(error, WatchError) else f"Local operation/configuration error ({type(error).__name__})"
+        print("Security watch collection failed: " + message, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

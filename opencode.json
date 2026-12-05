@@ -319,7 +319,11 @@
         "uvx", "--with", "fastmcp", "--with", "httpx", "python",
         "/opt/stacks/webui/mcpo/deep-research/deep_research_mcp_server.py"
       ],
-      "timeout": 300000,
+      "environment": {
+        "DR_RESEARCH_URL": "{file:/opt/secrets/dr-research-url}",
+        "DR_TOKEN_FILE": "/opt/secrets/deep-research.token"
+      },
+      "timeout": 1260000,
       "enabled": true
     },
     "github": {
