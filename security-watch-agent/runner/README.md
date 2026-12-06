@@ -2,7 +2,7 @@
 
 Headless security-watch daily triage runner: an in-process OpenCode host with
 a locked-down agent that uses only the keyless built-in websearch
-(`provider: "random"`) and the local `qwen3.8-flash-next`. It scans mandated
+(`provider: "random"`) and the local model route named in `opencode.json`. It scans mandated
 news, triages it against the full component list, appends evidence-backed
 matches to the day's scope file, re-verifies standing items, researches the
 final scope, and writes `report.json`. The report contract (`SecurityReport` +
@@ -83,7 +83,7 @@ that could not run.
 - `run.ts` — runner CLI and turn-protocol session holder; counts websearch
   executions for the turn summaries.
 - `opencode.json` — the `security-watch` agent: websearch-only, deny-all
-  permissions with workspace-relative allows (`read **`, `edit .state/**`),
-  model `llama-cpp/qwen3.8-flash-next`, `steps: 60`.
+  permissions with workspace-relative allows (`read **`, `edit .state/**`);
+  the model route and step bound live in this file.
 - `.state/runs/<stamp>/` — per-run artifacts (gitignored): `scope.json`,
   `standing.json`, `triage.json`, `report.json`, `events.jsonl`, `runner.log`.
