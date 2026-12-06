@@ -321,7 +321,7 @@
         "DR_RESEARCH_URL": "{file:/opt/secrets/dr-research-url}",
         "DR_TOKEN_FILE": "/opt/secrets/deep-research.token"
       },
-      "timeout": 1860000,
+      "timeout": 2820000,
       "enabled": true
     },
     "github": {
