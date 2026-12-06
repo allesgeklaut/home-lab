@@ -42,7 +42,7 @@ thinking_levels = [
     "medium",
     "xhigh",
 ]
-max_context_length = 135168
+max_context_length = 139264
 max_output_tokens = 8192
 auto_compact_threshold = 111168
 supports_images = true
@@ -58,7 +58,7 @@ thinking_levels = [
     "medium",
     "xhigh",
 ]
-max_context_length = 135168
+max_context_length = 139264
 max_output_tokens = 8192
 auto_compact_threshold = 111168
 supports_images = true
@@ -74,7 +74,7 @@ thinking_levels = [
     "medium",
     "xhigh",
 ]
-max_context_length = 135168
+max_context_length = 139264
 max_output_tokens = 8192
 auto_compact_threshold = 111168
 supports_images = true
@@ -98,7 +98,7 @@ provider = "llamacpp"
 alias = "qwen3.8-flash-next"
 thinking = "medium"
 thinking_levels = [
-    "off",
+    "none",
     "low",
     "medium",
     "xhigh",
