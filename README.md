@@ -85,8 +85,8 @@ The scheduled daily watcher is the keyless SDK successor in
 [`security-watch-agent/`](security-watch-agent/README.md): it collects the
 inventory through the collection script (`scripts/security-watch-collect.py`),
 triages the day's security news against the full component list with a local
-OpenCode SDK runner
-(`qwen3.8-flash-next`, built-in keyless websearch), re-verifies standing
+OpenCode SDK runner (model route bound in
+`security-watch-agent/runner/opencode.json`, built-in keyless websearch), re-verifies standing
 findings, validates the report fail-closed against a reconstructed evidence
 ledger, publishes dashboard-compatible state, and notifies via ntfy. It owns
 the 07:00 cron.
