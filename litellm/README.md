@@ -70,13 +70,13 @@ required for correct MiMo tool-call parsing and exposes a boolean
 
 The Strata routes are `qwen3.8-flash-next` (`strata`, port 8090), the
 Qwen3.8-Flash-Next IQ3_S MoE engine with its experts streamed from RAM onto a
-16 GB card, and `inkling-2-mini` (`strata-inkling`, port 8091), the
-native SQ-15 build (14.35 GB). Both use the same managed-tenant pattern with
+16 GB card, and `qwen4-35b` (`strata-qwen4`, port 8091), Qwen4-35B-A3B on
+the native `.strata` tiers with the Q8 PLE table. Both use the same managed-tenant pattern with
 three differences in their `MODEL_CONTAINERS` entries — a
 `?format=prometheus` metrics URL (the bare `/metrics` answers JSON), a
 `metrics_key_env` bearer token (`/metrics` is not anonymous), and a larger
-`boot_timeout` (600 for the Qwen pack, 1200 for the Inkling pack plus its
-shape engine). Their idle stop depends on that probe: `_idle_container` asks
+`boot_timeout` (600 for the Qwen pack, 1800 for the Qwen4 pack — its first
+start downloads ~34.5–51 GB). Their idle stop depends on that probe: `_idle_container` asks
 the backend before every stop and will not stop on `unknown`, so a recurring
 `[idle-manager] strata backend probe unknown; not stopping` in the proxy log
 means the idle-stop arm is silently dead and the model stays resident. The
@@ -107,7 +107,7 @@ Each manager stops the other's tenants before starting its own:
 - litellm stops `EXTRA_GPU_CONTAINERS` (`comfyui`) before a llama or Strata
   cold start, and every other managed container in `MODEL_CONTAINERS`.
 - the proxy stops `GPU_CONTAINERS` (`llama-server`, `llama-companion`,
-  `llama-bolt`, `strata`, `strata-inkling`) before starting `comfyui`.
+  `llama-bolt`, `strata`, `strata-qwen4`) before starting `comfyui`.
 
 Both call Portainer through the shared `gpu_containers.py` helpers. There is no
 shared lock — with a single user the window for two simultaneous switches is

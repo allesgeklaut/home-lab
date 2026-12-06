@@ -54,7 +54,7 @@ services:
       - LLAMA_BOLT_API_BASE=http://${LAN_IP}:8085/v1
       # Strata's OpenAI-compatible base (stack /opt/stacks/strata, port 8090).
       - STRATA_API_BASE=http://${LAN_IP}:8090/v1
-      # The second Strata tenant, Inkling-2-Mini on the same stack (port 8091).
+      # The second Strata tenant, Qwen4-35B-A3B on the same stack (port 8091).
       # Same key, same metric dialect; only the pack and the context differ.
       - STRATA_QWEN4_API_BASE=http://${LAN_IP}:8091/v1
       #
