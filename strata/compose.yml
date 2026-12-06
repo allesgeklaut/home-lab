@@ -91,15 +91,13 @@ services:
     # No memory limit on purpose: Strata plans from the whole computer's RAM
     # and loads tens of GB. A limit would make it OOM instead of fitting.
 
-  # Second Strata tenant: Qwen4-35B-A3B Compact, on the strata-q4-lite shape
-  # engine (downloaded on first start). The build is the 11.49 GB Compact
-  # .strata pack (experts avg 2.13 bits, 89.3% same-next-word against the
-  # original BF16) plus the 21.76 GB Q8 PLE lookup table, the 0.38 GB MTP
-  # sidecar and the 0.89 GB vision file — ~34.5 GB on the first start, which
-  # is why this tenant's boot_timeout in litellm is 1800. The 16 GB card is
-  # above Compact's 12 GB recommendation: all experts sit on the card
-  # (100% residency). Balanced (22.64 GB, 96.8% fidelity, ~58% residency)
-  # stays on disk — MODEL=balanced switches back in one line.
+  # Second Strata tenant: Qwen4-35B-A3B, on the strata-q4-lite shape engine
+  # (downloaded on first start). The tier comes from MODEL in .env-qwen4 —
+  # pack plus the 21.76 GB Q8 PLE lookup table, the 0.38 GB MTP sidecar and
+  # the 0.89 GB vision file; ~34.5-51 GB on the first start depending on
+  # the tier, which is why this tenant's boot_timeout in litellm is 1800.
+  # Below the tier's recommended card it still runs: what does not fit in
+  # VRAM is read from pinned RAM, same answers, slower.
   #
   # Same shape as the other managed GPU tenants: another tenant of the one card,
   # cold-started by litellm on the first request for its model and stopped when
