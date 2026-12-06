@@ -48,8 +48,8 @@ probe into `unknown` (see "Verify on first boot").
 tenants: another tenant of the one card, cold-started by litellm on the first
 request for its model and stopped when idle. It runs Qwen4-35B-A3B — the
 `qwen4exp` architecture on the `q4_lite` shape, 3B active of 35B — on its own
-shape engine (`strata-q4-lite`, bundled with the 0.2.27 image as
-0.1.74.1-hip-rx9070).
+shape engine (`strata-q4-lite`, bundled with the pinned image; the version
+it ships is in the engine log and the release notes).
 
 The build tier is picked by `MODEL` in `.env-qwen4` — Compact (11.49 GB,
 experts averaging 2.13 bits, 89.3% same-next-word against the original BF16),
