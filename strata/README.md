@@ -51,44 +51,28 @@ request for its model and stopped when idle. It runs Qwen4-35B-A3B — the
 shape engine (`strata-q4-lite`, bundled with the 0.2.27 image as
 0.1.74.1-hip-rx9070).
 
-The build is the **Compact** `.strata` tier (chosen 2026-12-05): 11.49 GB,
-experts averaging 2.13 bits, **89.3% same-next-word against the original
-BF16** (Balanced 96.8%/22.64 GB, Ultra 97.6%/28.08 GB). Upstream recommends
-Compact for 12 GB cards; on this 16 GB card all 10,240 experts fit in VRAM
-(100% residency, zero drive reads) — measured 1,600–1,660 tok/s prefill,
-62 tok/s decode, a 43K-token prompt in 28 s with no OOM, and cached
-continuation turns in 0.28 s. Balanced stays on disk as the one-line
-quality alternative (`MODEL=balanced`: 96.8% fidelity, ~58% residency,
-~700 tok/s prefill, ~49 tok/s decode).
+The build tier is picked by `MODEL` in `.env-qwen4` — Compact (11.49 GB,
+experts averaging 2.13 bits, 89.3% same-next-word against the original BF16),
+Balanced (22.64 GB, 4.85 bits, 96.8%) or Ultra (28.08 GB, 6.21 bits, 97.6%).
+Below a tier's recommended card it still runs: what does not fit in VRAM is
+read from pinned RAM, same answers, slower.
 
 Beside the pack the engine reads the **PLE n-gram lookup table** — the same
 mechanism as the main tenant's 28.8 GB shard 2: `per_layer_token_embd`, ~160M
 rows, no VRAM cost. `PLE=q8` pins the 21.76 GB Q8_0 table (the engine's own
 pick when the host's RAM holds it; q4 would be 11.52 GB). Total first
-download: ~34.5 GB (Compact 11.49 + PLE 21.76 + MTP 0.38 + vision 0.89).
-
-Measured on this host (2026-12-05, engine 0.1.74.1, 256K/int8, drafter off):
-
-| What | Result |
-| --- | ---: |
-| Cold start (files on disk) | **~7 s** (5.2 s tier; was 19 s on Balanced) |
-| Decode, thinking off | **62.3–62.8 tok/s** (Balanced: 48.9–49.2) |
-| Prefill, 26.5K prompt | **1,600–1,660 tok/s** (Balanced: ~700–728) |
-| Fresh 26.5K turn, wall | **17 s** (Balanced: ~40–42 s) |
-| 43K-token prompt | **28 s, no OOM** (Balanced at floor 256: gdn_run OOM) |
-| Cached continuation turn | **0.28 s** (exact-extension rule, same as Balanced) |
-| Placement | all 10,240 experts in VRAM (8.0 GiB), none pinned in RAM |
-| Chat memory | 0.12 of 2.58 GiB mapped at start (virtual, grows elastically from expert chunks) |
+download: ~34.5–51 GB depending on the tier (pack + PLE 21.76 + MTP 0.38 +
+vision 0.89).
 
 Deliberate settings:
 
 - **`DRAFTING=off`** (default `auto`). With auto the engine dies at load on this card:
   `MTP init: cudaMalloc (MTP scratch + KV): out of memory`. It can be made
-  to fit (`--vram-reserve 2560`, issue #8064) but measures *slower* there
-  (56.7 vs 60.2 tok/s: the drafter's VRAM cost pushes experts to RAM, where
-  drafting does not pay), and in `--serve` mode the MTP never dispatches
-  anyway — `draft_n: 0` on every request (issue #7882; direct CLI gets
-  1.32x). Revisit when upstream fixes serve dispatch.
+  to fit (`--vram-reserve 2560`, issue #8064) but measures *slower* there —
+  the drafter's VRAM cost pushes experts to RAM, where drafting does not
+  pay — and in `--serve` mode the MTP never dispatches anyway — `draft_n: 0`
+  on every request (issue #7882; only the direct CLI gets the speedup).
+  Revisit when upstream fixes serve dispatch.
 - **`VISION` stays at its default `off`.** The engine refuses pictures for
   this model on every build right now (issue #8048): "Qwen4-35B-A3B
   <build> cannot read pictures yet" (the warning names the build). Flip it
@@ -96,35 +80,31 @@ Deliberate settings:
 
 `vram-reserve` lowers the q4-lite tier floor (default 640 MiB on this
 card) so more expert chunks stay on the card, but it is deliberately NOT
-set: floor 256 bought a noise-level +0.3 tok/s of decode and starved the
-GDN prefill path — `forward: gdn_run(conv): out of memory` from ~34K-token
-prompts (2026-12-05). `--vram-budget-gib` is ignored by q4-lite
-(Ling-only); `vram-reserve` is the working VRAM knob if one is ever
+set: a floor of 256 starves the GDN prefill path — `forward: gdn_run(conv):
+out of memory` from ~34K-token prompts. `--vram-budget-gib` is ignored by
+q4-lite (Ling-only); `vram-reserve` is the working VRAM knob if one is ever
 needed. Likewise `TUNE` is inert here: the Qwen4-35B-A3B family ships no
-tuner (native `.strata` pack), verified 2026-12-05 — `TUNE=quick` with
-`RETUNE=1` announced tuning and ran nothing.
+tuner (native `.strata` pack).
 
 
 
 | What | Value |
 | --- | --- |
 | Service / container | `strata-qwen4`, port `8091` |
-| Settings | `strata/.env-qwen4` (gitignored; `.env-qwen4.example` is the mirror) |
-| Build | Compact `.strata` (11.49 GB) + PLE-Q8 (21.76 GB), 100% of the expert chunks on the card |
+| Settings | `strata/.env-qwen4` (gitignored; `.env-qwen4.example` is the template) |
+| Build | `.strata` pack (tier via `MODEL`) + PLE-Q8 (21.76 GB) |
 | `PRESET` | `qwen4` — both tenants share `/data`, so the preset name keeps their presets, launch files and engine logs apart |
 | Context | `262144` (the `.strata` tiers support 512K; chat memory is 10,560 B/token at int8) |
-| Route | `qwen4-35b` → `http://<lan>:8091/v1`; upstream id `qwen4-35b-a3b-compact`; OpenCode lists only this one |
-| Vision | off — engine 0.1.74.1 refuses pictures for this model (issue #8048) |
-| Idle management | its own `MODEL_CONTAINERS` entry, `boot_timeout` 1800 (first start downloads ~45.7 GB) |
+| Route | `qwen4-35b` → `http://<lan>:8091/v1`; upstream id `qwen4-35b-a3b` (pack-agnostic); OpenCode lists only this one |
+| Vision | off — engine refuses pictures for this model (issue #8048) |
+| Idle management | its own `MODEL_CONTAINERS` entry, `boot_timeout` 1800 (first start downloads ~34.5–51 GB) |
 
-The image is pinned at `STRATA_IMAGE_TAG=0.2.27-rocm-gfx120x` (bumped from
-0.2.22 on 2026-12-05; 0.2.28 shipped as an app release that day but has no
-gfx120x build). Upstream does not build every release for every flavor
-(0.2.23/0.2.25/0.2.26/0.2.28 have no gfx120x image — check with
-`docker manifest inspect` against a known-good tag first). The pin freezes
-the *app*, not the engines: the launcher's update feed moved the Inkling
-engine 0.1.67 → 0.1.73 on Dec 3 under the 0.2.22 app, and the Qwen engine
-only moved 0.1.69 → 0.1.73 with the image bump.
+The image is pinned at `STRATA_IMAGE_TAG=0.2.27-rocm-gfx120x`. Upstream does
+not build every release for every flavor (several recent tags have no
+gfx120x image — check with `docker manifest inspect` against a known-good
+tag first). The pin freezes the *app*, not the engines: the launcher's
+update feed can move an engine under a pinned app, and engine bumps have
+lagged app bumps in practice.
 
 **Never start both services by hand:** the two tenants share one data volume
 and Strata runs one model from it at a time; litellm's mutual exclusion is
@@ -194,8 +174,9 @@ prepared pack from the SSD — still tens of seconds to minutes, which is why
 ### Qwen4 tenant first start
 
 The second tenant has its own settings file and its own service. Its first
-start downloads the 11.49 GB Compact pack, the 21.76 GB PLE-Q8 table and the
-0.38 GB MTP sidecar (~34.5 GB); `boot_timeout` is 1800 for that reason. Run
+start downloads the tier's pack, the 21.76 GB PLE-Q8 table and the
+0.38 GB MTP sidecar (~34.5–51 GB depending on the tier); `boot_timeout` is
+1800 for that reason. Run
 it only while `strata` is stopped, then stop it again and let litellm
 cold-start it on demand:
 
@@ -301,10 +282,11 @@ curl -s -H "Authorization: Bearer $KEY" 'http://192.168.0.46:8091/metrics?format
 curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8091/v1/models | jq -r '.data[].id'
 ```
 
-Measured `qwen4-35b-a3b-compact`; that is the upstream name in
-`litellm/config.yaml` and the `MODEL_CONTAINERS` alias. With the files on
-disk a cold start is ~7 s (the first start downloads ~34.5 GB, which is why
-`boot_timeout` is 1800). The stop gate is the same
+The upstream model id is `qwen4-35b-a3b` — pack-agnostic — in
+`litellm/config.yaml` and the `MODEL_CONTAINERS` alias; it does not change
+with the tier. With the files on
+disk a cold start is seconds (the first start downloads ~34.5–51 GB, which
+is why `boot_timeout` is 1800). The stop gate is the same
 vLLM gauges; the watcher's backend-probe line must say `idle`, never
 `unknown; not stopping`. The stop-grace numbers above are from `strata`;
 `strata-qwen4` has the same 2m compose grace, but its unload was not
