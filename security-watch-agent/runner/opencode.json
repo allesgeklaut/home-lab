@@ -17,7 +17,7 @@
           "name": "qwen4-35b",
           "limit": {
             "context": 262144,
-            "output": 8192
+            "output": 16384
           },
           "modalities": {
             "input": ["text"],
@@ -37,7 +37,7 @@
           "name": "qwen3.8-flash-next",
           "limit": {
             "context": 196608,
-            "output": 8192
+            "output": 16384
           },
           "modalities": {
             "input": ["text"],
