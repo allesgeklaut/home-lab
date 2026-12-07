@@ -1,8 +1,22 @@
 model_list:
-  # ChatGPT subscription (Codex OAuth) routes removed: Open WebUI's image
-  # generation uses local ComfyUI (engine "comfyui"), and chat is served by
-  # the OpenCode Go routes. The login helper, token mount and the idle
-  # chatgpt-images shim remain in the stack for a possible future re-add.
+  # ChatGPT subscription via Codex OAuth, distinct from OpenCode Go aliases.
+  - model_name: chatgpt-gpt-6.2-sol
+    litellm_params:
+      model: chatgpt/gpt-6.2-sol
+    model_info:
+      mode: responses
+
+  - model_name: chatgpt-gpt-6.1-terra
+    litellm_params:
+      model: chatgpt/gpt-6.1-terra
+    model_info:
+      mode: responses
+
+  - model_name: chatgpt-gpt-6-luna
+    litellm_params:
+      model: chatgpt/gpt-6-luna
+    model_info:
+      mode: responses
 
   # Mistral voice + embedding only (chat moved to OpenCode Go). Key loaded
   # from /opt/secrets/mistral.env; these routes die when Mistral Pro is
