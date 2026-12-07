@@ -187,10 +187,12 @@
         },
         "deepseek-v4.1-flash": {
           "modalities": { "input": ["text", "image"], "output": ["text"] },
-          "limit": { "input": 307200 }
+          "limit": { "input": 317647 },
+          "cost": { "input": 0.15, "output": 0.6, "cache_read": 0.003 }
         },
         "glm-5.3": {
-          "limit": { "input": 307200 }
+          "limit": { "input": 317647 },
+          "cost": { "input": 1.4, "output": 4.4, "cache_read": 0.26 }
         },
         "glm-5.3-longctx": {
           "modelID": "glm-5.3",
@@ -211,7 +213,8 @@
         },
         "kimi-k2.7-code": { "disabled": true },
         "kimi-k3.1-pro": {
-          "limit": { "input": 307200 }
+          "limit": { "input": 317647 },
+          "cost": { "input": 2, "output": 10, "cache_read": 0.2, "cache_write": 2 }
         }
       }
     }
