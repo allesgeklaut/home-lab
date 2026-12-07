@@ -113,12 +113,17 @@ services:
     networks: [default, lifecycle_control]
 
   # Unofficial personal-use Images API shim -> native chatgpt/ Responses route.
-  # Docker-only: no host port. Only the gateway key is mounted, never OAuth.
+  # WebUI reaches it container-to-container; the loopback port serves opencode
+  # (host) image generation. Only the gateway key is mounted, never OAuth.
   chatgpt-images:
     build: ./chatgpt_images
     image: chatgpt-images:local
     container_name: chatgpt-images
     restart: unless-stopped
+    ports:
+      # Loopback only: consumed by opencode on this host (generate_image ->
+      # chatgpt-images/chatgpt-image); never exposed to the LAN.
+      - "127.0.0.1:8180:8180"
     # Match the owner of the 0600 gateway key; no root/DAC override needed.
     user: "1000:1000"
     environment:

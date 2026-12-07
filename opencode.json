@@ -42,12 +42,29 @@
   "websearch": {
     "provider": "random"
   },
+  "experimental": {
+    "image_generate": { "model": "chatgpt-images/chatgpt-image" }
+  },
   "agents": {
     "title": {
       "model": "opencode/big-pickle"
     }
   },
   "providers": {
+    "chatgpt-images": {
+      "name": "ChatGPT Images",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8180/v1",
+        "apiKey": "{file:/opt/secrets/litellm.key}"
+      },
+      "models": {
+        "chatgpt-image": {
+          "name": "ChatGPT Image",
+          "type": "image"
+        }
+      }
+    },
     "openai": {
       "models": {
         "auto": {

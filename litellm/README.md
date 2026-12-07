@@ -8,7 +8,7 @@ lifecycle of every GPU-holding container on the host.
 | service | role |
 |---|---|
 | **litellm** | OpenAI-compatible proxy on `:4000`. The route set lives in `config.yaml`; `GET /v1/models` lists it live. |
-| **chatgpt-images** | Docker-internal Images API shim bridging Open WebUI to a `chatgpt/` Responses route when one is configured. No host port or OAuth-token access. |
+| **chatgpt-images** | Images API shim bridging Open WebUI and opencode (loopback `:8180`) to a `chatgpt/` Responses route when one is configured. No LAN port, no OAuth-token access. |
 | **comfyui-proxy** | ComfyUI-protocol lifecycle proxy on `:8189`. Open WebUI's ComfyUI image engine points here instead of at ComfyUI. |
 
 Secrets: master key in `/opt/secrets/litellm.key`; provider credentials in
