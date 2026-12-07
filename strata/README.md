@@ -38,8 +38,8 @@ Wiring, all in `litellm/`:
 | Shared service key | `/opt/secrets/strata.env` (`API_KEY`), loaded by all tenants |
 
 `strata-worker` (port 8092, LiteLLM `qwen3.8-flash-next-worker`) is the tier‑0
-profile: 102,400 context, two slots, 1024 MiB RAM floor, no resident-budget
-override. It reuses the Qwen pack and keeps a separate `worker` launch preset.
+profile: 114,688 context, two slots, 1024 MiB RAM floor, and a 42.8 GiB resident
+budget. It reuses the Qwen pack and keeps a separate `worker` launch preset.
 The original `strata` route keeps the 196,608-token single-slot interactive
 profile, also used by Deep Research and security-watch. Both use the same GPU:
 create the worker with `docker compose create strata-worker` and

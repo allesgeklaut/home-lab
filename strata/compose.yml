@@ -102,9 +102,9 @@ services:
       - "127.0.0.1:${STRATA_WORKER_PORT:-8092}:8080"
     environment:
       PRESET: worker
-      CONTEXT: "102400"
+      CONTEXT: "114688"
       PARALLEL: "2"
-      STRATA_SET: "conversation_cache_mib=6144 conversation_cache_min_free_mib=1024"
+      STRATA_SET: "conversation_cache_mib=6144 conversation_cache_min_free_mib=1024 resident_budget_gib=42.8"
 
   # Separate Strata tenant: Qwen4-35B-A3B, on the strata-q4-lite shape engine
   # (downloaded on first start). The tier comes from MODEL in .env-qwen4 —
