@@ -50,7 +50,10 @@ Cloud costs are Artificial Analysis benchmark figures, not subscription charges.
 
 ## Coordinate safely
 
-- Parallelize independent units and useful read-only reviews. Concurrent writers
+- Parallelize independent units and useful read-only reviews, but keep at most
+  two `tier-0` workers running at once; the single local model server behind
+  tier 0 saturates beyond that. Queue further tier-0 units and start one when a
+  slot frees. Cloud tiers have no such limit. Concurrent writers
   must have strictly disjoint file/resource scopes; serialize dependent work and
   overlapping changes or shared state.
 - Workers share the workspace unless explicitly isolated. Inspect existing work
