@@ -138,6 +138,16 @@ model_list:
       allowed_openai_params:
         - reasoning_effort
 
+  # Dedicated tier-0 route. Both Strata profiles serve the same upstream model
+  # ID; the client-facing alias selects the container before forwarding.
+  - model_name: qwen3.8-flash-next-worker
+    litellm_params:
+      model: openai/qwen3.8-flash-next-iq3_s
+      api_base: os.environ/STRATA_WORKER_API_BASE
+      api_key: os.environ/API_KEY
+      allowed_openai_params:
+        - reasoning_effort
+
   # ------------------------------------------------------------------------
   # OpenCode Go subscription models (https://opencode.ai/docs/go/).
   # Key: OPENCODE_GO_API_KEY in /opt/secrets/litellm.env.

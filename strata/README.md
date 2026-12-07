@@ -11,9 +11,9 @@ Qwen3.8-27B dense/abliterated slots and the small MiMo `bolt` slot; Strata
 serves the much larger Qwen3.8-Flash-Next class that does not fit the 16 GB
 card any other way, plus Qwen4-35B-A3B's native `.strata` tiers.
 
-## Shape: one more stack folder, one GPU tenant
+## Shape: one stack, three GPU tenants
 
-`strata/compose.yml` is one stack folder with two services (the two tenants),
+`strata/compose.yml` defines three services on one GPU,
 like `llama-cpp` and `comfyui`, with `restart: "no"`: the card is 16 GB and
 only one tenant may hold it. Each is **cold-started on demand by litellm** and
 stopped after `IDLE_TIMEOUT`, exactly like
@@ -24,8 +24,8 @@ client → litellm :4000 → (start strata, wait health) → strata :8090 → en
                         ↑ stops it again after 900 s without requests
 ```
 
-The second tenant (`strata-qwen4`, port 8091) uses the same path; the two
-entries in `MODEL_CONTAINERS` stop each other.
+`strata-qwen4` (8091) and `strata-worker` (8092) use the same path. The
+entries in `MODEL_CONTAINERS` enforce GPU exclusivity.
 
 Wiring, all in `litellm/`:
 
@@ -34,8 +34,18 @@ Wiring, all in `litellm/`:
 | Route `qwen3.8-flash-next` → `http://<lan>:8090/v1` | `litellm/config.yaml` |
 | Idle management of the `strata` container | `litellm/compose.yml` → `MODEL_CONTAINERS` |
 | Stopped before ComfyUI starts | `litellm/compose.yml` → `GPU_CONTAINERS` (comfyui-proxy) |
-| litellm allowed to start/stop it at all | `portainer/lifecycle/policy.example.json` → `gpu_containers` (live copy: `/opt/secrets/lifecycle-policy.json`) |
-| Shared service key | `/opt/secrets/strata.env` (`API_KEY`), loaded by both |
+| LiteLLM allowed to start/stop the containers | `portainer/lifecycle/policy.example.json` → `gpu_containers` (live copy: `/opt/secrets/lifecycle-policy.json`) |
+| Shared service key | `/opt/secrets/strata.env` (`API_KEY`), loaded by all tenants |
+
+`strata-worker` (port 8092, LiteLLM `qwen3.8-flash-next-worker`) is the tier‑0
+profile: 102,400 context, two slots, 1024 MiB RAM floor, no resident-budget
+override. It reuses the Qwen pack and keeps a separate `worker` launch preset.
+The original `strata` route keeps the 196,608-token single-slot interactive
+profile, also used by Deep Research and security-watch. Both use the same GPU:
+create the worker with `docker compose create strata-worker` and
+let LiteLLM start it on demand. A request to the other profile gets a retryable
+503 while its peer is busy or its idle state cannot be confirmed. Dashboard
+deployments use `STRATA_WORKER_URL` to display the worker's metrics.
 
 The last two are the ones a rebuild forgets: the lifecycle gateway enforces its
 own container allowlist, so a correct `MODEL_CONTAINERS` entry still 403s until
@@ -93,7 +103,7 @@ tuner (native `.strata` pack).
 | Service / container | `strata-qwen4`, port `8091` |
 | Settings | `strata/.env-qwen4` (gitignored; `.env-qwen4.example` is the template) |
 | Build | `.strata` pack (tier via `MODEL`) + PLE-Q8 (21.76 GB) |
-| `PRESET` | `qwen4` — both tenants share `/data`, so the preset name keeps their presets, launch files and engine logs apart |
+| `PRESET` | `qwen4` — the tenants share `/data`, so distinct names keep presets, launch files and engine logs apart |
 | Context | `262144` (the `.strata` tiers support 512K; chat memory is 10,560 B/token at int8) |
 | Route | `qwen4-35b` → `http://<lan>:8091/v1`; upstream id `qwen4-35b-a3b` (pack-agnostic); OpenCode lists only this one |
 | Vision | off — engine refuses pictures for this model (issue #8048) |
@@ -106,7 +116,7 @@ tag first). The pin freezes the *app*, not the engines: the launcher's
 update feed can move an engine under a pinned app, and engine bumps have
 lagged app bumps in practice.
 
-**Never start both services by hand:** the two tenants share one data volume
+**Never start multiple services by hand:** the tenants share one data volume
 and Strata runs one model from it at a time; litellm's mutual exclusion is
 what keeps them apart.
 
@@ -155,14 +165,14 @@ time; that pack is 62 GB plus a 67.6 GB Engram shard streamed from the SSD.
 ```sh
 cd /opt/stacks/strata
 cp .env.example .env                      # fresh checkout: once, then edit
-cp .env-qwen4.example .env-qwen4          # once; compose parses both services
+cp .env-qwen4.example .env-qwen4          # once; compose parses all services
 docker compose up -d strata               # only the Qwen tenant
 docker logs -f strata                     # first start: the download
 docker exec -it strata strata monitor     # live monitor (q to leave)
 ```
 
-Do not use a bare `docker compose up -d` here: it starts both tenants, and
-both share `/data`. Litellm normally cold-starts whichever model is requested,
+Do not use a bare `docker compose up -d` here: it starts all tenants, and
+they share `/data`. Litellm normally cold-starts whichever model is requested,
 so after the first download neither needs to stay up.
 
 Expect a long first start: the first run downloads the pack — for IQ3_S that

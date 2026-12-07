@@ -91,7 +91,22 @@ services:
     # No memory limit on purpose: Strata plans from the whole computer's RAM
     # and loads tens of GB. A limit would make it OOM instead of fitting.
 
-  # Second Strata tenant: Qwen4-35B-A3B, on the strata-q4-lite shape engine
+  # Same Qwen pack, separate launch preset and serving settings for tier-0.
+  # Share the prepared pack; LiteLLM switches the single GPU between tenants.
+  strata-worker:
+    extends:
+      service: strata
+    container_name: strata-worker
+    ports: !override
+      - "${STRATA_HOST_IP}:${STRATA_WORKER_PORT:-8092}:8080"
+      - "127.0.0.1:${STRATA_WORKER_PORT:-8092}:8080"
+    environment:
+      PRESET: worker
+      CONTEXT: "102400"
+      PARALLEL: "2"
+      STRATA_SET: "conversation_cache_mib=6144 conversation_cache_min_free_mib=1024"
+
+  # Separate Strata tenant: Qwen4-35B-A3B, on the strata-q4-lite shape engine
   # (downloaded on first start). The tier comes from MODEL in .env-qwen4 —
   # pack plus the 21.76 GB Q8 PLE lookup table, the 0.38 GB MTP sidecar and
   # the 0.89 GB vision file; ~34.5-51 GB on the first start depending on

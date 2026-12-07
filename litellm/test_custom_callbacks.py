@@ -423,6 +423,55 @@ class _IdleManagerTestCase(unittest.IsolatedAsyncioTestCase):
         return data["metadata"]["_idle_token"]
 
 
+class TestStrataProfileSwitch(_IdleManagerTestCase):
+    async def test_switch_waits_for_peer_to_be_idle(self):
+        interactive = self.mgr.models["test-model"]
+        interactive["switch_group"] = "strata-pair"
+        worker = {**interactive, "container": "worker-container"}
+        self.mgr.models["worker-model"] = self.mgr.lookup["worker-model"] = worker
+        self.mgr.containers["worker-container"] = "worker-model"
+
+        async def running(container):
+            return container == interactive["container"]
+
+        backend_state = "busy"
+
+        async def probe(cfg):
+            self.assertIs(cfg, interactive)
+            return backend_state
+
+        self.mgr.portainer.is_running = running
+        self.mgr._probe_backend_idle = probe
+        self.mgr.in_flight[interactive["container"]] = {"interactive-request": 0}
+        for state in ("idle", "busy", "unknown"):
+            backend_state = state
+            with self.assertRaises(cc.HTTPException) as rejection:
+                await self._pre_call({"model": "worker-model"})
+            self.assertEqual(rejection.exception.status_code, 503)
+            self.assertEqual(self.stopped, [])
+            self.assertEqual(self.started, [])
+            self.assertEqual(self._tracked("worker-container"), {})
+            self.mgr.in_flight[interactive["container"]].clear()
+
+        backend_state = "idle"
+        await self._pre_call({"model": "worker-model"})
+        self.assertIn(interactive["container"], self.stopped)
+        self.assertEqual(self.started, ["worker-container"])
+
+    async def test_upstream_model_id_does_not_touch_the_other_profile(self):
+        interactive = self.mgr.models["test-model"]["container"]
+        self.mgr.in_flight["worker-container"] = {"worker-token": 0}
+        self.mgr.last_request_time = {interactive: 0, "worker-container": 0}
+        event = {"model": "test-model", "metadata": {"_idle_token": "worker-token"}}
+
+        self.mgr._touch(event)
+        self.assertGreater(self.mgr.last_request_time["worker-container"], 0)
+        self.assertEqual(self.mgr.last_request_time[interactive], 0)
+        self.assertTrue(self.mgr._release_in_flight(event, "test"))
+        self.mgr._touch(event)
+        self.assertEqual(self.mgr.last_request_time[interactive], 0)
+
+
 class TestIdleInFlight(_IdleManagerTestCase):
     async def test_dispatch_and_release(self):
         data = {"model": "test-model"}
@@ -1904,6 +1953,7 @@ def _main():
     for test_case in (
         TestVoxtralVoiceAlias,
         TestVoxtralSttContextBias,
+        TestStrataProfileSwitch,
         TestIdleInFlight,
         TestIdleLifecycle,
         TestIdleBackendProbe,

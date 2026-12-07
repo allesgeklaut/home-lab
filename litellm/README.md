@@ -107,7 +107,7 @@ Each manager stops the other's tenants before starting its own:
 - litellm stops `EXTRA_GPU_CONTAINERS` (`comfyui`) before a llama or Strata
   cold start, and every other managed container in `MODEL_CONTAINERS`.
 - the proxy stops `GPU_CONTAINERS` (`llama-server`, `llama-companion`,
-  `llama-bolt`, `strata`, `strata-qwen4`) before starting `comfyui`.
+   `llama-bolt`, `strata`, `strata-worker`, `strata-qwen4`) before starting `comfyui`.
 
 Both call Portainer through the shared `gpu_containers.py` helpers. There is no
 shared lock — with a single user the window for two simultaneous switches is

@@ -158,6 +158,18 @@
             { "id": "medium", "settings": { "reasoningEffort": "medium" } },
             { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } }
           ]
+        },
+        "qwen3.8-flash-next-worker": {
+          "name": "qwen3.8-flash-next-worker",
+          "limit": { "context": 102400, "output": 8192 },
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "settings": { "reasoningEffort": "medium" },
+          "variants": [
+            { "id": "none", "settings": { "reasoningEffort": "none" } },
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } }
+          ]
         }
       }
     },

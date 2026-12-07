@@ -9,7 +9,7 @@ the local server, Odroid and AdGuard Pi. Its image/update policy is unchanged.
   the three configured environments, including containers created later there.
 - Separate LiteLLM and ComfyUI-proxy credentials: inspect running state and
   start/stop only `llama-server`, `llama-companion`, `llama-bolt`, `comfyui`,
-  `strata`, `strata-qwen4` on local environment 3. No remote environment,
+  `strata`, `strata-worker`, `strata-qwen4` on local environment 3. No remote environment,
   restart or arbitrary list access.
 - No create/delete/exec, configuration changes, arbitrary request bodies,
   query parameters, outbound destinations, forwarded headers or generic proxy.
