@@ -1,25 +1,21 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "opencode-go/auto",
+  "model": "openai/auto",
   "plugins": [
     "/opt/stacks/.opencode/session-cost-plugin",
     {
       "package": "/opt/stacks/.opencode/session-model-plugin",
       "options": {
         "agents": ["build", "plan"],
-        "models": ["opencode-go/*"],
+        "models": ["openai/*"],
         "routing": {
-          "selector": "opencode-go/deepseek-v4.1-flash#high",
+          "selector": "openai/gpt-6.1-terra#low",
           "timeoutMs": 45000,
           "candidates": [
-            { "model": "opencode-go/deepseek-v4.1-flash#high", "description": "Economical coding, debugging and tool automation with high reasoning; $100/mo Go allowance." },
-            { "model": "opencode-go/deepseek-v4.1-flash#max", "description": "Deeper reasoning on the same value workhorse." },
-            { "model": "opencode-go/hy4#high", "description": "Quality step up: AA index 35, strongest coding benchmark (FrontierCode) in the pool; text and image input." },
-            { "model": "opencode-go/glm-5.3#high", "description": "Long-horizon agentic and terminal work; the largest $200/mo Go allowance." },
-            { "model": "opencode-go/glm-5.3#max", "description": "Long-horizon agentic and terminal work at max effort; the largest $200/mo Go allowance." },
-            { "model": "opencode-go/kimi-k3.1-pro#high", "description": "Quality step up: the top open-weights model on every index (AA 46.5, Terminal-Bench 60.9); text, image and video input." },
-            { "model": "opencode-go/kimi-k3.1-pro#max", "description": "Preferred strongest option for difficult engineering, terminal work and high stakes; $60/mo Go allowance." },
-            { "model": "opencode-go/glm-5.3-longctx#max", "description": "Same GLM Max on the long-context alias with a raised 600K input cap; use only when very large context is explicitly needed." }
+            { "model": "openai/gpt-6.2-sol#low", "description": "AA: $0.18/task · Intelligence Index 41" },
+            { "model": "openai/gpt-6.1-terra#high", "description": "AA: $0.26/task · Intelligence Index 43" },
+            { "model": "openai/gpt-6.2-sol#medium", "description": "AA: $0.41/task · Intelligence Index 52" },
+            { "model": "openai/gpt-6.2-sol#high", "description": "AA: $0.56/task · Intelligence Index 55" }
           ]
         }
       }
@@ -52,6 +48,22 @@
     }
   },
   "providers": {
+    "openai": {
+      "models": {
+        "auto": {
+          "modelID": "gpt-6.2-sol",
+          "name": "Auto (routed)",
+          "settings": { "reasoningEffort": "low" },
+          "limit": { "input": 317647 }
+        },
+        "gpt-6.2-sol": { "limit": { "input": 317647 } },
+        "gpt-6.2-sol-fast": { "limit": { "input": 317647 } },
+        "gpt-6.1-sol": { "limit": { "input": 317647 } },
+        "gpt-6.1-sol-fast": { "limit": { "input": 317647 } },
+        "gpt-6.1-terra": { "limit": { "input": 317647 } },
+        "gpt-6.1-terra-fast": { "limit": { "input": 317647 } }
+      }
+    },
     "llama-cpp": {
       "package": "aisdk:@ai-sdk/openai-compatible",
       "name": "llama.cpp (local)",
@@ -150,11 +162,6 @@
     },
     "opencode-go": {
       "models": {
-        "auto": {
-          "modelID": "deepseek-v4.1-flash",
-          "name": "Auto (routed)",
-          "limit": { "input": 307200 }
-        },
         "beam-free": {
           "name": "Beam Free",
           "limit": { "context": 1048576, "input": 917504, "output": 131072 },

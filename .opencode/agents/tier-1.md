@@ -1,7 +1,7 @@
 ---
-description: Tier 1 general-purpose worker on DeepSeek V4.1 Flash (max effort). Default worker and model-recommendation consultant; the primary agent assigns work per task — no fixed task mapping.
+description: "AA: $0.18/task · Intelligence Index 41"
 mode: subagent
-model: opencode-go/deepseek-v4.1-flash#max
+model: openai/gpt-6.2-sol#low
 permissions:
   - action: subagent
     resource: "*"

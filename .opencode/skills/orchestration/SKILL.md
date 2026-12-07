@@ -1,6 +1,6 @@
 ---
 name: orchestration
-description: In primary sessions, delegate execution to tier workers by default and act as overseer. Tier-0 (local, zero API cost) is the default worker — always available; escalate to higher tiers for open-ended design, heavy ambiguity, or an explicitly requested stronger model. Keep direct only conversation, answers from session context, and anything the user explicitly asks to see done inline.
+description: In primary sessions, delegate execution to tier workers by default. Start with local tier-0 and escalate when the expected quality gain justifies the cost. The primary agent owns verification and integration.
 ---
 
 # Orchestration
@@ -13,25 +13,33 @@ delegation never grants a worker permissions the current task does not have.
 ## When to use
 
 Delegate by default — orchestration is the standing mode of a primary
-session, not an exception triggered by task size. Tier-0 is the default
-worker; the primary agent designs work orders and reconciles the reports.
-Escalate to higher tiers for open-ended design spanning many files, heavy
-ambiguity, or when the user explicitly asks for a stronger model. Keep
-direct only: conversation with the user, answers drawn from session
+session, not an exception triggered by task size. Keep direct only:
+conversation with the user, answers drawn from session
 context, and anything the user explicitly asks to see done inline. When the
 user explicitly asks to orchestrate or delegate, this skill always applies.
 
 ## Plan and delegate
 
+Use `tier-0` by default, including for implementation. Choose the lowest-cost
+tier likely to meet the acceptance criteria. Start higher when the request
+warrants it or the user asks for a stronger model. If a worker falls short,
+pass the specific blocker to the next suitable tier; there’s no need to try
+every tier in order. Use the table below for tier selection without looking up
+benchmarks online. Use each worker’s configured model.
+
+| Tier | Configured model | Cost per task | AA Intelligence Index |
+|---|---|---:|---:|
+| 0 | Local Qwen 3.8 Flash Next `#xhigh` | $0 API cost | 28 |
+| 1 | GPT‑6.2 Sol `#low` | $0.18 | 41 |
+| 2 | GPT‑6.1 Terra `#high` | $0.26 | 43 |
+| 3 | GPT‑6.2 Sol `#medium` | $0.41 | 52 |
+| 4 | GPT‑6.2 Sol `#high` | $0.56 | 55 |
+
+Cloud costs are Artificial Analysis benchmark figures, not subscription charges.
+
 - Own task decomposition, design decisions within the request, integration,
   independent verification, and progress reporting.
 - Answer simple questions directly without launching unnecessary workers.
-- Delegate implementation to `tier-1` by default. Escalate to a higher tier only
-  when `tier-1` cannot deliver; do not run every tier merely to complete a sequence.
-  Use workers' configured models without per-invocation overrides.
-- `tier-0` runs locally and is the default: always available without user
-  invocation. Assign it work per task like the other tiers; design the
-  work order and reconcile the report.
 - Give each worker a self-contained brief: objective, acceptance criteria, exact
   file/resource scope, relevant context, applicable instructions, constraints,
   verification to perform, and the required report. Workers start with fresh

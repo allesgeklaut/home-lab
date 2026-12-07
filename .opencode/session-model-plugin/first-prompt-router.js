@@ -191,8 +191,8 @@ export function createFirstPromptRouter(ctx) {
       const text = typeof event.prompt?.text === "string" ? event.prompt.text : ""
       const prompt = [
         "Select the model and reasoning effort for a coding assistant's task. Do not execute the task.",
-        "Choose only an exact model reference from the candidates. Prefer ample reasoning on a smaller",
-        "model when sufficient; reserve stronger models for uncertainty, high stakes or hard verification.",
+        "Choose only an exact model reference from the candidates.",
+        "Choose the lowest-cost candidate likely to meet the request's quality requirements.",
         "Honor an explicit model preference in the task when it matches a candidate.",
         "A review task's scope, risk and diff brief is self-contained; do not assume access to project",
         "files or conversation history.",

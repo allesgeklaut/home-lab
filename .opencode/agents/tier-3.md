@@ -1,7 +1,7 @@
 ---
-description: Tier 3 (deep reasoning) general-purpose worker on GLM-5.3 (max effort). Elevated uncertainty or escalation; the primary agent assigns work per task — no fixed task mapping.
+description: "AA: $0.41/task · Intelligence Index 52"
 mode: subagent
-model: opencode-go/glm-5.3#max
+model: openai/gpt-6.2-sol#medium
 permissions:
   - action: subagent
     resource: "*"

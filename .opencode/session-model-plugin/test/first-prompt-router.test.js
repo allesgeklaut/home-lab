@@ -3,7 +3,7 @@ import test from "node:test"
 import { createFirstPromptRouter } from "../first-prompt-router.js"
 import plugin from "../index.js"
 
-const AUTO = { providerID: "opencode-go", id: "auto" }
+const AUTO = { providerID: "openai", id: "auto" }
 const target = "opencode-go/small#high"
 const routing = {
   selector: "opencode-go/large#medium",
@@ -12,7 +12,7 @@ const routing = {
 }
 
 const defaultModels = [
-  { providerID: "opencode-go", id: "auto", modelID: "deepseek-v4.1-flash", variants: [] },
+  { ...AUTO, modelID: "gpt-6.2-sol", variants: [] },
   { providerID: "opencode-go", id: "large", variants: [{ id: "medium" }] },
   { providerID: "opencode-go", id: "small", variants: ["high"] },
 ]
@@ -165,11 +165,11 @@ test("routes existing substantive history with an explicit Auto selection", asyn
 })
 
 test("routes a manual concrete-to-Auto selection whose event omits the default variant", async () => {
-  const liveAuto = { providerID: "opencode-go", id: "auto", variant: "default" }
+  const liveAuto = { ...AUTO, variant: "default" }
   const liveEvent = {
     id: "msg_live_auto",
     type: "model-switched",
-    model: { id: "auto", providerID: "opencode-go" },
+    model: AUTO,
     previous: { providerID: "opencode-go", id: "small", variant: "high" },
     time: { created: 1794431602863 },
   }
@@ -499,11 +499,11 @@ test("aborts a stale Auto epoch and lets a queued admission route the new one", 
 test("keeps queued admissions routing when live Auto events omit the default variant", async () => {
   const gate = deferred()
   const started = deferred()
-  const liveAuto = { providerID: "opencode-go", id: "auto", variant: "default" }
+  const liveAuto = { ...AUTO, variant: "default" }
   const liveEvent = (id, created) => ({
     id,
     type: "model-switched",
-    model: { id: "auto", providerID: "opencode-go" },
+    model: AUTO,
     previous: { providerID: "opencode-go", id: "small", variant: "high" },
     time: { created },
   })
@@ -537,7 +537,7 @@ test("keeps queued admissions routing when live Auto events omit the default var
 })
 
 test("treats busy as a watermark, not an active flag, in the final guard", async () => {
-  const liveAuto = { providerID: "opencode-go", id: "auto", variant: "default" }
+  const liveAuto = { ...AUTO, variant: "default" }
   const history = [
     { type: "agent-switched", agent: "build" },
     { type: "user" },
@@ -546,7 +546,7 @@ test("treats busy as a watermark, not an active flag, in the final guard", async
     {
       id: "msg_reviewer_auto",
       type: "model-switched",
-      model: { id: "auto", providerID: "opencode-go" },
+      model: AUTO,
       previous: { providerID: "opencode-go", id: "small", variant: "high" },
       time: { created: 1794431606000 },
     },
@@ -588,7 +588,7 @@ test("treats busy as a watermark, not an active flag, in the final guard", async
 test("preserves a manual model, variant, agent or busy change made while the selector runs", async () => {
   for (const change of [
     (state) => { state.session = { ...state.session, model: { providerID: "openai", id: "manual" } } },
-    (state) => { state.session = { ...state.session, model: { providerID: "opencode-go", id: "auto", variant: "high" } } },
+    (state) => { state.session = { ...state.session, model: { ...AUTO, variant: "high" } } },
     (state) => { state.session = { ...state.session, agent: "plan" } },
     (state) => { state.session = { ...state.session, time: { ...state.session.time, busy: 1794431609000 } } },
   ]) {
@@ -655,7 +655,7 @@ test("filters unavailable, disabled, forbidden and unknown-variant candidates in
       ],
     } },
     models: [
-      { providerID: "opencode-go", id: "auto", modelID: "deepseek-v4.1-flash" },
+      { ...AUTO, modelID: "gpt-6.2-sol" },
       { providerID: "opencode-go", id: "large", variants: ["medium"] },
       { providerID: "opencode-go", id: "small", variants: ["high"] },
       { providerID: "openai", id: "other" },
@@ -944,15 +944,36 @@ test("accepts fenced JSON and wrapped API responses", async () => {
   assert.equal(calls.picked.length, 1)
 })
 
-test("plugin registers the admission hook only when configured", async () => {
+test("plugin registers Auto hooks and follows fallback availability only when configured", async () => {
   for (const enabled of [true, false]) {
     const { ctx } = setup({ options: { routing: enabled ? routing : undefined } })
     const hooks = []
     const tools = []
+    const alias = { ...AUTO, modelID: "gpt-6.2-sol", enabled: false }
+    const fallback = { providerID: "openai", id: alias.modelID, enabled: true, cost: [] }
+    let transform
+    ctx.model.transform = async (edit) => { transform = edit }
     ctx.tool = { transform: async (edit) => edit({ add: (tool) => tools.push(tool) }) }
     ctx.session.hook = async (name, callback) => { hooks.push({ name, callback }) }
     await plugin.setup(ctx)
     assert.equal(tools.length, 2)
     assert.deepEqual(hooks.map((hook) => hook.name), enabled ? ["prompt", "context"] : [])
+    assert.equal(Boolean(transform), enabled)
+    if (transform) {
+      const editor = {
+        list: () => [alias, fallback],
+        update: (providerID, id, update) => {
+          assert.equal(providerID, alias.providerID)
+          assert.equal(id, alias.id)
+          update(alias)
+        },
+      }
+      transform(editor)
+      assert.equal(alias.enabled, true)
+      assert.deepEqual(alias.cost, [])
+      fallback.enabled = false
+      transform(editor)
+      assert.equal(alias.enabled, false)
+    }
   }
 })

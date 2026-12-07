@@ -1,7 +1,7 @@
 ---
-description: Tier 4 (expert) general-purpose worker on Kimi K3.1 Pro (max effort). Justified high-capability assignments or escalation; the primary agent assigns work per task — no fixed task mapping.
+description: "AA: $0.56/task · Intelligence Index 55"
 mode: subagent
-model: opencode-go/kimi-k3.1-pro#max
+model: openai/gpt-6.2-sol#high
 permissions:
   - action: subagent
     resource: "*"

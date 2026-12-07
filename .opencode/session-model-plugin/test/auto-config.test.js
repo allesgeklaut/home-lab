@@ -48,17 +48,19 @@ function pluginOptions(config) {
 
 test("root model selects the Auto alias, which maps to a real configured fallback", async () => {
   const config = await readJson("opencode.json")
-  assert.equal(config.model, "opencode-go/auto")
+  assert.equal(config.model, "openai/auto")
   assert.ok(!config.model.includes("#"), "root model cannot retain a variant")
 
-  const models = config.providers["opencode-go"].models
+  const models = config.providers.openai.models
   const auto = models.auto
   assert.ok(auto, "expected the Auto alias")
-  assert.equal(auto.modelID, "deepseek-v4.1-flash")
+  assert.equal(auto.modelID, "gpt-6.2-sol")
+  assert.equal(auto.settings.reasoningEffort, "low")
+  assert.equal(config.providers["opencode-go"].models.auto, undefined)
   assert.equal(config.providers.mistral.models.auto, undefined, "the retired Mistral Auto alias must stay gone")
   assert.notEqual(auto.modelID, "auto")
   assert.equal(auto.name, "Auto (routed)")
-  assert.equal(auto.limit?.input, 307200)
+  assert.equal(auto.limit?.input, models[auto.modelID].limit.input)
   assert.notEqual(auto.disabled, true)
   assert.equal(auto.capabilities, undefined, "capabilities inherit from the mapped model")
   assert.equal(auto.variants, undefined, "variants inherit from the mapped model")
@@ -85,40 +87,30 @@ test("the Hy4 shortlist step is defined in the provider config with explicit lim
   assert.equal(hy4.limit?.input, 307200, "hy4 input must match the shared 300K session cap")
   assert.ok(
     hy4.variants?.some((variant) => variant.id === "high"),
-    "hy4 needs an explicit high variant for the shortlist and the tier-2 pin",
+    "hy4 needs an explicit high variant",
   )
 })
 
 test("routing options stay concrete and exclude Auto", async () => {
   const options = pluginOptions(await readJson("opencode.json"))
   assert.deepEqual(options.agents, ["build", "plan"])
-  assert.deepEqual(options.models, ["opencode-go/*"])
-  assert.equal(options.routing.selector, "opencode-go/deepseek-v4.1-flash#high")
+  assert.deepEqual(options.models, ["openai/*"])
+  assert.equal(options.routing.selector, "openai/gpt-6.1-terra#low")
   assert.equal(options.routing.timeoutMs, 45000)
   assert.deepEqual(
     options.routing.candidates.map((candidate) => candidate.model),
     [
-      "opencode-go/deepseek-v4.1-flash#high",
-      "opencode-go/deepseek-v4.1-flash#max",
-      "opencode-go/hy4#high",
-      "opencode-go/glm-5.3#high",
-      "opencode-go/glm-5.3#max",
-      "opencode-go/kimi-k3.1-pro#high",
-      "opencode-go/kimi-k3.1-pro#max",
-      "opencode-go/glm-5.3-longctx#max",
+      "openai/gpt-6.2-sol#low",
+      "openai/gpt-6.1-terra#high",
+      "openai/gpt-6.2-sol#medium",
+      "openai/gpt-6.2-sol#high",
     ],
   )
-  assert.ok(options.routing.candidates.every((candidate) => !candidate.model.includes("kimi-k2.7-code")),
-    "Kimi K2.7 Code stays retired from the shortlist: weaker than DeepSeek Flash on the AA index")
-  assert.ok(options.routing.candidates.every((candidate) => !candidate.model.startsWith("opencode-go/auto")))
-  assert.ok(
-    options.routing.candidates.every((candidate) => !candidate.model.startsWith("opencode-go/glm-5.3-flash#")),
-    "the slow GLM 5.3 Flash model is deliberately excluded from the routing shortlist",
-  )
-  assert.ok(
-    options.routing.candidates.some((candidate) => candidate.model.startsWith("opencode-go/deepseek-v4.1-flash#")),
-    "the Auto fallback model must remain in the shared shortlist",
-  )
+  for (const [index, candidate] of options.routing.candidates.entries()) {
+    const worker = frontmatter(await read(`.opencode/agents/tier-${index + 1}.md`))
+    assert.ok(worker.includes(`model: ${candidate.model}\n`))
+    assert.ok(worker.includes(`description: "${candidate.description}"\n`))
+  }
 })
 
 test("the long-context alias maps to GLM-5.3 with a raised input cap", async () => {
@@ -142,14 +134,14 @@ test("manual switching with the configured options reaches only primary agents",
   const switched = []
   const ctx = {
     options,
-    model: { list: async () => [{ providerID: "opencode-go", id: "glm-5.3-flash", variants: ["high"] }] },
+    model: { list: async () => [{ providerID: "openai", id: "gpt-6.2-sol", variants: ["high"] }] },
     session: {
-      get: async () => ({ model: { providerID: "opencode-go", id: "auto", variant: "default" } }),
+      get: async () => ({ model: { providerID: "openai", id: "auto", variant: "default" } }),
       switchModel: async (input) => void switched.push(input),
     },
   }
   const run = (agent) => createSwitchModelTool(ctx).execute(
-    { model: "opencode-go/glm-5.3-flash#high", reason: "Config guard test" },
+    { model: "openai/gpt-6.2-sol#high", reason: "Config guard test" },
     { agent, sessionID: "ses_config" },
   )
   for (const agent of options.agents) await run(agent)
@@ -164,10 +156,10 @@ test("manual switching with the configured options reaches only primary agents",
 test("tier workers keep concrete pinned models", async () => {
   const expected = {
     "tier-0.md": "llama-cpp/qwen3.8-flash-next#xhigh",
-    "tier-1.md": "opencode-go/deepseek-v4.1-flash#max",
-    "tier-2.md": "opencode-go/hy4#high",
-    "tier-3.md": "opencode-go/glm-5.3#max",
-    "tier-4.md": "opencode-go/kimi-k3.1-pro#max",
+    "tier-1.md": "openai/gpt-6.2-sol#low",
+    "tier-2.md": "openai/gpt-6.1-terra#high",
+    "tier-3.md": "openai/gpt-6.2-sol#medium",
+    "tier-4.md": "openai/gpt-6.2-sol#high",
   }
   for (const [file, model] of Object.entries(expected)) {
     const text = await read(`.opencode/agents/${file}`)
@@ -180,9 +172,8 @@ test("tier 0 stays local and is the default delegation target", async () => {
   const text = await read(".opencode/agents/tier-0.md")
   const fm = frontmatter(text)
   assert.match(fm, /local/i)
-  assert.match(fm, /default delegation target/i)
-  assert.match(fm, /always available without user invocation/i)
-  assert.doesNotMatch(fm, /Only assign when the user explicitly asks/i)
+  assert.match(fm, /Local API cost: \$0 · AA Intelligence Index: 28/)
+  assert.match(await read(".opencode/skills/orchestration/SKILL.md"), /Use `tier-0` by default, including for implementation/)
   await assert.rejects(read(".opencode/agent/qwen-worker.md"), (error) => error.code === "ENOENT")
 })
 
@@ -212,7 +203,7 @@ test("reviewer is an Auto subagent inheriting shared permissions for verificatio
   const text = await read(".opencode/agents/reviewer.md")
   const fm = frontmatter(text)
   assert.match(fm, /^mode: subagent$/m)
-  assert.match(fm, /^model: opencode-go\/auto$/m)
+  assert.match(fm, /^model: openai\/auto$/m)
 
   assert.doesNotMatch(fm, /^permissions?:/m, "reviewer must not override inherited permissions")
   const config = await readJson("opencode.json")

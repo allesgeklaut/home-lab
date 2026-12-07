@@ -1,7 +1,7 @@
 ---
-description: Tier 2 (standard) general-purpose worker on Tencent Hy4 (high effort). Everyday implementation; the primary agent assigns work per task — no fixed task mapping.
+description: "AA: $0.26/task · Intelligence Index 43"
 mode: subagent
-model: opencode-go/hy4#high
+model: openai/gpt-6.1-terra#high
 permissions:
   - action: subagent
     resource: "*"

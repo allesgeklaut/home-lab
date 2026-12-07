@@ -3,7 +3,7 @@
 An OpenCode V2 server plugin with optional Auto-gated prompt routing and two
 tools: `get_session_model` reads an agent's own session selection;
 `switch_model` changes its model and optional reasoning variant. Automatic
-routing applies only when the session's current model is the `opencode-go/auto`
+routing applies only when the session's current model is the `openai/auto`
 alias; a concrete model choice is never rerouted. The prompt hook only picks a
 target. Auto's fallback model then calls `switch_model` inside the session,
 before doing the task. No OpenCode source or TUI changes are required.
@@ -35,18 +35,26 @@ Pass options with the object form:
       "package": "<path-to>/session-model-plugin",
       "options": {
         "agents": ["build", "plan"],
-        "models": ["opencode-go/*"],
+        "models": ["openai/*"],
         "routing": {
-          "selector": "opencode-go/deepseek-v4.1-flash#high",
+          "selector": "openai/gpt-6.1-terra#low",
           "timeoutMs": 45000,
           "candidates": [
             {
-              "model": "opencode-go/deepseek-v4.1-flash#high",
-              "description": "Economical coding and analysis with high reasoning."
+              "model": "openai/gpt-6.2-sol#low",
+              "description": "AA: $0.18/task · Intelligence Index 41"
             },
             {
-              "model": "opencode-go/kimi-k3.1-pro#max",
-              "description": "Stronger reasoning for difficult or high-consequence tasks."
+              "model": "openai/gpt-6.1-terra#high",
+              "description": "AA: $0.26/task · Intelligence Index 43"
+            },
+            {
+              "model": "openai/gpt-6.2-sol#medium",
+              "description": "AA: $0.41/task · Intelligence Index 52"
+            },
+            {
+              "model": "openai/gpt-6.2-sol#high",
+              "description": "AA: $0.56/task · Intelligence Index 55"
             }
           ]
         }
@@ -78,14 +86,15 @@ sessions:
 
 ```jsonc
 {
-  "model": "opencode-go/auto",
+  "model": "openai/auto",
   "providers": {
-    "opencode-go": {
+    "openai": {
       "models": {
         "auto": {
-          "modelID": "deepseek-v4.1-flash",
+          "modelID": "gpt-6.2-sol",
           "name": "Auto (routed)",
-          "limit": { "input": 307200 }
+          "settings": { "reasoningEffort": "low" },
+          "limit": { "input": 317647 }
         }
       }
     }
@@ -98,8 +107,8 @@ sessions:
   `#variant` suffix there.
 - `auto` is the selectable reference; `modelID` is the real model sent to the
   provider. The alias inherits capabilities, limits, and reasoning variants from
-  that configured model. An explicit `limit.input` preserves the 307200-token
-  input budget for the alias.
+  that configured model. The alias uses low reasoning effort by default and
+  matches the fallback's 317647-token input budget.
 - The fallback model must already be configured and active, and remain in the
   shared shortlist. It is also the safe fallback when routing fails. Auto itself
   must not appear in `routing.candidates`; the selector chooses only among
@@ -178,7 +187,7 @@ context, so it may choose a weaker model; restate the task or choose concretely.
 
 ## Reviewer integration
 
-`.opencode/agents/reviewer.md` sets `model: opencode-go/auto` and inherits the shared
+`.opencode/agents/reviewer.md` sets `model: openai/auto` and inherits the shared
 permissions without agent-specific overrides. The plugin allows `switch_model`
 only for the validated Auto handoff; manual reviewer switching is rejected even
 with `agents: ["*"]`.
@@ -198,7 +207,7 @@ the actual selection.
 - `get_session_model` reads the calling session's model and selected variant
   without changing anything. It is available to all agents; switching
   restrictions do not restrict reading their own selection. For an alias such
-  as `opencode-go/auto`, it also reports the provider model metadata the alias maps
+  as `openai/auto`, it also reports the provider model metadata the alias maps
   to when the model catalog exposes it. An omitted variant is reported as default,
   not as a verified effective provider reasoning effort.
 - The switch target is `provider/model` or `provider/model#variant`. It must be

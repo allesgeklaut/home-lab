@@ -1,6 +1,6 @@
+import { isAuto } from "./routing-handoff.js"
+
 const unwrap = (result) => result && !Array.isArray(result) && "data" in result ? result.data : result
-const AUTO_PROVIDER = "opencode-go"
-const AUTO_MODEL = "auto"
 
 // The alias's provider-facing model ID can differ from the selected alias ID.
 // Read it only for Auto so ordinary concrete selections need no catalog call.
@@ -33,7 +33,7 @@ export function createGetSessionModelTool(ctx) {
       if (!model) return { content: "Current session model: unknown (not exposed by the session API)." }
 
       const lines = [`Model: ${model.providerID}/${model.id}`]
-      if (model.providerID === AUTO_PROVIDER && model.id === AUTO_MODEL) {
+      if (isAuto(model)) {
         const providerID = await providerModelID(ctx, model)
         if (providerID && providerID !== model.id) lines.push(`Provider model: ${providerID}`)
       }

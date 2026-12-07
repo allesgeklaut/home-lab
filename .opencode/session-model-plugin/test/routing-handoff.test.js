@@ -4,7 +4,7 @@ import { createFirstPromptRouter } from "../first-prompt-router.js"
 import { createRoutingInstruction, markerKey } from "../routing-handoff.js"
 import { createSwitchModelTool } from "../switch-model.js"
 
-const AUTO = { providerID: "opencode-go", id: "auto", variant: "default" }
+const AUTO = { providerID: "openai", id: "auto", variant: "default" }
 const target = "opencode-go/small#high"
 
 async function setup(agent = "build", initialModel = AUTO, history = []) {
@@ -17,7 +17,7 @@ async function setup(agent = "build", initialModel = AUTO, history = []) {
     storage: { get: async (key) => records.get(key), set: async (key, value) => { records.set(key, value) } },
     agent: { get: async () => ({ model: AUTO }) },
     model: { default: async () => AUTO, list: async () => [
-      { providerID: "opencode-go", id: "auto" }, { providerID: "opencode-go", id: "large" },
+      AUTO, { providerID: "opencode-go", id: "large" },
       { providerID: "opencode-go", id: "small", variants: ["high"] },
     ] },
     session: {
@@ -81,7 +81,7 @@ test("supports Build, Plan, custom agents and the routed-only reviewer", async (
 })
 
 test("supports explicit mid-session Auto epochs and wrapped history", async () => {
-  const history = [{ type: "user", id: "msg_old" }, { type: "model-switched", id: "msg_auto", model: { providerID: "opencode-go", id: "auto" } }]
+  const history = [{ type: "user", id: "msg_old" }, { type: "model-switched", id: "msg_auto", model: AUTO }]
   const s = await setup("reviewer", AUTO, history)
   s.admit()
   s.ctx.session.context = async () => ({ data: s.state.history })
