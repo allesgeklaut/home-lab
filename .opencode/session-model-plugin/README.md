@@ -179,7 +179,7 @@ The selector is one stateless `experimental.generate.text` request, with no
 tools or child session. It sees only the current prompt's first 24,000
 characters, whether attachments exist, and the original prompt length, not
 attachment contents, project files, or prior conversation history. This excerpt
-is transmitted to the selector model's provider (OpenCode Go in this installation),
+is transmitted to the selector model's provider (OpenAI in this installation),
 even when the main agent uses another provider or a local model. Attachment-heavy
 tasks may therefore need a manual model choice. A mid-session Auto selection
 followed by a vague prompt such as "continue" also gives the selector little
