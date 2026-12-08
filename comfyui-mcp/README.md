@@ -76,11 +76,14 @@ Constraints and behavior:
   tested modes. The offline tests pin `device="cpu"` so a template edit
   cannot silently regress to the unstable path.
 - `h3_video`/`h3_i2v`: `seconds` 1..8 rounded to a multiple of 4 frames
-  (24..192 at 24 fps); width/height multiples of 32, short edge ≤ 768 (the
-  turbo LoRA is 768p-calibrated; validated at 1344×768). Expect ~20–25 min
-  for an 8 s clip on this GPU.
-- `h3_image`: `width`/`height` 0 = native 2048×2048 (~4 MP, 2–4 min);
-  explicit sizes must be multiples of 32 up to 4096² (~16 MP — slow here).
+  (24..192 at 24 fps); width/height multiples of 32, each edge 384..1344,
+  short edge ≤ 768 (the turbo LoRA is 768p-calibrated; validated at
+  1344×768). Expect ~20–25 min for an 8 s clip on this GPU; these two tools
+  wait up to 40 minutes (2400 s) before interrupting, instead of the shared
+  900 s poll budget the LTX-sized jobs use.
+- `h3_image`: `width`/`height` must be given together; 0/0 (default) =
+  native 2048×2048 (~4 MP, 2–4 min); explicit sizes are multiples of 32
+  up to 4096² (~16 MP — slow here).
 - H3 outputs land under **`output/mcp-video/h3/`**; videos return the MP4
   path plus a poster frame, like the LTX tools.
 
@@ -209,8 +212,9 @@ alone at `1`, the model's official path, where the negative prompt is ignored.
 
 The H3 templates carry the validated model set: `minimax_h3_image_pruned_w4a8`
 (image DiT, 6-step distilled), `minimax_h3_fl2va_pruned_w6a8` (video DiT) with
-the 4-step 768p turbo LoRA, the int8 video/audio VAEs, and the fp16 image VAE —
-all behind the nvfp4 encoder pinned to the CPU as described above.
+the 4-step 768p turbo LoRA, the int8 video VAE, the fp32 audio VAE, and the
+fp16 image VAE — all behind the nvfp4 encoder pinned to the CPU as described
+above.
 
 The image workflows run the Turbo UNet (`qwen_image_2.1_turbo_int8_convrot`) on
 the checkpoint's own 8-step sigma schedule (`ManualSigmas` -> `SamplerCustom`);

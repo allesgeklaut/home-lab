@@ -42,6 +42,7 @@ def builders():
         "INLINE_IMAGE_BYTES": 700_000,
         "VIDEO_PREFIX": "mcp-video",
         "OUTPUT_DIR": "/output", "OUTPUT_HOST_DIR": "/host/output",
+        "INPUT_DIR": "/input", "INPUT_HOST_DIR": "/host/input",
         "PUBLIC_URL": "http://media:8189",
         "_VIDEO_LOCK": threading.Lock(),
         "H3_T2I_WORKFLOW": str(WORKFLOWS / "h3_t2i_api.json"),
@@ -174,11 +175,14 @@ class RunTests(unittest.TestCase):
         ns = self.ns
         captured = {}
 
-        def submit(graph):
+        def submit(graph, timeout_s=None):
             captured["graph"] = graph
+            captured["timeout"] = timeout_s
             return {
                 "outputs": {
-                    "15": {"videos": [{"filename": "clip.mp4",
+                    # SaveVideo serializes under "images" on the pinned build
+                    # (comfy_api PreviewVideo.as_dict), same as the LTX path.
+                    "15": {"images": [{"filename": "clip.mp4",
                                        "subfolder": "mcp-video/h3"}]},
                     "41": {"images": [{"filename": "poster.png",
                                        "subfolder": "mcp-video/h3"}]},
@@ -202,11 +206,15 @@ class RunTests(unittest.TestCase):
         # only added when that file exists locally (it cannot in this test).
         self.assertIn("/host/output/mcp-video/h3/clip.mp4", text)
         self.assertIn("MiniMax H3 i2v 1344x768, 120 frames", text)
+        # H3 video renders exceed the shared 900 s budget by design, so the
+        # runner must pass an extended per-call deadline (or the timeout
+        # handler would interrupt the render mid-flight).
+        self.assertEqual(captured["timeout"], 2400)
 
     def test_video_result_with_poster(self):
         ns = self.ns
         entry = {"outputs": {
-            "15": {"videos": [{"filename": "clip.mp4", "subfolder": "h3"}]},
+            "15": {"images": [{"filename": "clip.mp4", "subfolder": "h3"}]},
             "41": {"images": [{"filename": "poster.png", "subfolder": "h3"}]},
         }}
         result = ns["_h3_video_result"](entry, "15", "41", "note")
@@ -215,7 +223,7 @@ class RunTests(unittest.TestCase):
 
     def test_video_result_without_poster(self):
         ns = self.ns
-        entry = {"outputs": {"15": {"videos": [
+        entry = {"outputs": {"15": {"images": [
             {"filename": "clip.mp4", "subfolder": ""}]}}}
         result = ns["_h3_video_result"](entry, "15", "41", "note text")
         self.assertEqual(result["video"], "/output/clip.mp4")
@@ -226,6 +234,84 @@ class RunTests(unittest.TestCase):
     def test_video_result_raises_without_video(self):
         with self.assertRaises(RuntimeError):
             self.ns["_h3_video_result"]({"outputs": {}}, "15", "41", "note")
+
+
+class ToolTests(unittest.TestCase):
+    """Tool-level validation and success paths (decorators stripped)."""
+
+    def setUp(self):
+        self.ns = builders()
+
+    def test_h3_image_size_validation(self):
+        h3_image = self.ns["h3_image"]
+        for kwargs in ({"width": 100}, {"width": 1024, "height": 0},
+                       {"height": 1024}, {"width": 4160, "height": 4160},
+                       {"width": 2048, "height": 2050}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(RuntimeError):
+                    h3_image("prompt", **kwargs)
+
+    def test_h3_image_success_paths(self):
+        ns = self.ns
+        captured = {}
+
+        def submit(graph, timeout_s=None):
+            captured["graph"] = graph
+            captured["timeout"] = timeout_s
+            return {"outputs": {"9": {"images": [
+                {"filename": "img.png", "subfolder": "mcp-video/h3"}]}}}
+
+        ns["_submit_and_wait"] = submit
+        ns["_image_result"] = lambda images, note: [note, "inline"]
+        result = ns["h3_image"]("a prompt", width=1024, height=1024, seed=1)
+        self.assertEqual(result[1], "inline")
+        self.assertIn("1024x1024", result[0])
+        cond = next(n for n in captured["graph"].values()
+                    if n["class_type"] == "MiniMaxH3ImageConditioning")
+        self.assertEqual(cond["inputs"]["width"], 1024)
+        self.assertIsNone(captured["timeout"])  # image stays on the shared budget
+        result = ns["h3_image"]("a prompt", seed=2)
+        self.assertIn("native 2048x2048", result[0])
+
+    def test_h3_video_validation(self):
+        h3_video = self.ns["h3_video"]
+        for kwargs in ({"seconds": 0.5}, {"seconds": 9.0},
+                       {"width": 1024, "height": 1024},
+                       {"width": 1408, "height": 768},
+                       {"width": 1345, "height": 768}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(RuntimeError):
+                    h3_video("prompt", **kwargs)
+
+    def test_h3_video_success_passes_extended_budget(self):
+        ns = self.ns
+        captured = {}
+
+        def submit(graph, timeout_s=None):
+            captured["timeout"] = timeout_s
+            return {"outputs": {
+                "15": {"images": [{"filename": "clip.mp4",
+                                    "subfolder": "mcp-video/h3"}]},
+                "41": {"images": [{"filename": "poster.png",
+                                    "subfolder": "mcp-video/h3"}]},
+            }}
+
+        ns["_submit_and_wait"] = submit
+        text = ns["h3_video"]("a corgi video", seconds=2.0, seed=1)
+        self.assertEqual(captured["timeout"], 2400)
+        self.assertIn("/host/output/mcp-video/h3/clip.mp4", text)
+        self.assertIn("48 frames", text)
+
+    def test_h3_i2v_validation(self):
+        h3_i2v = self.ns["h3_i2v"]
+        with self.assertRaises(RuntimeError):
+            h3_i2v("/no/such/file.png", "prompt")
+        real = str(ROOT / "test_h3.py")  # any existing local file
+        for kwargs in ({"seconds": 0.5}, {"seconds": 9.0},
+                       {"width": 1024, "height": 1024}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(RuntimeError):
+                    h3_i2v(real, "prompt", **kwargs)
 
 
 if __name__ == "__main__":

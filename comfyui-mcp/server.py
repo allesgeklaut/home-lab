@@ -215,12 +215,19 @@ def _cancel_job(prompt_id):
         pass
 
 
-def _submit_and_wait(workflow):
-    """Submit a workflow and wait for it to finish. Returns the history entry."""
+def _submit_and_wait(workflow, timeout_s=None):
+    """Submit a workflow and wait for it to finish. Returns the history entry.
+
+    `timeout_s` overrides the shared POLL_TIMEOUT budget for a single call
+    (H3 video renders run ~20-25 minutes, far past the 900 s LTX-sized
+    default). On timeout the job is interrupted and removed from the queue,
+    so the budget must always exceed the job's own worst-case runtime.
+    """
+    budget = timeout_s if timeout_s is not None else POLL_TIMEOUT
     prompt_id = _post_json("/prompt", {"prompt": workflow, "client_id": str(uuid.uuid4())})[
         "prompt_id"
     ]
-    deadline = time.monotonic() + POLL_TIMEOUT
+    deadline = time.monotonic() + budget
     try:
         while time.monotonic() < deadline:
             history = _get_json(f"/history/{prompt_id}")
@@ -236,7 +243,7 @@ def _submit_and_wait(workflow):
                     raise RuntimeError(f"ComfyUI rejected the workflow: {detail[:300]}")
                 return entry
             time.sleep(3)
-        raise RuntimeError(f"timed out after {POLL_TIMEOUT}s waiting for ComfyUI")
+        raise RuntimeError(f"timed out after {budget}s waiting for ComfyUI")
     except Exception:
         _cancel_job(prompt_id)
         raise
@@ -748,13 +755,19 @@ def _h3_video_dimensions(width, height):
 
 
 def _h3_video_result(entry, video_node, poster_node, note):
-    """Shape an H3 SaveVideo result like the LTX one (SaveVideo outputs land
-    under 'videos'/'gifs' in the history, not 'images')."""
+    """Shape an H3 SaveVideo result like the LTX one. SaveVideo serializes
+    under the 'images' key on the pinned build (comfy_api/latest/_ui.py:
+    PreviewVideo.as_dict -> {"images": [...]}), the same key the LTX
+    _video_result reads."""
     output = entry.get("outputs", {}).get(video_node, {})
-    items = output.get("videos") or output.get("gifs") or []
+    items = output.get("images") or []
     if not items:
         raise RuntimeError("job finished but produced no video")
-    video = items[0]
+    video = next(
+        (item for item in items
+         if str(item.get("filename", "")).lower().endswith((".mp4", ".webm", ".mkv"))),
+        items[0],
+    )
     poster = entry.get("outputs", {}).get(poster_node, {}).get("images") or []
     poster = poster[0] if poster else None
     return {
@@ -789,7 +802,10 @@ def _h3_run_video(workflow_path, prompt, width, height, frames, gen_seed,
         f"({frames / 24:.1f} s); seed {gen_seed}; photoreal with native stereo "
         "audio. The 32B text encoder runs on the CPU, so expect ~20-25 minutes."
     )
-    entry = _submit_and_wait(workflow)
+    # 2400 s covers the documented ~20-25 min render plus cold start and queue
+    # wait with margin; the shared 900 s budget is LTX-sized and would
+    # interrupt the render mid-flight.
+    entry = _submit_and_wait(workflow, timeout_s=2400)
     return _format_video_result(_h3_video_result(entry, save_id, poster_id, note))
 
 
@@ -1222,18 +1238,22 @@ def h3_image(
     generate_image (Qwen-Image-2.1), which produces native RGBA.
 
     `width`/`height` default to 0 = the model's native 2048x2048 (~4 MP, the
-    recommended size for this GPU; 2-4 min). Explicit values must be multiples
-    of 32, up to 4096x4096 (~16 MP, the model's native strength — expect a
-    long run on this card). The 32B text encoder runs on the CPU for host-RAM
-    stability, which makes the first pass noticeably slower than Qwen's.
+    recommended size for this GPU; 2-4 min). They must be given together, as
+    multiples of 32, up to 4096x4096 (~16 MP, the model's native strength —
+    expect a long run on this card). The 32B text encoder runs on the CPU for
+    host-RAM stability, which makes the first pass noticeably slower than
+    Qwen's.
 
     Returns the saved file path(s) and the image itself.
     """
+    if (width == 0) != (height == 0):
+        raise RuntimeError(
+            "width and height must be given together "
+            "(or both 0 for the native 2048x2048)"
+        )
     for edge, name in ((width, "width"), (height, "height")):
         if edge and (edge % 32 or not 256 <= edge <= 4096):
-            raise RuntimeError(
-                f"{name} must be 0 (native 2048) or 256..4096 and divisible by 32"
-            )
+            raise RuntimeError(f"{name} must be 256..4096 and divisible by 32")
     gen_seed = seed if seed is not None else random.randint(1, 2**31)
     if not _VIDEO_LOCK.acquire(blocking=False):
         raise RuntimeError("another generation is already running; wait for it to finish")
@@ -1245,7 +1265,7 @@ def h3_image(
             f"{VIDEO_PREFIX}/h3/{uuid.uuid4().hex[:10]}_t2i"
         )
         entry = _submit_and_wait(workflow)
-        size = f"{width}x{height}" if width and height else "native 2048x2048"
+        size = f"{width}x{height}" if width else "native 2048x2048"
         note = f"Generated H3-Image {size} (6-step distilled; seed {gen_seed})."
         return _image_result(_collect_images(entry, save_id), note)
     finally:
@@ -1308,12 +1328,14 @@ def h3_video(
     quality for photoreal prompts, and generates native stereo audio
     (describe the sound in the prompt). Defaults are the validated
     1344x768 at 8 s (192 frames @ 24 fps, 4-step turbo). `seconds` is 1..8,
-    rounded to a multiple of 4 frames; width/height must be multiples of 32
-    with the short edge at most 768 (the turbo LoRA is 768p-calibrated).
+    rounded to a multiple of 4 frames; width/height must be multiples of 32,
+    each edge 384..1344, with the short edge at most 768 (the turbo LoRA is
+    768p-calibrated).
 
     Slow by design on this GPU: the 32B text encoder runs on the CPU for
-    host-RAM stability, so expect ~20-25 minutes for an 8 s clip. The GPU is
-    single-tenant, so a video job blocks image generation until it finishes.
+    host-RAM stability, so expect ~20-25 minutes for an 8 s clip (the tool
+    waits up to 40 minutes before interrupting). The GPU is single-tenant,
+    so a video job blocks image generation until it finishes.
 
     Returns the MP4 path and a poster frame.
     """
