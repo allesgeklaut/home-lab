@@ -109,7 +109,7 @@ tuner (native `.strata` pack).
 | Vision | off — engine refuses pictures for this model (issue #8048) |
 | Idle management | its own `MODEL_CONTAINERS` entry, `boot_timeout` 1800 (first start downloads ~34.5–51 GB) |
 
-The image is pinned at `STRATA_IMAGE_TAG=0.2.28-rocm-gfx120x`. Upstream does
+The image is pinned at `STRATA_IMAGE_TAG=0.2.29-rocm-gfx120x`. Upstream does
 not build every release for every flavor (several recent tags have no
 gfx120x image — check with `docker manifest inspect` against a known-good
 tag first). The pin freezes the *app*, not the engines: the launcher's
