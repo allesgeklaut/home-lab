@@ -130,14 +130,8 @@ proxy owns it.
 | `GET /object_info` | served from cache — never wakes the GPU |
 | `GET /system_stats` | proxied when running, else `{"proxy":"up","comfyui":"down"}` |
 | `GET /health` | this proxy's own health |
-| `POST /recycle` | stop ComfyUI for a clean process between model families; refuses with 409 while another request or queue item is active. With `{"prompt_id": "..."}`, a queue containing only that prompt is treated as the caller's own wedged job and may be stopped. |
 | `GET /view` | proxied while running; when stopped, serves `type=output` files from the mounted output directory (realpath-checked) so media links keep working. |
 | other `GET`s | proxied when ComfyUI is running, else `503` — except `/history`, which answers `200 {}` while cold so client liveness probes (e.g. comfy-cli's) do not wake the GPU |
-
-`/recycle` exists because `/free` unloads VRAM but leaves host RAM in the
-ComfyUI process; on this 31 GB host the text encoder and video DiT cannot
-coexist. The MCP server calls it between passes; standalone video scripts
-should do the same instead of `docker stop`.
 
 `POST /prompt` is sanitized: `LoadImage` nodes still on the sentinel
 `multi_ref_unused.png` (unfilled multi-reference slots) and their dependent

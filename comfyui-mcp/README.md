@@ -8,8 +8,7 @@ a chat-sized GIF preset.
 It talks to the **comfyui-proxy** in the litellm stack rather than to ComfyUI
 directly, so the on-demand lifecycle is handled for it: every mutating request
 wakes the `comfyui` container, and the proxy stops it again when idle. The proxy
-also owns `/recycle` (clean process between model families) and `/view` (serves
-saved output files while ComfyUI is stopped).
+also owns `/view` (serves saved output files while ComfyUI is stopped).
 
 ## Tools
 
@@ -64,10 +63,9 @@ source resize to a 1536 longer edge (lanczos), `LTXVPreprocess` compression 18,
 HQ VAE for both encoding and decoding. Only these deviations remain:
 
 - Conditioning is encoded once and cached, then loaded with
-  `ConditioningLoader`. The 12.8 GB text encoder and 21.5 GB DiT cannot share
-  host RAM.
-- Each phase runs as a pruned graph with a `/recycle` between phases, for the
-  same reason.
+  `ConditioningLoader`, so repeating a prompt skips the encoder.
+- Each phase runs as a pruned graph with the latents saved to disk between
+  passes.
 - Renders are limited to ~1 MP, the largest size validated here.
 - Drafts are our own shortcut: the official base pass at 512×512 without the
   refine stage, for speed.
@@ -148,21 +146,14 @@ the narrow read-only workflow mount.
 
 ## Lifecycle and memory
 
-`/free` unloads VRAM but leaves the encoder's host RAM in the ComfyUI process.
-On this 31 GB host the 21.5 GB video DiT cannot load after the 12.8 GB text
-encoder, so the server uses the proxy's `POST /recycle` between model families:
-
-- new prompt: recycle the previous video process, load the text encoder and
-  cache the conditioning, recycle again, then load the video DiT;
-- cached prompt: recycle once before the video;
-- failed job: interrupt only if that job is running, delete only its pending
-  queue entry, then call `/recycle` with the prompt id. The proxy force-stops
-  only when the queue contains no other client's
-  prompt; otherwise it still returns 409.
+With 64 GB of host RAM the text encoder and the video DiT stay resident in one
+warm ComfyUI process; there are no container restarts between model families.
+A failed job is still cleaned up politely: interrupt it if it is running and
+delete only its own pending queue entry.
 
 Image/edit/video/GIF jobs share a nonblocking lock in this server, preventing
-image calls from interleaving with staged-video recycle boundaries. Other
-ComfyUI clients still have their own queues; `/recycle` refuses busy queues.
+image calls from interleaving with staged-video phases. Other ComfyUI clients
+still have their own queues.
 
 `/view` is proxied while ComfyUI is running and served from the mounted output
 directory while it is stopped, so video/GIF links keep working after the GPU

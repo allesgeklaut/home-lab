@@ -75,9 +75,10 @@ VIDEO_WORKFLOW = os.environ.get(
                  "ltx25_distilled_t2v_api.json"),
 )
 
-# LTX-2.5 distilled 22B INT8. The text encoder and the video DiT cannot share
-# 31 GB of host RAM, so generate_video encodes, recycles the container through
-# the proxy, then generates. These names must match the files in comfyui/models.
+# LTX-2.5 distilled 22B INT8. With 64 GB of host RAM the text encoder and the
+# video DiT stay resident in one warm process; generation no longer recycles
+# the container between phases. These names must match the files in
+# comfyui/models.
 LTX_ENCODER = "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"
 LTX_HQ_VIDEO_VAE = "ltx-2.5-video-vae-bf16.safetensors"
 LTX_UPSCALER = "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
@@ -86,7 +87,7 @@ _VIDEO_LOCK = threading.Lock()
 
 server = MCPServer(
     name="comfyui",
-    version="1.2.0",
+    version="1.3.0",
     instructions=(
         "Generate and edit images with the local ComfyUI (Qwen-Image-2.1-Turbo, "
         "official 8-step schedule), and generate short LTX-2.5 video clips. Use "
@@ -177,24 +178,11 @@ def _apply_sampler(workflow, seed, steps):
     raise RuntimeError("workflow has no sampler node")
 
 
-def _mem_available_mb():
-    """Host MemAvailable in MiB, or None when /proc/meminfo is unavailable."""
-    try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) // 1024
-    except OSError:
-        pass
-    return None
-
-
 def _cancel_job(prompt_id):
     """Best-effort cleanup after a failed job.
 
-    Interrupt our running job and remove only its queue entry. If still wedged in
-    ComfyUI's queue, ask the proxy to force a clean stop for that prompt only;
-    the proxy still refuses if another client's job is queued.
+    Interrupt our running job and remove only its queue entry; never clear
+    another client's pending work.
     """
     try:
         queue = _get_json("/queue")
@@ -205,37 +193,16 @@ def _cancel_job(prompt_id):
         _post_json("/queue", {"delete": [prompt_id]}, timeout=30)
     except Exception:
         pass
-    try:
-        _recycle(prompt_id=prompt_id)
-    except Exception:
-        pass
 
 
-def _submit_and_wait(workflow, guard_memory=False):
-    """Submit a workflow and wait for it to finish. Returns the history entry.
-
-    With guard_memory, interrupt our own job if the host drops below 1 GiB
-    available. Video phases load 15-22 GB models, and an OOM kill would take
-    the whole ComfyUI process (and the proxy's lifecycle state) with it.
-    """
+def _submit_and_wait(workflow):
+    """Submit a workflow and wait for it to finish. Returns the history entry."""
     prompt_id = _post_json("/prompt", {"prompt": workflow, "client_id": str(uuid.uuid4())})[
         "prompt_id"
     ]
     deadline = time.monotonic() + POLL_TIMEOUT
     try:
         while time.monotonic() < deadline:
-            if guard_memory:
-                available = _mem_available_mb()
-                if available is not None and available < 1024:
-                    try:
-                        queue = _get_json("/queue")
-                    except Exception:
-                        queue = {}
-                    running = [item[1] for item in queue.get("queue_running", [])]
-                    if running == [prompt_id] and not queue.get("queue_pending"):
-                        raise RuntimeError(
-                            f"memory safety stop: only {available} MB available"
-                        )
             history = _get_json(f"/history/{prompt_id}")
             if history:
                 entry = history[prompt_id]
@@ -403,7 +370,7 @@ def _ensure_conditioning(prompt, name):
         "3": {"class_type": "SaveConditioning", "inputs": {
             "conditioning": ["2", 0], "filename_prefix": prefix}},
     }
-    _submit_and_wait(graph, guard_memory=True)
+    _submit_and_wait(graph)
     matches = sorted(
         glob.glob(os.path.join(OUTPUT_DIR, prefix + "_*.safetensors")),
         key=os.path.getmtime,
@@ -421,28 +388,6 @@ def _ensure_conditioning(prompt, name):
         except OSError:
             pass
     return True
-
-
-def _recycle(prompt_id=None):
-    """Ask the lifecycle proxy for a clean ComfyUI process between passes.
-
-    /free unloads VRAM but leaves host RAM in the process, and the 21.5 GB DiT
-    cannot load after the 12.8 GB text encoder. The proxy owns start/stop; this
-    server never talks to Docker or Portainer.
-
-    With prompt_id, the proxy may stop a queue that contains only that prompt;
-    this is the recovery path for a job that wedged during model loading.
-    """
-    payload = {"prompt_id": prompt_id} if prompt_id else {}
-    try:
-        result = _post_json("/recycle", payload, timeout=180)
-    except RuntimeError as exc:
-        raise RuntimeError(
-            "cannot recycle ComfyUI between passes (another job may be running): "
-            f"{exc}"
-        ) from exc
-    if result.get("comfyui") != "down":
-        raise RuntimeError(f"recycle did not stop ComfyUI: {result}")
 
 
 def _video_graph(prompt, width, height, frames, gen_seed, conditioning_name, staged,
@@ -656,11 +601,6 @@ def _generate_video(prompt, staged, width, height, frames, gen_seed, label,
     run_id = f"ltx25_mcp_{uuid.uuid4().hex[:10]}"
     stem = f"{run_id}_{width}x{height}_{frames}f"
     conditioning = _conditioning_name(prompt)
-    if not _conditioning_cached(conditioning):
-        # A previous video process still holds the DiT in host RAM. Stop it
-        # before loading the 12.8 GB text encoder; /free alone does not return
-        # that memory.
-        _recycle()
     encoded = _ensure_conditioning(prompt, conditioning)
     note = (
         f"LTX-2.5 {label} {width}x{height}, {frames} frames at 24 fps "
@@ -673,7 +613,6 @@ def _generate_video(prompt, staged, width, height, frames, gen_seed, label,
             f"(strength {strength:g})"
         )
     note += "."
-    _recycle()
 
     image_name = _upload_image_file(image_path) if image_path else None
 
@@ -684,7 +623,7 @@ def _generate_video(prompt, staged, width, height, frames, gen_seed, label,
         )
         graph["12"]["inputs"]["filename_prefix"] = f"{VIDEO_PREFIX}/{stem}"
         _add_poster(graph, f"{VIDEO_PREFIX}/{stem}_poster")
-        entry = _submit_and_wait(graph, guard_memory=True)
+        entry = _submit_and_wait(graph)
         return _video_result(entry, note)
 
     graph = _video_graph(
@@ -694,27 +633,24 @@ def _generate_video(prompt, staged, width, height, frames, gen_seed, label,
     prefix = f"{VIDEO_PREFIX}/staged/{run_id}"
     graph["30"] = _save_latent(["19", 0], prefix + "_base_video")
     graph["31"] = _save_latent(["19", 1], prefix + "_base_audio")
-    entry = _submit_and_wait(_ancestors(graph, ["30", "31"]), guard_memory=True)
+    entry = _submit_and_wait(_ancestors(graph, ["30", "31"]))
     video = _copy_latent(entry, "30", run_id, "base_video")
     audio = _copy_latent(entry, "31", run_id, "base_audio")
-    _recycle()
 
     graph["28"] = _load_latent(video)
     graph["22"]["inputs"]["samples"] = ["28", 0]
     graph["30"] = _save_latent(["22", 0], prefix + "_upscaled_video")
-    entry = _submit_and_wait(_ancestors(graph, ["30"]), guard_memory=True)
+    entry = _submit_and_wait(_ancestors(graph, ["30"]))
     upscaled = _copy_latent(entry, "30", run_id, "upscaled_video")
-    _recycle()
 
     graph["22"] = _load_latent(upscaled)
     graph["28"] = _load_latent(audio)
     graph["23"]["inputs"]["audio_latent"] = ["28", 0]
     graph["30"] = _save_latent(["27", 0], prefix + "_refined_video")
     graph["31"] = _save_latent(["27", 1], prefix + "_refined_audio")
-    entry = _submit_and_wait(_ancestors(graph, ["30", "31"]), guard_memory=True)
+    entry = _submit_and_wait(_ancestors(graph, ["30", "31"]))
     refined_video = _copy_latent(entry, "30", run_id, "refined_video")
     refined_audio = _copy_latent(entry, "31", run_id, "refined_audio")
-    _recycle()
 
     graph["28"] = _load_latent(refined_video)
     graph["29"] = _load_latent(refined_audio)
@@ -722,7 +658,7 @@ def _generate_video(prompt, staged, width, height, frames, gen_seed, label,
     graph["20"]["inputs"]["samples"] = ["29", 0]
     graph["12"]["inputs"]["filename_prefix"] = f"{VIDEO_PREFIX}/{stem}"
     _add_poster(graph, f"{VIDEO_PREFIX}/{stem}_poster")
-    entry = _submit_and_wait(_ancestors(graph, ["12", "41"]), guard_memory=True)
+    entry = _submit_and_wait(_ancestors(graph, ["12", "41"]))
     result = _video_result(entry, note)
     _cleanup_latents(run_id)
     return result
@@ -934,13 +870,12 @@ def generate_video(
         refinement steps, HQ VAE decode; 1024x1024 by default, or the
         official 1280x704 with size=1280 and aspect_ratio="16:9".
 
-    The text encoder (Gemma 4, ~12.8 GB) and the video DiT (~21.5 GB) cannot
-    share 31 GB of host RAM, so this tool encodes the prompt first, asks the
-    lifecycle proxy to recycle the ComfyUI process, then generates. Encoded
+    The prompt is encoded once and the video is generated in one warm process:
+    with 64 GB of host RAM the text encoder and the video DiT stay resident, so
+    there are no container recycles or cold starts between phases. Encoded
     prompts are cached in `models/embeddings`, so repeating a prompt skips the
-    encoder (~1 minute saved). `quality='final'` recycles between its four
-    phases; expect roughly 5-6 minutes including cold starts for short clips,
-    and 6-8 minutes at 10 s.
+    encoder (~1 minute saved). `quality='final'` still runs its four staged
+    passes back to back.
 
     `aspect_ratio` is '1:1' (compatible square default), '16:9' (landscape),
     or '9:16' (portrait). `size` is the longest edge: default 512 draft or
