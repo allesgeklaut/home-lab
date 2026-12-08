@@ -22,7 +22,7 @@ also owns `/view` (serves saved output files while ComfyUI is stopped).
 | `generate_gif(prompt, size=384, seconds=1.0, width=360, fps=8, colors=128, seed=None)` | meme/reaction preset: LTX render, then a small looping GIF returned inline. |
 | `h3_image(prompt, width=0, height=0, seed=None)` | MiniMax H3-Image t2i: photoreal, RGB only (no alpha), 6-step distilled; `0/0` = native 2048×2048, up to 4096². |
 | `h3_edit_image(image_path, prompt, seed=None)` | MiniMax H3-Image instruction edit; address the image as `<Picture 1>`. |
-| `h3_video(prompt, seconds=8.0, width=1344, height=768, seed=None)` | MiniMax H3 t2v: photoreal with native stereo audio; 4-step turbo, ~20–25 min for 8 s. |
+| `h3_video(prompt, seconds=8.0, width=1344, height=768, seed=None)` | MiniMax H3 t2v: photoreal with native stereo audio; 4-step turbo, ~10–25 min for 8 s (CPU-contention dependent). |
 | `h3_i2v(image_path, prompt, seconds=5.0, width=1344, height=768, seed=None)` | MiniMax H3 first-frame image-to-video; same pipeline and constraints as `h3_video`. |
 
 The image tools return the saved path(s) under the ComfyUI output directory
@@ -78,7 +78,8 @@ Constraints and behavior:
 - `h3_video`/`h3_i2v`: `seconds` 1..8 rounded to a multiple of 4 frames
   (24..192 at 24 fps); width/height multiples of 32, each edge 384..1344,
   short edge ≤ 768 (the turbo LoRA is 768p-calibrated; validated at
-  1344×768). Expect ~20–25 min for an 8 s clip on this GPU; these two tools
+  1344×768). Expect ~10 min for an 8 s clip unloaded, ~22 min with a CPU-bound
+  job competing (an LTX prompt encode doubled it in testing); these two tools
   wait up to 40 minutes (2400 s) before interrupting, instead of the shared
   900 s poll budget the LTX-sized jobs use.
 - `h3_image`: `width`/`height` must be given together; 0/0 (default) =
@@ -270,8 +271,11 @@ start plus model load). Measured on the RX 9060 XT / 64 GB host:
 
 - `h3_image()` at 2048×2048: 117.5 s warm, 217.9 s cold (A/B runs); the CPU
   encoder dominates the cold start
-- `h3_video()` t2v, 1344×768, 192 frames (8 s): ~22 min end to end including
-  cold start and model load; host RAM peaked ~38/64 GiB
+- `h3_video()` t2v, 1344×768, 192 frames (8 s): 575.2 s end to end through the
+  MCP tool path (cold start and model load included; the prompt itself ran
+  566 s), output verified 1344×768 / 24 fps / 8.00 s / stereo AAC, host RAM
+  peaked ~38/64 GiB. The earlier A/B run took ~22 min for the same job while a
+  concurrent LTX Gemma CPU encode competed — budget for contention.
 
 - `generate_image()` at 2048×2048, warm: ~60 s (1024×1024 is ~25–55 s)
 - `edit_image()` at a 1024 resolution budget: ~90 s for one image; multi-reference

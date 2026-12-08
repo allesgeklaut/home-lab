@@ -111,7 +111,7 @@ server = MCPServer(
         "image, and generate_video for LTX video. For photoreal work the MiniMax "
         "H3 routes are stronger: h3_image and h3_edit_image for images (RGB only, "
         "no alpha — use Qwen for sprites/transparent assets), h3_video and h3_i2v "
-        "for photoreal video with native stereo audio (slow: ~20-25 min for an "
+        "for photoreal video with native stereo audio (slow: ~10-25 min for an "
         "8 s clip on this GPU). Image generation defaults to "
         "2048x2048; edits preserve input alpha and aspect ratio at a 1536 "
         "resolution budget. Up to 9 extra reference_images can accompany an "
@@ -219,7 +219,8 @@ def _submit_and_wait(workflow, timeout_s=None):
     """Submit a workflow and wait for it to finish. Returns the history entry.
 
     `timeout_s` overrides the shared POLL_TIMEOUT budget for a single call
-    (H3 video renders run ~20-25 minutes, far past the 900 s LTX-sized
+    (an H3 video render measured 575 s end-to-end unloaded but ~22 min while
+    an LTX prompt encode competed for the CPU, far past the 900 s LTX-sized
     default). On timeout the job is interrupted and removed from the queue,
     so the budget must always exceed the job's own worst-case runtime.
     """
@@ -800,11 +801,12 @@ def _h3_run_video(workflow_path, prompt, width, height, frames, gen_seed,
     note = (
         f"MiniMax H3 {label} {width}x{height}, {frames} frames at 24 fps "
         f"({frames / 24:.1f} s); seed {gen_seed}; photoreal with native stereo "
-        "audio. The 32B text encoder runs on the CPU, so expect ~20-25 minutes."
+        "audio. The 32B text encoder runs on the CPU, so expect ~10 minutes "
+        "(~22 min with a CPU-bound job competing, e.g. an LTX prompt encode)."
     )
-    # 2400 s covers the documented ~20-25 min render plus cold start and queue
-    # wait with margin; the shared 900 s budget is LTX-sized and would
-    # interrupt the render mid-flight.
+    # 2400 s covers the measured ~10 min render (575 s end-to-end, cold start
+    # included) with headroom for CPU contention and queue wait; the shared
+    # 900 s budget would interrupt the render under load.
     entry = _submit_and_wait(workflow, timeout_s=2400)
     return _format_video_result(_h3_video_result(entry, save_id, poster_id, note))
 
@@ -1333,8 +1335,9 @@ def h3_video(
     768p-calibrated).
 
     Slow by design on this GPU: the 32B text encoder runs on the CPU for
-    host-RAM stability, so expect ~20-25 minutes for an 8 s clip (the tool
-    waits up to 40 minutes before interrupting). The GPU is single-tenant,
+    host-RAM stability, so expect ~10 minutes for an 8 s clip (~22 min
+    with a CPU-bound job competing, e.g. an LTX prompt encode); the tool
+    waits up to 40 minutes before interrupting. The GPU is single-tenant,
     so a video job blocks image generation until it finishes.
 
     Returns the MP4 path and a poster frame.
@@ -1369,7 +1372,8 @@ def h3_i2v(
     frame and `prompt` describes the motion, camera, and sound (H3 generates
     native stereo audio). Uses the same photoreal pipeline and constraints as
     h3_video: `seconds` 1..8 (default 5), width/height multiples of 32 with
-    the short edge at most 768, ~20-25 minutes for an 8 s clip on this GPU.
+    the short edge at most 768, ~10 minutes for an 8 s clip on this GPU
+    (~22 min under CPU contention).
 
     Returns the MP4 path and a poster frame.
     """
