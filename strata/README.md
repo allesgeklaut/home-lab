@@ -9,7 +9,7 @@ Anthropic-compatible one (`/v1/messages`), plus a web chat and monitor.
 It is **not** a replacement for the llama.cpp stack: `llama-cpp` serves the
 Qwen3.8-27B dense/abliterated slots and the small MiMo `bolt` slot; Strata
 serves the much larger Qwen3.8-Flash-Next class that does not fit the 16 GB
-card any other way, plus Qwen4-35B-A3B's native `.strata` tiers.
+card any other way, plus Qwen4-35B-A3B.
 
 ## Shape: one stack, three GPU tenants
 
@@ -61,40 +61,60 @@ request for its model and stopped when idle. It runs Qwen4-35B-A3B — the
 shape engine (`strata-q4-lite`, bundled with the pinned image; the version
 it ships is in the engine log and the release notes).
 
-The build tier is picked by `MODEL` in `.env-qwen4` — Compact (11.49 GB,
-experts averaging 2.13 bits, 89.3% same-next-word against the original BF16),
-Balanced (22.64 GB, 4.85 bits, 96.8%) or Ultra (28.08 GB, 6.21 bits, 97.6%).
-Below a tier's recommended card it still runs: what does not fit in VRAM is
+The build is picked by `MODEL` in `.env-qwen4` (launcher catalog, any
+case). The native `.strata` tiers — Compact (11.49 GB, experts averaging
+2.13 bits, 89.3% same-next-word against the original BF16), Balanced
+(22.64 GB, 4.85 bits, 96.8%) and Ultra (28.08 GB, 6.21 bits, 97.6%) — and
+the GGUF builds the engine prepares itself: GSQ-RCO (ISTA-DASLab; IQ2_S
+13.4 GB, IQ3_XXS 15.5 GB, IQ3_S 16.6 GB of weights) and unsloth's UD
+dynamic quants (UD-IQ4_XS up to UD-Q8_K_XL). This host runs
+**GSQ-RCO-IQ3_S**: sized for the 16 GB card, so ~95% of the expert chunks
+sit on it instead of the ~54% a card-oversizing tier keeps there. Measured
+2026-12-10, same bench (450-token decode at effort off, ~3.3K-token cold
+prefill): Balanced 41-44 tok/s decode / 670-704 tok/s prefill;
+GSQ-RCO-IQ3_S 58 tok/s / 1.4-1.5K tok/s; with the MTP drafter (below)
+82-85 tok/s / 1.9-2.1K tok/s — decode ~1.9x and prefill ~2.9x Balanced.
+The quality price is real: the .strata tiers' published same-next-word
+scores do not exist for the GSQ builds; IQ3_S sits between Compact's
+89.3% and Balanced's 96.8%.
+
+Below a build's recommended card it still runs: what does not fit in VRAM is
 read from pinned RAM, same answers, slower.
 
-Beside the pack the engine reads the **PLE n-gram lookup table** — the same
-mechanism as the main tenant's 28.8 GB shard 2: `per_layer_token_embd`, ~160M
-rows, no VRAM cost. `PLE=q8` pins the 21.76 GB Q8_0 table (the engine's own
-pick when the host's RAM holds it; q4 would be 11.52 GB). Total first
-download: ~34.5–51 GB depending on the tier (pack + PLE 21.76 + MTP 0.38 +
-vision 0.89).
+Beside the weights the engine reads the **PLE n-gram lookup table** — the
+same mechanism as the main tenant's 28.8 GB shard 2: `per_layer_token_embd`,
+~160M rows, no VRAM cost. The `.strata` tiers read the separate
+`PLE-Q8_0.gguf` (21.76 GB; `PLE=q8` pins it, q4 would be 11.52 GB); the
+GGUF builds carry their table **in the file's second part** (22.7 GB,
+shared with the unsloth UD builds — one download serves both) and ignore
+`PLE=`. Total first download for this build: ~40.2 GB (39.3 GB two-part
+model + 0.9 GB picture reader; the MTP sidecar converts locally).
 
 Deliberate settings:
 
-- **`DRAFTING=off`** (default `auto`). With auto the engine dies at load on this card:
-  `MTP init: cudaMalloc (MTP scratch + KV): out of memory`. It can be made
-  to fit (`--vram-reserve 2560`, issue #8064) but measures *slower* there —
-  the drafter's VRAM cost pushes experts to RAM, where drafting does not
-  pay — and in `--serve` mode the MTP never dispatches anyway — `draft_n: 0`
-  on every request (issue #7882; only the direct CLI gets the speedup).
-  Revisit when upstream fixes serve dispatch.
-- **`VISION` stays at its default `off`.** The engine refuses pictures for
-  this model on every build right now (issue #8048): "Qwen4-35B-A3B
-  <build> cannot read pictures yet" (the warning names the build). Flip it
-  on when a release reads them.
+- **`DRAFTING=auto`** (engine picks the MTP sidecar; DFlash2 is
+  Flash-Next only). On GSQ-RCO-IQ3_S it pays: measured 2026-12-10, off
+  58 tok/s decode / 1.4-1.5K tok/s prefill, auto (MTP) 82-85 tok/s /
+  1.9-2.1K tok/s, ~65% of drafts accepted, answers identical. On the
+  card-oversizing `.strata` tiers off was the measured best instead —
+  spec-2 verification cost more than the drafts saved while experts sat
+  in RAM — and the old `MTP init: cudaMalloc … out of memory` load
+  failure of 0.1.74 is gone in 0.1.76 (the drafter's cost is priced into
+  the cache, ~175 MiB draft head). Re-check when the build changes.
+- **`VISION=on`** works on this card's serve path (measured): the reader
+  runs as a CPU tower, keeping ~1.1 GiB of the card free for itself out of
+  expert residency. The 0.2.29 app-level picture support for
+  Compact/Balanced/Ultra is NVIDIA-only — an app limitation, not an
+  engine one; the API path here answers pictures either way.
 
 `vram-reserve` lowers the q4-lite tier floor (default 640 MiB on this
 card) so more expert chunks stay on the card, but it is deliberately NOT
 set: a floor of 256 starves the GDN prefill path — `forward: gdn_run(conv):
 out of memory` from ~34K-token prompts. `--vram-budget-gib` is ignored by
 q4-lite (Ling-only); `vram-reserve` is the working VRAM knob if one is ever
-needed. Likewise `TUNE` is inert here: the Qwen4-35B-A3B family ships no
-tuner (native `.strata` pack).
+needed. `TUNE` is left at skip: the GGUF builds of this family ship a tuner
+(thorough), the `.strata` tiers ship none — a tune writes its artifacts into
+the data volume, so run it deliberately, not on every start.
 
 
 
@@ -102,12 +122,12 @@ tuner (native `.strata` pack).
 | --- | --- |
 | Service / container | `strata-qwen4`, port `8091` |
 | Settings | `strata/.env-qwen4` (gitignored; `.env-qwen4.example` is the template) |
-| Build | `.strata` pack (tier via `MODEL`) + PLE-Q8 (21.76 GB) |
+| Build | `GSQ-RCO-IQ3_S` via `MODEL` — 16.6 GB GGUF weights the engine prepares (trunk, expert profile, mtp-rt); two-part file, its PLE table rides in part 2 |
 | `PRESET` | `qwen4` — the tenants share `/data`, so distinct names keep presets, launch files and engine logs apart |
 | Context | `262144` (the `.strata` tiers support 512K; chat memory is 10,560 B/token at int8) |
-| Route | `qwen4-35b` → `http://<lan>:8091/v1`; upstream id `qwen4-35b-a3b` (pack-agnostic); OpenCode lists only this one |
-| Vision | off — engine refuses pictures for this model (issue #8048) |
-| Idle management | its own `MODEL_CONTAINERS` entry, `boot_timeout` 1800 (first start downloads ~34.5–51 GB) |
+| Route | `qwen4-35b` → `http://<lan>:8091/v1`; the route and the idle alias keep the pack-agnostic `qwen4-35b-a3b`, the *served* id is build-specific (`qwen4-35b-a3b-gsq-rco-iq3_s`); OpenCode lists only this one |
+| Vision | on — CPU reader tower, works on the serve path (the 0.2.29 app picture UI is NVIDIA-only) |
+| Idle management | its own `MODEL_CONTAINERS` entry, `boot_timeout` 1800 (first start downloads ~40.2 GB) |
 
 The image is pinned at `STRATA_IMAGE_TAG=0.2.29-rocm-gfx120x`. Upstream does
 not build every release for every flavor (several recent tags have no
@@ -184,9 +204,10 @@ prepared pack from the SSD — still tens of seconds to minutes, which is why
 ### Qwen4 tenant first start
 
 The second tenant has its own settings file and its own service. Its first
-start downloads the tier's pack, the 21.76 GB PLE-Q8 table and the
-0.38 GB MTP sidecar (~34.5–51 GB depending on the tier); `boot_timeout` is
-1800 for that reason. Run
+start downloads the build (~40.2 GB: the 39.3 GB two-part model, weights
+plus the shared unsloth PLE table in part 2, and the 0.9 GB picture
+reader; the MTP sidecar converts locally into `mtp-rt-blk40`);
+`boot_timeout` is 1800 for that reason. Run
 it only while `strata` is stopped, then stop it again and let litellm
 cold-start it on demand:
 
@@ -206,6 +227,30 @@ start; `STRATA_SET` values persist in the launch preset's `extra` object
 (`data/config/strata/launch-presets/qwen4.json`), so a key removed from
 `.env-qwen4` must also be deleted there (root-owned; edit inside the running
 container, then recreate).
+
+Two gotchas when switching `MODEL` to a *different build* (a tier change
+inside the same build family is a plain recreate):
+
+1. **The saved launch state belongs to the old model.** The launcher
+   refuses (exit 6) to write over another model's launch config —
+   "The saved launch at /data/state/strata/launch/qwen4.json belongs to
+   qwen4-35b-a3b-<old>, not qwen4-35b-a3b-<new>… Run again with --name" —
+   and the entrypoint has no env knob for `--name`. Drop the derived
+   state (the preset settings and the key survive elsewhere) and start
+   again; finished download/prepare steps are not repeated:
+
+   ```sh
+   docker compose run --rm --entrypoint sh strata-qwen4 \
+     -c 'rm -f /data/state/strata/launch/qwen4.json /data/state/strata/launch/qwen4.choices.json'
+   docker compose up -d strata-qwen4
+   ```
+2. **A hand-started tenant is stopped by the idle manager at its next
+   tick.** The 900 s idle clock counts *litellm-routed* requests; direct
+   curls to :8091 do not touch it, and the stop gate only needs the
+   backend gauges to answer `0` — which a freshly loaded, idle model
+   does. During the download the probe cannot answer, so long installs
+   survive; once serving, bench quickly or expect a clean stop
+   (`[idle-manager] strata-qwen4 idle for 900s; … stopping`).
 
 To use files downloaded elsewhere instead (no download, no re-pack):
 
@@ -292,10 +337,14 @@ curl -s -H "Authorization: Bearer $KEY" 'http://192.168.0.46:8091/metrics?format
 curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8091/v1/models | jq -r '.data[].id'
 ```
 
-The upstream model id is `qwen4-35b-a3b` — pack-agnostic — in
-`litellm/config.yaml` and the `MODEL_CONTAINERS` alias; it does not change
-with the tier. With the files on
-disk a cold start is seconds (the first start downloads ~34.5–51 GB, which
+The route and the idle alias keep the pack-agnostic `qwen4-35b-a3b`
+(`litellm/config.yaml`, `MODEL_CONTAINERS`); Strata answers to any name,
+so requests work regardless of the build. The *served* id
+(`GET /v1/models`, and the label on the metrics gauges) is
+build-specific — measured `qwen4-35b-a3b-gsq-rco-iq3_s` on this build,
+where the `.strata` tiers served plain `qwen4-35b-a3b`; the metrics
+parser handles the label either way. With the files on
+disk a cold start is seconds (the first start downloads ~40.2 GB, which
 is why `boot_timeout` is 1800). The stop gate is the same
 vLLM gauges; the watcher's backend-probe line must say `idle`, never
 `unknown; not stopping`. The stop-grace numbers above are from `strata`;
@@ -322,9 +371,11 @@ cd /opt/stacks/strata && docker compose stop strata-qwen4 && docker compose rm -
 # MODEL_CONTAINERS entry, STRATA_QWEN4_API_BASE, strata-qwen4 from
 # GPU_CONTAINERS (comfyui-proxy), strata-qwen4 from
 # scripts/server-health.sh ALLOW_STOPPED, `strata-qwen4` from the lifecycle
-# policy's gpu_containers, and .env-qwen4; restart litellm. The 22.64 GB
-# pack, 21.76 GB PLE table and the packs/ tokenizer dirs live under
-# data/Strata-data/ and can be deleted.
+# policy's gpu_containers, and .env-qwen4; restart litellm. The build's
+# files (GGUF parts, prepared trunk, expert profile, mtp-rt, picture
+# reader) and the packs/ dirs live under data/Strata-data/ and can be
+# deleted — as can the orphaned .strata-tier companions (PLE-Q8_0.gguf
+# 21.76 GB, MTP.strata, Vision.strata).
 ```
 
 The `/opt/secrets/lifecycle-policy.json` grant and the secret file itself
@@ -349,9 +400,10 @@ VRAM spare. Open WebUI needs the model flagged vision-capable in its own model
 settings before it offers an upload button; the API path (`image_url` parts
 through litellm) needs nothing extra.
 
-The Qwen4 tenant runs `VISION=off`: engine 0.1.74.1 refuses pictures for this
-model on every build (issue #8048), so the option would only produce a
-warning at start and 400s on image requests.
+The Qwen4 tenant runs `VISION=on`: measured on this card's serve path the
+reader works (CPU tower), and the API path answers pictures — the 0.2.29
+app-level picture support for the `.strata` tiers is NVIDIA-only, which
+does not affect the Terminal/serve deployment.
 
 ## Context and caching
 

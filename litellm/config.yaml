@@ -106,9 +106,10 @@ model_list:
         - chat_template_kwargs
 
   # Qwen4-35B-A3B on the Strata tenant (`strata-qwen4`, port 8091):
-  # .strata build, tier via MODEL in strata/.env-qwen4, with the 21.76 GB
-  # Q8 PLE table. 3B active of 35B; chat memory is 10,560 B/token, so
-  # 256K costs ~2.6 GiB.
+  # GSQ-RCO-IQ3_S GGUF build (MODEL in strata/.env-qwen4), its PLE table
+  # rides in the file's second part. 3B active of 35B; chat memory is
+  # 10,560 B/token, so 256K costs ~2.6 GiB. The route/alias keep the
+  # pack-agnostic id; the served id is build-specific.
   - model_name: qwen4-35b
     litellm_params:
       model: openai/qwen4-35b-a3b

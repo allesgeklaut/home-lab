@@ -107,12 +107,13 @@ services:
       STRATA_SET: "conversation_cache_mib=6144 conversation_cache_min_free_mib=1024 resident_budget_gib=42.8"
 
   # Separate Strata tenant: Qwen4-35B-A3B, on the strata-q4-lite shape engine
-  # (downloaded on first start). The tier comes from MODEL in .env-qwen4 —
-  # pack plus the 21.76 GB Q8 PLE lookup table, the 0.38 GB MTP sidecar and
-  # the 0.89 GB vision file; ~34.5-51 GB on the first start depending on
-  # the tier, which is why this tenant's boot_timeout in litellm is 1800.
-  # Below the tier's recommended card it still runs: what does not fit in
-  # VRAM is read from pinned RAM, same answers, slower.
+  # (downloaded on first start). The build comes from MODEL in .env-qwen4 —
+  # GSQ-RCO-IQ3_S: a two-part GGUF (16.6 GB weights + the shared unsloth
+  # PLE table in part 2, 39.3 GB) the engine prepares itself, plus the
+  # 0.9 GB picture reader; ~40.2 GB on the first start, which is why this
+  # tenant's boot_timeout in litellm is 1800. Below a build's recommended
+  # card it still runs: what does not fit in VRAM is read from pinned RAM,
+  # same answers, slower.
   #
   # Same shape as the other managed GPU tenants: another tenant of the one card,
   # cold-started by litellm on the first request for its model and stopped when
