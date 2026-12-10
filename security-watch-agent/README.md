@@ -57,8 +57,8 @@ chain fails closed exactly like a single rejection.
    exposure text. Python/npm packages, the running host kernel, and host OS
    packages follow. IDs are sanitized and deduplicated; remote host aliases
    are stripped from the prompt-facing components. The component cap is
-   `max_components` (50); overflow, skipped unknown versions, collection
-   errors, and coverage gaps are recorded as limitations.
+   `max_components` (100; the code ceiling is 200); overflow, skipped unknown
+   versions, collection errors, and coverage gaps are recorded as limitations.
 3. **Scope** — the day's base scope is the union of:
    - components with open standing findings;
    - components flagged by this run's deterministic OSV/CISA checks;
@@ -141,7 +141,7 @@ collection values are ported verbatim from
 `exposure`, `host_packages`, `host_package_prefixes`, `python_containers`),
 with run state and delivery keys of its own (`state_dir`, `retention_days`,
 `ntfy_url`, and `ntfy_token_file`). Runner settings are `deadline_seconds`
-(3600, passed to the runner), `max_components` (50; at most 50), and
+(3600, passed to the runner), `max_components` (100; at most 200), and
 `news_queries`. The whole run also has an alarm-style bound of
 `deadline_seconds + 300`.
 

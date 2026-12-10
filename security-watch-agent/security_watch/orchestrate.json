@@ -22,7 +22,7 @@
     "paperless-webserver-1", "calibre-web"
   ],
   "deadline_seconds": 3600,
-  "max_components": 50,
+  "max_components": 100,
   "news_queries": [
     "recent CVE advisories",
     "security advisories this week",
