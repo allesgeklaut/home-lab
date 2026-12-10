@@ -266,13 +266,11 @@ def main() -> int:
                 running = [job[1] for job in queue.get("queue_running", [])]
                 if running == [prompt_id] and not queue.get("queue_pending"):
                     print(f"[{now()}] MEMORY SAFETY STOP: {mem}", flush=True)
+                    # Interrupt only: model loading may not heed the interrupt
+                    # until the current allocation ends. The warm process stays
+                    # up; the proxy idle timer stops the container once we stop
+                    # polling.
                     http_json(f"{PROXY}/interrupt", {}, timeout=15)
-                    # Model loading may not heed interrupt until allocation ends.
-                    # The proxy re-checks that the queue is ours before stopping.
-                    try:
-                        http_json(f"{PROXY}/recycle", {"prompt_id": prompt_id}, timeout=180)
-                    except Exception as exc:
-                        print(f"[{now()}] recycle failed: {exc}", flush=True)
                     (LOG_DIR / f"{prompt_id}_memory_abort.json").write_text(
                         json.dumps({"prompt_id": prompt_id, "memory_kb": mem, "settings": applied}, indent=2)
                     )
