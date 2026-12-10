@@ -51,8 +51,10 @@ Cloud costs are Artificial Analysis benchmark figures, not subscription charges.
 ## Coordinate safely
 
 - Parallelize independent units and useful read-only reviews, but keep at most
-  two `tier-0` workers running at once; the single local model server behind
-  tier 0 saturates beyond that. Queue further tier-0 units and start one when a
+  four `tier-0` workers running at once; the worker tenant (qwen4-35b-worker)
+  serves four decode slots, and four concurrent requests batch at ~120 rows/s
+  aggregate (measured 2026-12-10; a lone request decodes at its full speed).
+  Queue further tier-0 units and start one when a
   slot frees. Cloud tiers have no such limit. Concurrent writers
   must have strictly disjoint file/resource scopes; serialize dependent work and
   overlapping changes or shared state.
