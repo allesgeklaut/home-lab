@@ -41,7 +41,8 @@ Wiring, all in `litellm/`:
 profile: 114,688 context, two slots, 1024 MiB RAM floor, and a 42.8 GiB resident
 budget. It reuses the Qwen pack and keeps a separate `worker` launch preset.
 The original `strata` route keeps the 196,608-token single-slot interactive
-profile, also used by Deep Research and security-watch. Both use the same GPU:
+profile; Deep Research and security-watch run on the Qwen4 tenant instead
+(switched 2026-12-10 — their runners' model line, `#xhigh` effort). Both use the same GPU:
 create the worker with `docker compose create strata-worker` and
 let LiteLLM start it on demand. A request to the other profile gets a retryable
 503 while its peer is busy or its idle state cannot be confirmed. Dashboard
