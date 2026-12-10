@@ -52,9 +52,8 @@ Cloud costs are Artificial Analysis benchmark figures, not subscription charges.
 
 - Parallelize independent units and useful read-only reviews, but keep at most
   four `tier-0` workers running at once — the local worker tenant serves four
-  decode slots (the measurements live in strata/README.md). Queue further
-  tier-0 units and start one when a
-  slot frees. Cloud tiers have no such limit. Concurrent writers
+  decode slots. Queue further tier-0 units and start one when a slot frees.
+  Cloud tiers have no such limit. Concurrent writers
   must have strictly disjoint file/resource scopes; serialize dependent work and
   overlapping changes or shared state.
 - Workers share the workspace unless explicitly isolated. Inspect existing work
