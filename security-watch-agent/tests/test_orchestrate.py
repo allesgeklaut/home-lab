@@ -229,7 +229,7 @@ def test_config_ports_collection_values() -> None:
     cfg = orchestrate.load_config(orchestrate.DEFAULT_CONFIG)
     assert cfg["host_alias"] == "main"
     assert cfg["state_dir"] == "~/.local/state/security-watch"
-    assert cfg["max_components"] == 50
+    assert cfg["max_components"] == 100
     assert cfg["deadline_seconds"] > 0
     assert len(cfg["news_queries"]) >= 5
     assert "ntfy_token_file" in cfg

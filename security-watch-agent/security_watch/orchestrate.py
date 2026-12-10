@@ -23,7 +23,7 @@ from pydantic import ValidationError
 
 from .identity import ADVISORY_TOKEN, advisory_ids, finding_key
 from .inventory import InventoryError, load_inventory
-from .models import Inventory, InventoryComponent, SecurityReport
+from .models import MAX_COMPONENTS, Inventory, InventoryComponent, SecurityReport
 from .runner_validate import (
     InputError,
     _degraded,
@@ -39,7 +39,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 COLLECTION_SCRIPT = PROJECT_ROOT.parent / "scripts" / "security-watch-collect.py"
 RUNNER_DIR = PROJECT_ROOT / "runner"
 DEFAULT_CONFIG = Path(__file__).with_name("orchestrate.json")
-MAX_COMPONENTS = 50
 COVERAGE_ISSUE_LIMIT = 200
 NTFY_BYTE_LIMIT = 3500
 REPORT_STAMP = re.compile(r"\d{8}T\d{12}Z\.(?:json|md)\Z")

@@ -12,6 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
 COMPONENT_ID_PATTERN = r"^[a-z][a-z0-9._-]{1,63}$"
 EVIDENCE_ID_PATTERN = r"^E[1-9][0-9]{0,3}$"
+# Hard ceiling for the prompt-facing component list; orchestrate.json's
+# max_components is the working knob and clamps to this value.
+MAX_COMPONENTS = 200
 
 ComponentId = Annotated[str, Field(pattern=COMPONENT_ID_PATTERN)]
 EvidenceId = Annotated[str, Field(pattern=EVIDENCE_ID_PATTERN)]
@@ -36,7 +39,7 @@ class Inventory(BaseModel):
 
     schema_version: Literal[1]
     environment: str = Field(min_length=1, max_length=80)
-    components: list[InventoryComponent] = Field(min_length=1, max_length=50)
+    components: list[InventoryComponent] = Field(min_length=1, max_length=MAX_COMPONENTS)
 
     @field_validator("components")
     @classmethod
@@ -90,7 +93,11 @@ class SecurityReport(BaseModel):
     ]
     summary: str = Field(min_length=1, max_length=2000)
     findings: list[Finding] = Field(default_factory=list, max_length=20)
-    checked_component_ids: list[ComponentId] = Field(default_factory=list, max_length=50)
+    # An all-clear report must check every inventory component, so the checked
+    # list shares the inventory ceiling instead of the legacy 50-item cap.
+    checked_component_ids: list[ComponentId] = Field(
+        default_factory=list, max_length=MAX_COMPONENTS
+    )
     evidence_ids: list[EvidenceId] = Field(default_factory=list, max_length=40)
     sources: list[HttpUrl] = Field(default_factory=list, max_length=40)
     limitations: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(

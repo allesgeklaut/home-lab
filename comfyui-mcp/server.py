@@ -17,6 +17,10 @@ Tools:
   generate_image  - text to image (Turbo, direct prompt)
   edit_image      - instruction edit with optional reference images (Turbo)
   generate_video  - LTX-2.5 clip (draft 512 or staged 1024, up to 10 s)
+  h3_image        - MiniMax H3-Image t2i (photoreal, RGB, up to ~16 MP)
+  h3_edit_image   - MiniMax H3-Image instruction edit
+  h3_video        - MiniMax H3 t2v (photoreal, native stereo audio)
+  h3_i2v          - MiniMax H3 first-frame image to video
 
 Config (env):
   COMFYUI_URL              base URL (default http://127.0.0.1:8189, the proxy)
@@ -75,23 +79,40 @@ VIDEO_WORKFLOW = os.environ.get(
                  "ltx25_distilled_t2v_api.json"),
 )
 
-# LTX-2.5 distilled 22B INT8. The text encoder and the video DiT cannot share
-# 31 GB of host RAM, so generate_video encodes, recycles the container through
-# the proxy, then generates. These names must match the files in comfyui/models.
+# LTX-2.5 distilled 22B INT8. With 64 GB of host RAM the text encoder and the
+# video DiT stay resident in one warm process; generation no longer recycles
+# the container between phases. These names must match the files in
+# comfyui/models.
 LTX_ENCODER = "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"
 LTX_HQ_VIDEO_VAE = "ltx-2.5-video-vae-bf16.safetensors"
 LTX_UPSCALER = "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
+
+# MiniMax H3 (photoreal image + video). The 32B text encoder runs on the CPU
+# by design: the GPU int8_convrot path destabilized host RAM, and triton's
+# nvfp4 kernels crashed the process while it ran on the GPU, so every H3
+# template pins CLIPLoader device="cpu" with the nvfp4_awq weights. That recipe
+# held host RAM flat (~38/64 GiB peak) across every tested mode. H3-Image is
+# RGB only — MiniMax documents transparent backgrounds as unsupported; use the
+# Qwen routes for alpha assets. Validated graphs live in webui/workflows/.
+H3_T2I_WORKFLOW = os.path.join(WORKFLOWS_DIR, "h3_t2i_api.json")
+H3_EDIT_WORKFLOW = os.path.join(WORKFLOWS_DIR, "h3_edit_api.json")
+H3_T2V_WORKFLOW = os.path.join(WORKFLOWS_DIR, "h3_t2v_api.json")
+H3_I2V_WORKFLOW = os.path.join(WORKFLOWS_DIR, "h3_i2v_api.json")
 
 _VIDEO_LOCK = threading.Lock()
 
 server = MCPServer(
     name="comfyui",
-    version="1.2.0",
+    version="1.4.0",
     instructions=(
         "Generate and edit images with the local ComfyUI (Qwen-Image-2.1-Turbo, "
         "official 8-step schedule), and generate short LTX-2.5 video clips. Use "
         "generate_image for text-to-image, edit_image to modify an existing local "
-        "image, and generate_video for video. Image generation defaults to "
+        "image, and generate_video for LTX video. For photoreal work the MiniMax "
+        "H3 routes are stronger: h3_image and h3_edit_image for images (RGB only, "
+        "no alpha — use Qwen for sprites/transparent assets), h3_video and h3_i2v "
+        "for photoreal video with native stereo audio (slow: ~10-25 min for an "
+        "8 s clip on this GPU). Image generation defaults to "
         "2048x2048; edits preserve input alpha and aspect ratio at a 1536 "
         "resolution budget. Up to 9 extra reference_images can accompany an "
         "edit. Video defaults to a 512 draft; quality='final' runs the staged "
@@ -177,24 +198,11 @@ def _apply_sampler(workflow, seed, steps):
     raise RuntimeError("workflow has no sampler node")
 
 
-def _mem_available_mb():
-    """Host MemAvailable in MiB, or None when /proc/meminfo is unavailable."""
-    try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) // 1024
-    except OSError:
-        pass
-    return None
-
-
 def _cancel_job(prompt_id):
     """Best-effort cleanup after a failed job.
 
-    Interrupt our running job and remove only its queue entry. If still wedged in
-    ComfyUI's queue, ask the proxy to force a clean stop for that prompt only;
-    the proxy still refuses if another client's job is queued.
+    Interrupt our running job and remove only its queue entry; never clear
+    another client's pending work.
     """
     try:
         queue = _get_json("/queue")
@@ -205,37 +213,24 @@ def _cancel_job(prompt_id):
         _post_json("/queue", {"delete": [prompt_id]}, timeout=30)
     except Exception:
         pass
-    try:
-        _recycle(prompt_id=prompt_id)
-    except Exception:
-        pass
 
 
-def _submit_and_wait(workflow, guard_memory=False):
+def _submit_and_wait(workflow, timeout_s=None):
     """Submit a workflow and wait for it to finish. Returns the history entry.
 
-    With guard_memory, interrupt our own job if the host drops below 1 GiB
-    available. Video phases load 15-22 GB models, and an OOM kill would take
-    the whole ComfyUI process (and the proxy's lifecycle state) with it.
+    `timeout_s` overrides the shared POLL_TIMEOUT budget for a single call
+    (an H3 video render measured 575 s end-to-end unloaded but ~22 min while
+    an LTX prompt encode competed for the CPU, far past the 900 s LTX-sized
+    default). On timeout the job is interrupted and removed from the queue,
+    so the budget must always exceed the job's own worst-case runtime.
     """
+    budget = timeout_s if timeout_s is not None else POLL_TIMEOUT
     prompt_id = _post_json("/prompt", {"prompt": workflow, "client_id": str(uuid.uuid4())})[
         "prompt_id"
     ]
-    deadline = time.monotonic() + POLL_TIMEOUT
+    deadline = time.monotonic() + budget
     try:
         while time.monotonic() < deadline:
-            if guard_memory:
-                available = _mem_available_mb()
-                if available is not None and available < 1024:
-                    try:
-                        queue = _get_json("/queue")
-                    except Exception:
-                        queue = {}
-                    running = [item[1] for item in queue.get("queue_running", [])]
-                    if running == [prompt_id] and not queue.get("queue_pending"):
-                        raise RuntimeError(
-                            f"memory safety stop: only {available} MB available"
-                        )
             history = _get_json(f"/history/{prompt_id}")
             if history:
                 entry = history[prompt_id]
@@ -249,7 +244,7 @@ def _submit_and_wait(workflow, guard_memory=False):
                     raise RuntimeError(f"ComfyUI rejected the workflow: {detail[:300]}")
                 return entry
             time.sleep(3)
-        raise RuntimeError(f"timed out after {POLL_TIMEOUT}s waiting for ComfyUI")
+        raise RuntimeError(f"timed out after {budget}s waiting for ComfyUI")
     except Exception:
         _cancel_job(prompt_id)
         raise
@@ -403,7 +398,7 @@ def _ensure_conditioning(prompt, name):
         "3": {"class_type": "SaveConditioning", "inputs": {
             "conditioning": ["2", 0], "filename_prefix": prefix}},
     }
-    _submit_and_wait(graph, guard_memory=True)
+    _submit_and_wait(graph)
     matches = sorted(
         glob.glob(os.path.join(OUTPUT_DIR, prefix + "_*.safetensors")),
         key=os.path.getmtime,
@@ -421,28 +416,6 @@ def _ensure_conditioning(prompt, name):
         except OSError:
             pass
     return True
-
-
-def _recycle(prompt_id=None):
-    """Ask the lifecycle proxy for a clean ComfyUI process between passes.
-
-    /free unloads VRAM but leaves host RAM in the process, and the 21.5 GB DiT
-    cannot load after the 12.8 GB text encoder. The proxy owns start/stop; this
-    server never talks to Docker or Portainer.
-
-    With prompt_id, the proxy may stop a queue that contains only that prompt;
-    this is the recovery path for a job that wedged during model loading.
-    """
-    payload = {"prompt_id": prompt_id} if prompt_id else {}
-    try:
-        result = _post_json("/recycle", payload, timeout=180)
-    except RuntimeError as exc:
-        raise RuntimeError(
-            "cannot recycle ComfyUI between passes (another job may be running): "
-            f"{exc}"
-        ) from exc
-    if result.get("comfyui") != "down":
-        raise RuntimeError(f"recycle did not stop ComfyUI: {result}")
 
 
 def _video_graph(prompt, width, height, frames, gen_seed, conditioning_name, staged,
@@ -656,11 +629,6 @@ def _generate_video(prompt, staged, width, height, frames, gen_seed, label,
     run_id = f"ltx25_mcp_{uuid.uuid4().hex[:10]}"
     stem = f"{run_id}_{width}x{height}_{frames}f"
     conditioning = _conditioning_name(prompt)
-    if not _conditioning_cached(conditioning):
-        # A previous video process still holds the DiT in host RAM. Stop it
-        # before loading the 12.8 GB text encoder; /free alone does not return
-        # that memory.
-        _recycle()
     encoded = _ensure_conditioning(prompt, conditioning)
     note = (
         f"LTX-2.5 {label} {width}x{height}, {frames} frames at 24 fps "
@@ -673,7 +641,6 @@ def _generate_video(prompt, staged, width, height, frames, gen_seed, label,
             f"(strength {strength:g})"
         )
     note += "."
-    _recycle()
 
     image_name = _upload_image_file(image_path) if image_path else None
 
@@ -684,7 +651,7 @@ def _generate_video(prompt, staged, width, height, frames, gen_seed, label,
         )
         graph["12"]["inputs"]["filename_prefix"] = f"{VIDEO_PREFIX}/{stem}"
         _add_poster(graph, f"{VIDEO_PREFIX}/{stem}_poster")
-        entry = _submit_and_wait(graph, guard_memory=True)
+        entry = _submit_and_wait(graph)
         return _video_result(entry, note)
 
     graph = _video_graph(
@@ -694,27 +661,24 @@ def _generate_video(prompt, staged, width, height, frames, gen_seed, label,
     prefix = f"{VIDEO_PREFIX}/staged/{run_id}"
     graph["30"] = _save_latent(["19", 0], prefix + "_base_video")
     graph["31"] = _save_latent(["19", 1], prefix + "_base_audio")
-    entry = _submit_and_wait(_ancestors(graph, ["30", "31"]), guard_memory=True)
+    entry = _submit_and_wait(_ancestors(graph, ["30", "31"]))
     video = _copy_latent(entry, "30", run_id, "base_video")
     audio = _copy_latent(entry, "31", run_id, "base_audio")
-    _recycle()
 
     graph["28"] = _load_latent(video)
     graph["22"]["inputs"]["samples"] = ["28", 0]
     graph["30"] = _save_latent(["22", 0], prefix + "_upscaled_video")
-    entry = _submit_and_wait(_ancestors(graph, ["30"]), guard_memory=True)
+    entry = _submit_and_wait(_ancestors(graph, ["30"]))
     upscaled = _copy_latent(entry, "30", run_id, "upscaled_video")
-    _recycle()
 
     graph["22"] = _load_latent(upscaled)
     graph["28"] = _load_latent(audio)
     graph["23"]["inputs"]["audio_latent"] = ["28", 0]
     graph["30"] = _save_latent(["27", 0], prefix + "_refined_video")
     graph["31"] = _save_latent(["27", 1], prefix + "_refined_audio")
-    entry = _submit_and_wait(_ancestors(graph, ["30", "31"]), guard_memory=True)
+    entry = _submit_and_wait(_ancestors(graph, ["30", "31"]))
     refined_video = _copy_latent(entry, "30", run_id, "refined_video")
     refined_audio = _copy_latent(entry, "31", run_id, "refined_audio")
-    _recycle()
 
     graph["28"] = _load_latent(refined_video)
     graph["29"] = _load_latent(refined_audio)
@@ -722,10 +686,129 @@ def _generate_video(prompt, staged, width, height, frames, gen_seed, label,
     graph["20"]["inputs"]["samples"] = ["29", 0]
     graph["12"]["inputs"]["filename_prefix"] = f"{VIDEO_PREFIX}/{stem}"
     _add_poster(graph, f"{VIDEO_PREFIX}/{stem}_poster")
-    entry = _submit_and_wait(_ancestors(graph, ["12", "41"]), guard_memory=True)
+    entry = _submit_and_wait(_ancestors(graph, ["12", "41"]))
     result = _video_result(entry, note)
     _cleanup_latents(run_id)
     return result
+
+
+# ---------------------------------------------------------------- H3 ops
+
+
+def _h3_conditioning_node(workflow):
+    """The MiniMaxH3 conditioning node of an H3 graph (image or video)."""
+    for cls in ("MiniMaxH3ImageConditioning", "MiniMaxH3ImageToVideo"):
+        try:
+            return _node_by_class(workflow, cls)[1]
+        except RuntimeError:
+            continue
+    raise RuntimeError("workflow has no MiniMaxH3 conditioning node")
+
+
+def _h3_graph(workflow_path, prompt, gen_seed, image_name=None,
+              width=0, height=0, frames=None):
+    """Build an H3 graph: patch prompt, seed, size, and the optional image.
+
+    Image graphs carry the seed in KSampler and take explicit width/height
+    (0 keeps the template's automatic sizing); video graphs seed RandomNoise
+    and take width/height/length. The 6-step (image) and 4-step turbo (video)
+    schedules stay fixed by the templates.
+    """
+    workflow = _load_workflow(workflow_path)
+    cond = _h3_conditioning_node(workflow)
+    cond["inputs"]["prompt"] = prompt
+    if width:
+        cond["inputs"]["width"] = width
+    if height:
+        cond["inputs"]["height"] = height
+    if frames is not None:
+        cond["inputs"]["length"] = frames
+    for node in workflow.values():
+        cls = node.get("class_type")
+        if cls == "RandomNoise":
+            node["inputs"]["noise_seed"] = gen_seed
+        elif cls == "KSampler":
+            node["inputs"]["seed"] = gen_seed
+    if image_name:
+        load_nodes = _load_image_nodes(workflow)
+        if not load_nodes:
+            raise RuntimeError("workflow has no LoadImage node")
+        workflow[load_nodes[0]]["inputs"]["image"] = image_name
+    return workflow
+
+
+def _h3_video_frames(seconds):
+    """Frame count at 24 fps, rounded to a multiple of 4 (validated 24..192)."""
+    return max(24, min(192, round(seconds * 24 / 4) * 4))
+
+
+def _h3_video_dimensions(width, height):
+    """The turbo LoRA is 768p-calibrated; validated at 1344x768."""
+    for edge, name in ((width, "width"), (height, "height")):
+        if edge % 32 or not 384 <= edge <= 1344:
+            raise RuntimeError(f"{name} must be 384..1344 and divisible by 32")
+    if min(width, height) > 768:
+        raise RuntimeError(
+            "the 768p turbo LoRA caps H3 video at 768 on the short edge "
+            "(validated 1344x768)"
+        )
+    return width, height
+
+
+def _h3_video_result(entry, video_node, poster_node, note):
+    """Shape an H3 SaveVideo result like the LTX one. SaveVideo serializes
+    under the 'images' key on the pinned build (comfy_api/latest/_ui.py:
+    PreviewVideo.as_dict -> {"images": [...]}), the same key the LTX
+    _video_result reads."""
+    output = entry.get("outputs", {}).get(video_node, {})
+    items = output.get("images") or []
+    if not items:
+        raise RuntimeError("job finished but produced no video")
+    video = next(
+        (item for item in items
+         if str(item.get("filename", "")).lower().endswith((".mp4", ".webm", ".mkv"))),
+        items[0],
+    )
+    poster = entry.get("outputs", {}).get(poster_node, {}).get("images") or []
+    poster = poster[0] if poster else None
+    return {
+        "video": os.path.join(OUTPUT_DIR, video.get("subfolder", ""), video["filename"]),
+        "video_host": _host_path(video),
+        "video_url": _media_url(video),
+        "poster": (
+            os.path.join(OUTPUT_DIR, poster.get("subfolder", ""), poster["filename"])
+            if poster else None
+        ),
+        "poster_host": _host_path(poster) if poster else None,
+        "note": note,
+    }
+
+
+def _h3_run_video(workflow_path, prompt, width, height, frames, gen_seed,
+                  label, image_path=None):
+    run_id = f"h3_{uuid.uuid4().hex[:10]}"
+    image_name = None
+    if image_path:
+        image_name = _upload_image_file(image_path)
+    workflow = _h3_graph(
+        workflow_path, prompt, gen_seed, image_name=image_name,
+        width=width, height=height, frames=frames,
+    )
+    save_id, save = _node_by_class(workflow, "SaveVideo")
+    save["inputs"]["filename_prefix"] = f"{VIDEO_PREFIX}/h3/{run_id}_{label}"
+    poster_id, poster = _node_by_class(workflow, "SaveImage")
+    poster["inputs"]["filename_prefix"] = f"{VIDEO_PREFIX}/h3/{run_id}_{label}_poster"
+    note = (
+        f"MiniMax H3 {label} {width}x{height}, {frames} frames at 24 fps "
+        f"({frames / 24:.1f} s); seed {gen_seed}; photoreal with native stereo "
+        "audio. The 32B text encoder runs on the CPU, so expect ~10 minutes "
+        "(~22 min with a CPU-bound job competing, e.g. an LTX prompt encode)."
+    )
+    # 2400 s covers the measured ~10 min render (575 s end-to-end, cold start
+    # included) with headroom for CPU contention and queue wait; the shared
+    # 900 s budget would interrupt the render under load.
+    entry = _submit_and_wait(workflow, timeout_s=2400)
+    return _format_video_result(_h3_video_result(entry, save_id, poster_id, note))
 
 
 # ---------------------------------------------------------------- tools
@@ -934,13 +1017,12 @@ def generate_video(
         refinement steps, HQ VAE decode; 1024x1024 by default, or the
         official 1280x704 with size=1280 and aspect_ratio="16:9".
 
-    The text encoder (Gemma 4, ~12.8 GB) and the video DiT (~21.5 GB) cannot
-    share 31 GB of host RAM, so this tool encodes the prompt first, asks the
-    lifecycle proxy to recycle the ComfyUI process, then generates. Encoded
+    The prompt is encoded once and the video is generated in one warm process:
+    with 64 GB of host RAM the text encoder and the video DiT stay resident, so
+    there are no container recycles or cold starts between phases. Encoded
     prompts are cached in `models/embeddings`, so repeating a prompt skips the
-    encoder (~1 minute saved). `quality='final'` recycles between its four
-    phases; expect roughly 5-6 minutes including cold starts for short clips,
-    and 6-8 minutes at 10 s.
+    encoder (~1 minute saved). `quality='final'` still runs its four staged
+    passes back to back.
 
     `aspect_ratio` is '1:1' (compatible square default), '16:9' (landscape),
     or '9:16' (portrait). `size` is the longest edge: default 512 draft or
@@ -1135,6 +1217,181 @@ def generate_gif(
                     _inline_still(result["poster"])]
         with open(gif_path, "rb") as fh:
             return [text, Image(data=fh.read(), format="gif")]
+    finally:
+        _VIDEO_LOCK.release()
+
+
+# ---------------------------------------------------------------- H3 tools
+
+
+@server.tool()
+def h3_image(
+    prompt: str,
+    width: int = 0,
+    height: int = 0,
+    seed: int | None = None,
+) -> list:
+    """Generate a photoreal image from text with MiniMax H3-Image.
+
+    H3-Image is the photoreal specialty engine: one 33B w4a8 DiT on a 6-step
+    distilled schedule, cfg 1 (no negative prompt — put everything in the
+    prompt). Output is RGB with NO alpha channel: MiniMax documents transparent
+    backgrounds as unsupported, so for sprites and transparent game assets use
+    generate_image (Qwen-Image-2.1), which produces native RGBA.
+
+    `width`/`height` default to 0 = the model's native 2048x2048 (~4 MP, the
+    recommended size for this GPU; 2-4 min). They must be given together, as
+    multiples of 32, up to 4096x4096 (~16 MP, the model's native strength —
+    expect a long run on this card). The 32B text encoder runs on the CPU for
+    host-RAM stability, which makes the first pass noticeably slower than
+    Qwen's.
+
+    Returns the saved file path(s) and the image itself.
+    """
+    if (width == 0) != (height == 0):
+        raise RuntimeError(
+            "width and height must be given together "
+            "(or both 0 for the native 2048x2048)"
+        )
+    for edge, name in ((width, "width"), (height, "height")):
+        if edge and (edge % 32 or not 256 <= edge <= 4096):
+            raise RuntimeError(f"{name} must be 256..4096 and divisible by 32")
+    gen_seed = seed if seed is not None else random.randint(1, 2**31)
+    if not _VIDEO_LOCK.acquire(blocking=False):
+        raise RuntimeError("another generation is already running; wait for it to finish")
+    try:
+        workflow = _h3_graph(H3_T2I_WORKFLOW, prompt, gen_seed,
+                            width=width, height=height)
+        save_id, save = _node_by_class(workflow, "SaveImage")
+        save["inputs"]["filename_prefix"] = (
+            f"{VIDEO_PREFIX}/h3/{uuid.uuid4().hex[:10]}_t2i"
+        )
+        entry = _submit_and_wait(workflow)
+        size = f"{width}x{height}" if width else "native 2048x2048"
+        note = f"Generated H3-Image {size} (6-step distilled; seed {gen_seed})."
+        return _image_result(_collect_images(entry, save_id), note)
+    finally:
+        _VIDEO_LOCK.release()
+
+
+@server.tool()
+def h3_edit_image(
+    image_path: str,
+    prompt: str,
+    seed: int | None = None,
+) -> list:
+    """Edit a local image with a natural-language instruction using MiniMax
+    H3-Image.
+
+    `image_path` is a path on this host (read by the server and uploaded to
+    ComfyUI). Address the image as `<Picture 1>` in the prompt — that is
+    H3's editing convention (e.g. "Edit <Picture 1>: replace the sleeping cat
+    with a corgi wearing headphones, keep everything else unchanged"). The
+    output follows the input image's resolution; output is RGB (no alpha).
+
+    Returns the saved result path(s) and the image. Uses the same warm
+    ComfyUI process as the other tools; the GPU is single-tenant.
+    """
+    image_path = _local_image_path(image_path)
+    if not os.path.isfile(image_path):
+        raise RuntimeError(f"no such file: {image_path}")
+    gen_seed = seed if seed is not None else random.randint(1, 2**31)
+    if not _VIDEO_LOCK.acquire(blocking=False):
+        raise RuntimeError("another generation is already running; wait for it to finish")
+    try:
+        image_name = _upload_image_file(image_path)
+        workflow = _h3_graph(H3_EDIT_WORKFLOW, prompt, gen_seed,
+                             image_name=image_name)
+        save_id, save = _node_by_class(workflow, "SaveImage")
+        save["inputs"]["filename_prefix"] = (
+            f"{VIDEO_PREFIX}/h3/{uuid.uuid4().hex[:10]}_edit"
+        )
+        entry = _submit_and_wait(workflow)
+        note = (
+            f"Edited {os.path.basename(image_path)} with H3-Image "
+            f"(6-step distilled; seed {gen_seed})."
+        )
+        return _image_result(_collect_images(entry, save_id), note)
+    finally:
+        _VIDEO_LOCK.release()
+
+
+@server.tool()
+def h3_video(
+    prompt: str,
+    seconds: float = 8.0,
+    width: int = 1344,
+    height: int = 768,
+    seed: int | None = None,
+) -> list:
+    """Generate a photoreal video clip from text with MiniMax H3.
+
+    H3 won the local A/B against LTX-2.5 on prompt adherence and visual
+    quality for photoreal prompts, and generates native stereo audio
+    (describe the sound in the prompt). Defaults are the validated
+    1344x768 at 8 s (192 frames @ 24 fps, 4-step turbo). `seconds` is 1..8,
+    rounded to a multiple of 4 frames; width/height must be multiples of 32,
+    each edge 384..1344, with the short edge at most 768 (the turbo LoRA is
+    768p-calibrated).
+
+    Slow by design on this GPU: the 32B text encoder runs on the CPU for
+    host-RAM stability, so expect ~10 minutes for an 8 s clip (~22 min
+    with a CPU-bound job competing, e.g. an LTX prompt encode); the tool
+    waits up to 40 minutes before interrupting. The GPU is single-tenant,
+    so a video job blocks image generation until it finishes.
+
+    Returns the MP4 path and a poster frame.
+    """
+    if not 1.0 <= seconds <= 8.0:
+        raise RuntimeError("seconds must be between 1.0 and 8.0")
+    _h3_video_dimensions(width, height)
+    frames = _h3_video_frames(seconds)
+    gen_seed = seed if seed is not None else random.randint(1, 2**31)
+    if not _VIDEO_LOCK.acquire(blocking=False):
+        raise RuntimeError("another generation is already running; wait for it to finish")
+    try:
+        return _h3_run_video(
+            H3_T2V_WORKFLOW, prompt, width, height, frames, gen_seed, "t2v"
+        )
+    finally:
+        _VIDEO_LOCK.release()
+
+
+@server.tool()
+def h3_i2v(
+    image_path: str,
+    prompt: str,
+    seconds: float = 5.0,
+    width: int = 1344,
+    height: int = 768,
+    seed: int | None = None,
+) -> list:
+    """Animate a still image with MiniMax H3 (first-frame image-to-video).
+
+    `image_path` is a path this server can read; the image becomes the first
+    frame and `prompt` describes the motion, camera, and sound (H3 generates
+    native stereo audio). Uses the same photoreal pipeline and constraints as
+    h3_video: `seconds` 1..8 (default 5), width/height multiples of 32 with
+    the short edge at most 768, ~10 minutes for an 8 s clip on this GPU
+    (~22 min under CPU contention).
+
+    Returns the MP4 path and a poster frame.
+    """
+    image_path = _local_image_path(image_path)
+    if not os.path.isfile(image_path):
+        raise RuntimeError(f"no such file: {image_path}")
+    if not 1.0 <= seconds <= 8.0:
+        raise RuntimeError("seconds must be between 1.0 and 8.0")
+    _h3_video_dimensions(width, height)
+    frames = _h3_video_frames(seconds)
+    gen_seed = seed if seed is not None else random.randint(1, 2**31)
+    if not _VIDEO_LOCK.acquire(blocking=False):
+        raise RuntimeError("another generation is already running; wait for it to finish")
+    try:
+        return _h3_run_video(
+            H3_I2V_WORKFLOW, prompt, width, height, frames, gen_seed, "i2v",
+            image_path=image_path,
+        )
     finally:
         _VIDEO_LOCK.release()
 

@@ -29,7 +29,7 @@ from PIL import Image
 
 log = logging.getLogger("chatgpt-images")
 MODEL = "chatgpt-image"
-UPSTREAM_MODEL = "chatgpt-gpt-6.1-sol"
+UPSTREAM_MODEL = "chatgpt-gpt-6.2-sol"
 IMAGE_TOOL_MODEL = "gpt-image-2.5-sunburst"
 DEFAULT_QUALITY = "high"
 MAX_BODY = 16 * 1024

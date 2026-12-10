@@ -115,12 +115,12 @@ Refresh the ComfyUI browser tab after adding a model. A container restart is not
 ### Qwen-Image-2.1-Turbo (active, int8)
 
 7B MMDiT with native 2K output, RGBA/alpha, generation and editing in one
-checkpoint, and up to 10 reference images. ComfyUI gained native support on
-2026-09-20, so the image is pinned to that master commit via `COMFYUI_REF` in
-`compose.yml`. The 16 GB card cannot hold the quantized UNet (~6.9 GB) and the
-8B text encoder (~9.0 GB) resident at once, so ComfyUI runs with
-`--disable-smart-memory` (set in `compose.yml`); without it the VAE decode OOMs
-at the end of a run.
+checkpoint, and up to 10 reference images. The image is pinned to a master
+commit via `COMFYUI_REF` in `compose.yml` (2026-12-07: MiniMax H3 + H3-Image
+support, template pack 0.11.127). The 16 GB card cannot hold the quantized
+UNet (~6.9 GB) and the 8B text encoder (~9.0 GB) resident at once; with
+64 GiB of host RAM, ComfyUI's default smart memory keeps models cached and
+offloads between stages as needed.
 
 Download the active Turbo set:
 
@@ -135,11 +135,11 @@ hf download Comfy-Org/Qwen-Image-2.1 \
 That writes to `models/diffusion_models/`, `models/text_encoders/`, and
 `models/vae/`. The int8 `_convrot` weights load natively on ROCm/gfx1200.
 
-Keep the int8 UNet on this 31 GiB RAM / 16 GB VRAM host. Earlier bf16 base-UNet
-tests (~14.2 GB plus the ~9 GB text encoder) hit host-memory pressure and died
-mid-load with pinned memory enabled. The current configuration disables pinned
-memory, but a bf16 upgrade has not been validated and is not the supported
-default. Host RAM matters as well as VRAM. `compose.yml` deliberately does not set
+Keep the int8 UNet on this 16 GB VRAM host. The earlier bf16 base-UNet
+(~14.2 GB plus the ~9 GB text encoder) exceeded the old 31 GiB machine's host
+RAM and was never revalidated; with 64 GiB a bf16 retry is plausible but
+untested, and int8 remains the supported default. `compose.yml` deliberately
+does not set
 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments`: it is a no-op on ROCm (the
 runtime logs `expandable_segments not supported on this platform`).
 
@@ -190,8 +190,6 @@ also avoids its additional model load and autoregressive generation cost.
 
 Previously downloaded PE checkpoints and custom-node files remain on disk but
 are not used by these workflows. They are not required for a fresh deployment.
-The existing conservative memory flags remain unchanged for stability on this
-31 GB RAM / 16 GB VRAM machine.
 
 #### Speed flags (historical backend comparison)
 
@@ -210,14 +208,16 @@ Turbo end-to-end timings. The 8-step column is directly measured and the
 | `--use-ck-attention --enable-triton-backend` | 12.2 s | **28.5 s** (measured) |
 
 `--fast` (comfy compiler) was measured to give no gain and adds a slow first
-run, so it is not used. `--disable-smart-memory` is retained (see above); cold
-starts are slower while models load from disk. The
-attention timings above use the `w4a8` text encoder; with the int8 encoder add
-roughly 14 s at 25 steps.
+run, so it is not used. The attention timings above use the `w4a8` text
+encoder; with the int8 encoder add roughly 14 s at 25 steps.
 
-`--disable-pinned-memory --cache-none` remain conservative host-memory/cache
-settings. They avoid page-locked host allocations and retained node outputs;
-they were not retuned after PE removal. Historical measured Turbo timings are in
+`--disable-smart-memory --disable-pinned-memory` are back on as the permanent
+configuration (user decision 2026-12-08): the int8_convrot MiniMax H3 32B text
+encoder runs on GPU only with both of them (measured T2I with that encoder:
+108.3 s, no swap growth; with smart memory on, 126.1 s and a 15 GiB swap spike).
+`--cache-none` stays off, so node-result caching is on. The trade-off: with
+smart memory off, Qwen repeat runs pay a model reload each generation.
+Historical measured Turbo timings are in
 `../comfyui-mcp/README.md` (about 60 s for warm 2K generation and 90 s for a
 single-reference 1024 edit, varying with the prompt and model reloads). Editing
 now defaults to 1536; timings for that budget have not yet been measured.
@@ -259,17 +259,16 @@ MCP server (`../comfyui-mcp/`) exposes:
 - `generate_gif(prompt, ...)` — 384×384 render, 360 px / 8 fps / 128-color
   looping GIF for chat.
 
-Video needs a clean process between the text encoder and the video DiT; the
-lifecycle proxy's `POST /recycle` does that. `/free` alone is not enough on
-this 31 GB host. The MCP calls `/recycle` automatically; standalone scripts
-should use it instead of `docker stop`.
+Video runs in one warm process: with 64 GiB of host RAM the text encoder and
+the video DiT stay resident, so no container restart is needed between them.
 
 Measured: draft 512×512 at 4 s ~2 min; 6 s I2V draft 512×288 165.7 s and
 final 1024×576 333.1 s; GIF 60.8 s cached. A 10 s final at 1024×576 takes
 ~6 min; the official 1280×704 geometry takes ~7 min (430.7 s, 15.60 GiB peak
-VRAM, 3977 MiB free host RAM). The first call after idle also pays the
-~1 minute cold start. See `../comfyui-mcp/README.md` for the full tool and
-wiring docs.
+VRAM). These numbers were measured with the old per-phase recycling; without
+it the staged passes should come out faster. The first call after idle still
+pays the ~1 minute cold start. See `../comfyui-mcp/README.md` for the full
+tool and wiring docs.
 
 The pipeline follows the official LTX-2.5 template (euler_ancestral, 8-step
 base, ×2 upscale, 3-step refine, CFG 1/1, HQ VAE, 512/64/64/16 tiled
@@ -387,8 +386,8 @@ Test a stock workflow with a standard checkpoint before adding custom nodes or a
 - Use batch size `1`.
 - Reduce image size before enabling low-VRAM mode.
 - Stop local llama.cpp or other GPU consumers; cloud-only Ollama is not a GPU tenant.
-- `--disable-pinned-memory` is already enabled. Consider `--lowvram` only if
-  normal operation genuinely runs out of VRAM; it trades speed for lower memory use.
+- Consider `--lowvram` only if normal operation genuinely runs out of VRAM; it
+  trades speed for lower memory use.
 
 ### Workflow does not run from Open WebUI
 

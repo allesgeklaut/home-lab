@@ -81,14 +81,13 @@ class VideoTests(unittest.TestCase):
                         if isinstance(value, list) and len(value) == 2:
                             self.assertIn(value[0], graph)
 
-    def test_phase_output_paths_and_recycle_order(self):
+    def test_phase_output_paths(self):
         for staged in (False, True):
             with self.subTest(staged=staged):
                 ns = self.ns
                 events, phases = [], []
                 ns["_conditioning_cached"] = lambda _: False
                 ns["_ensure_conditioning"] = lambda *_: events.append("encode") or True
-                ns["_recycle"] = lambda: events.append("recycle")
                 ns["_upload_image_file"] = lambda _: "source.png"
                 ns["_copy_latent"] = lambda entry, node, run, label: f"{run}_{label}.latent"
                 ns["_cleanup_latents"] = Mock()
@@ -102,9 +101,9 @@ class VideoTests(unittest.TestCase):
                 ns["_submit_and_wait"] = submit
                 ns["_generate_video"]("test", staged, 1024, 1024, 49, 123, "final",
                                       image_path="/input/source.png")
-                expected = ["recycle", "encode", "recycle", "render"]
+                expected = ["encode", "render"]
                 if staged:
-                    expected += ["recycle", "render"] * 3
+                    expected += ["render"] * 3
                     ns["_cleanup_latents"].assert_called_once()
                 self.assertEqual(events, expected)
                 self.assertEqual(len(phases), 4 if staged else 1)
@@ -151,12 +150,10 @@ class VideoTests(unittest.TestCase):
             calls = []
             self.ns["_get_json"] = lambda _: {"queue_running": [[0, running]]}
             self.ns["_post_json"] = lambda path, body, **kw: calls.append((path, body))
-            self.ns["_recycle"] = Mock()
             self.ns["_cancel_job"]("mine")
             self.assertIn(("/queue", {"delete": ["mine"]}), calls)
             self.assertEqual(("/interrupt", {}) in calls, running == "mine")
             self.assertFalse(any(body.get("clear") for _, body in calls))
-            self.ns["_recycle"].assert_called_once_with(prompt_id="mine")
 
     def test_large_inline_preview_is_bounded_and_preserves_alpha_and_original(self):
         from PIL import Image

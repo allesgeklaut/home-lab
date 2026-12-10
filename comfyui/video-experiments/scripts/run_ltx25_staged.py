@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Run native LTX refinement in isolated processes to avoid model overlap.
+"""Run native LTX refinement in phases inside one warm process.
 
 Each boundary uses native SaveLatent / LoadLatent, with video and audio saved
 separately. No reference image, custom node, or Python package is required.
+The phases run back to back without container recycles or cold starts, like
+the staged MCP pipeline; a stopped backend is cold-started by the proxy on the
+phase's POST /prompt.
 """
 import argparse
 import fcntl
@@ -11,6 +14,7 @@ import shutil
 import time
 import uuid
 from datetime import datetime
+from urllib.error import HTTPError
 
 from run_video import (
     BASE, EXP, PROXY, OUTPUT_DIR, EXP_OUTPUT, http_json, patch_workflow,
@@ -35,16 +39,23 @@ def ancestors(graph, outputs):
     return selected
 
 
-def restart_idle():
+def ensure_queue_idle():
+    """Refuse to start a phase unless the queue is empty.
+
+    Nothing is recycled between phases: the warm process stays up and models
+    stay resident, matching the staged MCP pipeline. A stopped backend
+    legitimately returns 503 for /queue; the proxy cold-starts ComfyUI on the
+    phase's POST /prompt.
+    """
     try:
         q = http_json(f"{PROXY}/queue", timeout=15)
-        if q.get("queue_running") or q.get("queue_pending"):
-            raise RuntimeError("Queue busy: refusing to restart ComfyUI.")
-    except Exception:
+    except HTTPError as exc:
         # A stopped backend legitimately returns 503 for /queue.
-        if http_json(f"{PROXY}/health", timeout=15).get("comfyui") != "down":
+        if exc.code != 503 or http_json(f"{PROXY}/health", timeout=15).get("comfyui") != "down":
             raise
-    http_json(f"{PROXY}/recycle", {}, timeout=180)
+        return
+    if q.get("queue_running") or q.get("queue_pending"):
+        raise RuntimeError("Queue busy: refusing to start the next phase.")
 
 
 def run_job(graph, name, records):
@@ -61,11 +72,9 @@ def run_job(graph, name, records):
         if mem["MemAvailable"] < 1024 * 1024:
             q = http_json(f"{PROXY}/queue", timeout=15)
             if [x[1] for x in q.get("queue_running", [])] == [pid] and not q.get("queue_pending"):
+                # Interrupt only: the warm process stays up and the proxy idle
+                # timer stops the container once this script stops polling.
                 http_json(f"{PROXY}/interrupt", {}, timeout=15)
-                try:
-                    http_json(f"{PROXY}/recycle", {"prompt_id": pid}, timeout=180)
-                except Exception as exc:
-                    print(f"recycle after memory stop failed: {exc}", flush=True)
                 raise RuntimeError(f"Memory safety stop in {name}: {mem}")
         entry = http_json(f"{PROXY}/history/{pid}", timeout=60).get(pid)
         if entry:
@@ -126,7 +135,7 @@ def main():
         # Phase 1: DiT only; no video VAE or upscaler.
         graph["30"] = save_node(["19", 0], prefix + "_base_video")
         graph["31"] = save_node(["19", 1], prefix + "_base_audio")
-        restart_idle()
+        ensure_queue_idle()
         entry = run_job(ancestors(graph, ["30", "31"]), "base", records)
         video = copy_latent(entry, "30", run_id, "base_video")
         audio = copy_latent(entry, "31", run_id, "base_audio")
@@ -136,7 +145,7 @@ def main():
         graph["28"] = load_node(video)
         graph["22"]["inputs"]["samples"] = ["28", 0]
         graph["30"] = save_node(["22", 0], prefix + "_upscaled_video")
-        restart_idle()
+        ensure_queue_idle()
         entry = run_job(ancestors(graph, ["30"]), "upscale", records)
         upscaled = copy_latent(entry, "30", run_id, "upscaled_video")
         report.write_text(json.dumps({"settings": applied, "phases": records}, indent=2))
@@ -147,7 +156,7 @@ def main():
         graph["23"]["inputs"]["audio_latent"] = ["28", 0]
         graph["30"] = save_node(["27", 0], prefix + "_refined_video")
         graph["31"] = save_node(["27", 1], prefix + "_refined_audio")
-        restart_idle()
+        ensure_queue_idle()
         entry = run_job(ancestors(graph, ["30", "31"]), "refine", records)
         refined_video = copy_latent(entry, "30", run_id, "refined_video")
         refined_audio = copy_latent(entry, "31", run_id, "refined_audio")
@@ -159,7 +168,7 @@ def main():
         graph["10"]["inputs"]["samples"] = ["28", 0]
         graph["20"]["inputs"]["samples"] = ["29", 0]
         graph["12"]["inputs"]["filename_prefix"] = f"video-experiments/{run_id}"
-        restart_idle()
+        ensure_queue_idle()
         entry = run_job(ancestors(graph, ["12"]), "decode", records)
         pid = records[-1]["prompt_id"]
         item = extract_saved_video({pid: entry}, pid, "ltx")

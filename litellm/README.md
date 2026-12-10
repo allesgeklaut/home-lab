@@ -8,7 +8,7 @@ lifecycle of every GPU-holding container on the host.
 | service | role |
 |---|---|
 | **litellm** | OpenAI-compatible proxy on `:4000`. The route set lives in `config.yaml`; `GET /v1/models` lists it live. |
-| **chatgpt-images** | Docker-internal Images API shim bridging Open WebUI to a `chatgpt/` Responses route when one is configured. No host port or OAuth-token access. |
+| **chatgpt-images** | Images API shim bridging Open WebUI and opencode (loopback `:8180`) to a `chatgpt/` Responses route when one is configured. No LAN port, no OAuth-token access. |
 | **comfyui-proxy** | ComfyUI-protocol lifecycle proxy on `:8189`. Open WebUI's ComfyUI image engine points here instead of at ComfyUI. |
 
 Secrets: master key in `/opt/secrets/litellm.key`; provider credentials in
@@ -107,7 +107,7 @@ Each manager stops the other's tenants before starting its own:
 - litellm stops `EXTRA_GPU_CONTAINERS` (`comfyui`) before a llama or Strata
   cold start, and every other managed container in `MODEL_CONTAINERS`.
 - the proxy stops `GPU_CONTAINERS` (`llama-server`, `llama-companion`,
-  `llama-bolt`, `strata`, `strata-qwen4`) before starting `comfyui`.
+   `llama-bolt`, `strata`, `strata-worker`, `strata-qwen4`) before starting `comfyui`.
 
 Both call Portainer through the shared `gpu_containers.py` helpers. There is no
 shared lock — with a single user the window for two simultaneous switches is
@@ -130,14 +130,8 @@ proxy owns it.
 | `GET /object_info` | served from cache — never wakes the GPU |
 | `GET /system_stats` | proxied when running, else `{"proxy":"up","comfyui":"down"}` |
 | `GET /health` | this proxy's own health |
-| `POST /recycle` | stop ComfyUI for a clean process between model families; refuses with 409 while another request or queue item is active. With `{"prompt_id": "..."}`, a queue containing only that prompt is treated as the caller's own wedged job and may be stopped. |
 | `GET /view` | proxied while running; when stopped, serves `type=output` files from the mounted output directory (realpath-checked) so media links keep working. |
 | other `GET`s | proxied when ComfyUI is running, else `503` — except `/history`, which answers `200 {}` while cold so client liveness probes (e.g. comfy-cli's) do not wake the GPU |
-
-`/recycle` exists because `/free` unloads VRAM but leaves host RAM in the
-ComfyUI process; on this 31 GB host the text encoder and video DiT cannot
-coexist. The MCP server calls it between passes; standalone video scripts
-should do the same instead of `docker stop`.
 
 `POST /prompt` is sanitized: `LoadImage` nodes still on the sentinel
 `multi_ref_unused.png` (unfilled multi-reference slots) and their dependent

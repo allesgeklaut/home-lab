@@ -6,7 +6,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        COMFYUI_REF: 0f74f7fb9f83a78bf46188fd4fd53e6bc44c1ae8  # master 2026-09-20 (Qwen-Image-2.1 support)
+        COMFYUI_REF: 43fe2cb065644a654adbefc5d06f60b0cf098b73  # master 2026-12-07 (MiniMax H3 + H3-Image, template pack 0.11.127)
     image: local/comfyui-rocm-radeon:rocm7.2.1
     container_name: comfyui
     # Lifecycle is owned by comfyui-proxy (in the litellm stack): it starts this
@@ -14,9 +14,9 @@ services:
     # auto-restart on its own.
     restart: "no"
 
-    # 16 GB card: Qwen-Image-2.1 (7B int8 UNet + 8B text encoder) does not fit
-    # both models resident. Unload models as soon as they are unused so the VAE
-    # decode has room instead of OOMing at the end of sampling.
+    # With 64 GiB of host RAM the old conservative flags are gone: ComfyUI's
+    # smart memory keeps models cached and offloads to host RAM as needed, and
+    # node results are cached between runs again.
     command:
       - python
       - main.py
@@ -24,20 +24,24 @@ services:
       - "0.0.0.0"
       - --port
       - "8188"
-      - --disable-smart-memory
-      # Fastest attention backend on gfx1200 (see the README speed table:
-      # ~28.5 s vs ~40 s default at 1024x1024 / 25 steps with the w4a8 encoder;
-      # the int8 encoder adds ~14 s). Faster than pytorch/split/quad
-      # cross-attention. Also skip the comfy compiler (--fast): measured no
-      # gain and a slow first run.
+      # Attention: Comfy Kitchen, fastest on gfx1200 (see the README speed table:
+      # ~12.2 s vs ~14.6 s default at 1024x1024 / 8-step Turbo; triton pairs with
+      # it for the last ~0.4 s). Triton's nvfp4 GPU kernels hard-crashed the
+      # process while the H3 32B encoder ran on the GPU ("couldn't allocate input
+      # reg for constraint 'r'"); the encoder now runs with CLIPLoader
+      # device="cpu" in the H3 workflows, which bypasses that path, so triton is
+      # kept for the Qwen/LTX speedup. Revisit if any H3 GPU-path crash appears.
+      # Also skip the comfy compiler (--fast): measured no gain and a slow
+      # first run.
       - --use-ck-attention
       - --enable-triton-backend
-      # Conservative settings for 31 GiB host RAM / 16 GB VRAM, retained after
-      # PE removal. --disable-pinned-memory avoids page-locked host allocations;
-      # --cache-none skips retaining node results between runs. These favor a
-      # lower memory footprint over repeated-run caching speed.
-      - --disable-pinned-memory
-      - --cache-none
+      # Memory flags stay OFF (decision 2026-12-08, after the int8_convrot
+      # 32B-encoder path blew up host RAM 2 of 3 tries even WITH
+      # --disable-smart-memory --disable-pinned-memory; mechanism not fully
+      # diagnosed, disqualifying for a shared host). The stable H3 recipe is
+      # the nvfp4 encoder on CPU (CLIPLoader device="cpu") + w4a8/w6a8 DiTs;
+      # it never threatened host RAM across all tested modes. Qwen keeps the
+      # smart-memory model cache for fast repeat runs.
 
     user: "1000:1000"
 

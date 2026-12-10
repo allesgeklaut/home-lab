@@ -11,9 +11,13 @@ controls, rate limits, or safety refusals.
 Open WebUI (OpenAI image + edit engines)
   -> http://chatgpt-images:8180/v1/images/generations   (JSON, text-to-image)
   -> http://chatgpt-images:8180/v1/images/edits         (multipart, image edit)
-  -> http://litellm:4000/v1/responses, model chatgpt-gpt-6.1-sol
+  -> http://litellm:4000/v1/responses, model chatgpt-gpt-6.2-sol
   -> LiteLLM's native chatgpt/ provider
 ```
+
+The same shim also serves opencode on the host through the loopback binding
+(`127.0.0.1:8180`, `compose.yml`): OpenCode's `generate_image` targets the
+custom provider `chatgpt-images/chatgpt-image` with the same gateway key.
 
 The image tool is pinned to **`gpt-image-2.5-sunburst`** (the quality-focused
 GPT Image model) at reasoning effort low; the default `quality` is **high**
@@ -48,9 +52,9 @@ upstream. Re-enabling it, in order:
    shim's hardcoded upstream exactly:
 
    ```yaml
-   - model_name: chatgpt-gpt-6.1-sol
+   - model_name: chatgpt-gpt-6.2-sol
      litellm_params:
-       model: chatgpt/gpt-6.1-sol
+       model: chatgpt/gpt-6.2-sol
      model_info:
        mode: responses
    ```

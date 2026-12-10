@@ -166,6 +166,7 @@ class LlamaCppIdleManager(CustomLogger):
                 # metrics probe (a backend that does not serve /metrics
                 # anonymously, e.g. Strata).
                 "metrics_key_env": cfg.get("metrics_key_env"),
+                "switch_group": cfg.get("switch_group"),
             }
             self.models[model] = entry
             self.lookup[model] = entry
@@ -243,6 +244,7 @@ class LlamaCppIdleManager(CustomLogger):
         if not tracked or token not in tracked:
             return False
         tracked.pop(token, None)
+        self.last_request_time[container] = time.time()
         self._log(
             f"released {container} token={self._short(token)} "
             f"active={len(tracked)} reason={reason}"
@@ -277,6 +279,15 @@ class LlamaCppIdleManager(CustomLogger):
 
     def _touch(self, data):
         if not isinstance(data, Mapping):
+            return
+        token = self._token_from(data)
+        if token:
+            # The two Strata deployments report the same upstream model ID.
+            # Use the registered token, even if LiteLLM rewrites the model ID.
+            for container, tracked in self.in_flight.items():
+                if token in tracked:
+                    self.last_request_time[container] = time.time()
+                    break
             return
         cfg = self._resolve(data.get("model"))
         if cfg:
@@ -611,6 +622,21 @@ class LlamaCppIdleManager(CustomLogger):
                 running = await self.portainer.is_running(container)
                 if not running:
                     self._health_confirmed.discard(container)
+                    # Switching between the two Flash-Next profiles must not
+                    # interrupt an interactive or worker request mid-stream.
+                    switch_group = cfg["switch_group"]
+                    if switch_group:
+                        for peer in self.models.values():
+                            other = peer["container"]
+                            if other == container or peer["switch_group"] != switch_group:
+                                continue
+                            if not await self.portainer.is_running(other):
+                                continue
+                            if self.in_flight.get(other) or await self._probe_backend_idle(peer) != "idle":
+                                raise HTTPException(
+                                    status_code=503,
+                                    detail=f"Cannot switch to {container}: {other} is not idle; retry shortly",
+                                )
                     # make room: stop every other group container and every
                     # extra GPU tenant (e.g. comfyui) first. If one refuses to
                     # exit, do NOT start on top of it (they would fight over

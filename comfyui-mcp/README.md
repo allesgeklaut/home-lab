@@ -2,14 +2,13 @@
 
 Shared Streamable-HTTP MCP server for the local ComfyUI stack. One container
 serves opencode (over the tailnet) and Open WebUI (over the Docker network), and
-exposes image generation/editing, LTX-2.5 video, first-frame image-to-video, and
-a chat-sized GIF preset.
+exposes image generation/editing, LTX-2.5 video, first-frame image-to-video, a
+chat-sized GIF preset, and the MiniMax H3 photoreal image/video routes.
 
 It talks to the **comfyui-proxy** in the litellm stack rather than to ComfyUI
 directly, so the on-demand lifecycle is handled for it: every mutating request
 wakes the `comfyui` container, and the proxy stops it again when idle. The proxy
-also owns `/recycle` (clean process between model families) and `/view` (serves
-saved output files while ComfyUI is stopped).
+also owns `/view` (serves saved output files while ComfyUI is stopped).
 
 ## Tools
 
@@ -21,6 +20,10 @@ saved output files while ComfyUI is stopped).
 | `generate_video(prompt, quality="draft", size=None, seconds=None, seed=None, aspect_ratio="1:1")` | LTX-2.5 clip up to 10 s: 512-long-edge single pass (`draft`) or staged 1024 (`final`). |
 | `generate_video_from_image(image_path, prompt, quality="draft", size=None, seconds=None, strength=0.7, seed=None, aspect_ratio="1:1")` | first-frame image-to-video with LTX-2.5, up to 10 s; same draft/final pipelines as `generate_video`. |
 | `generate_gif(prompt, size=384, seconds=1.0, width=360, fps=8, colors=128, seed=None)` | meme/reaction preset: LTX render, then a small looping GIF returned inline. |
+| `h3_image(prompt, width=0, height=0, seed=None)` | MiniMax H3-Image t2i: photoreal, RGB only (no alpha), 6-step distilled; `0/0` = native 2048×2048, up to 4096². |
+| `h3_edit_image(image_path, prompt, seed=None)` | MiniMax H3-Image instruction edit; address the image as `<Picture 1>`. |
+| `h3_video(prompt, seconds=8.0, width=1344, height=768, seed=None)` | MiniMax H3 t2v: photoreal with native stereo audio; 4-step turbo, ~10–25 min for 8 s (CPU-contention dependent). |
+| `h3_i2v(image_path, prompt, seconds=5.0, width=1344, height=768, seed=None)` | MiniMax H3 first-frame image-to-video; same pipeline and constraints as `h3_video`. |
 
 The image tools return the saved path(s) under the ComfyUI output directory
 **and** the image itself as MCP image content, so the agent can see the result.
@@ -54,6 +57,37 @@ clips offload more layers rather than fitting more activations. The 10 s
 ceiling is our own cap, not a model limit (LTX's duration head defaults to
 20 s), but nothing here has been validated beyond 241 frames.
 
+### MiniMax H3 routes
+
+The `h3_*` tools are the photoreal specialists, added after the Dec 2026 A/B:
+H3-Image beat nothing on alpha (Qwen owns sprites/transparent assets — H3
+output is RGB, and MiniMax documents transparent backgrounds as unsupported)
+but is the stronger photoreal stills engine up to ~16 MP; H3 video beat
+LTX-2.5 decisively on prompt adherence and visual quality for photoreal
+prompts, and generates native stereo audio. LTX stays the default for
+stylized/animation looks and its staged refinement chain.
+
+Constraints and behavior:
+
+- The 32B text encoder runs **on the CPU** (`CLIPLoader device="cpu"`, nvfp4
+  weights) in every H3 template: the GPU int8_convrot path destabilized host
+  RAM, and triton's nvfp4 kernels crashed the process while the encoder ran
+  on the GPU. The CPU recipe held host RAM flat (~38/64 GiB peak) across all
+  tested modes. The offline tests pin `device="cpu"` so a template edit
+  cannot silently regress to the unstable path.
+- `h3_video`/`h3_i2v`: `seconds` 1..8 rounded to a multiple of 4 frames
+  (24..192 at 24 fps); width/height multiples of 32, each edge 384..1344,
+  short edge ≤ 768 (the turbo LoRA is 768p-calibrated; validated at
+  1344×768). Expect ~10 min for an 8 s clip unloaded, ~22 min with a CPU-bound
+  job competing (an LTX prompt encode doubled it in testing); these two tools
+  wait up to 40 minutes (2400 s) before interrupting, instead of the shared
+  900 s poll budget the LTX-sized jobs use.
+- `h3_image`: `width`/`height` must be given together; 0/0 (default) =
+  native 2048×2048 (~4 MP, 2–4 min); explicit sizes are multiples of 32
+  up to 4096² (~16 MP — slow here).
+- H3 outputs land under **`output/mcp-video/h3/`**; videos return the MP4
+  path plus a poster frame, like the LTX tools.
+
 ### Configuration vs the official template
 
 The pipeline follows the official LTX-2.5 template: euler_ancestral, an 8-step
@@ -64,10 +98,9 @@ source resize to a 1536 longer edge (lanczos), `LTXVPreprocess` compression 18,
 HQ VAE for both encoding and decoding. Only these deviations remain:
 
 - Conditioning is encoded once and cached, then loaded with
-  `ConditioningLoader`. The 12.8 GB text encoder and 21.5 GB DiT cannot share
-  host RAM.
-- Each phase runs as a pruned graph with a `/recycle` between phases, for the
-  same reason.
+  `ConditioningLoader`, so repeating a prompt skips the encoder.
+- Each phase runs as a pruned graph with the latents saved to disk between
+  passes.
 - Renders are limited to ~1 MP, the largest size validated here.
 - Drafts are our own shortcut: the official base pass at 512×512 without the
   refine stage, for speed.
@@ -148,21 +181,14 @@ the narrow read-only workflow mount.
 
 ## Lifecycle and memory
 
-`/free` unloads VRAM but leaves the encoder's host RAM in the ComfyUI process.
-On this 31 GB host the 21.5 GB video DiT cannot load after the 12.8 GB text
-encoder, so the server uses the proxy's `POST /recycle` between model families:
-
-- new prompt: recycle the previous video process, load the text encoder and
-  cache the conditioning, recycle again, then load the video DiT;
-- cached prompt: recycle once before the video;
-- failed job: interrupt only if that job is running, delete only its pending
-  queue entry, then call `/recycle` with the prompt id. The proxy force-stops
-  only when the queue contains no other client's
-  prompt; otherwise it still returns 409.
+With 64 GB of host RAM the text encoder and the video DiT stay resident in one
+warm ComfyUI process; there are no container restarts between model families.
+A failed job is still cleaned up politely: interrupt it if it is running and
+delete only its own pending queue entry.
 
 Image/edit/video/GIF jobs share a nonblocking lock in this server, preventing
-image calls from interleaving with staged-video recycle boundaries. Other
-ComfyUI clients still have their own queues; `/recycle` refuses busy queues.
+image calls from interleaving with staged-video phases. Other ComfyUI clients
+still have their own queues.
 
 `/view` is proxied while ComfyUI is running and served from the mounted output
 directory while it is stopped, so video/GIF links keep working after the GPU
@@ -180,6 +206,16 @@ alone at `1`, the model's official path, where the negative prompt is ignored.
 | `qwen_image_2_1_turbo_t2i_api.json` | `generate_image()` |
 | `qwen_image_2_1_turbo_edit_api.json` | `edit_image()` |
 | `comfyui-mcp/workflows/ltx25_distilled_t2v_api.json` | `generate_video()`, `generate_video_from_image()`, `generate_gif()` |
+| `h3_t2i_api.json` | `h3_image()` |
+| `h3_edit_api.json` | `h3_edit_image()` |
+| `h3_t2v_api.json` | `h3_video()` |
+| `h3_i2v_api.json` | `h3_i2v()` |
+
+The H3 templates carry the validated model set: `minimax_h3_image_pruned_w4a8`
+(image DiT, 6-step distilled), `minimax_h3_fl2va_pruned_w6a8` (video DiT) with
+the 4-step 768p turbo LoRA, the int8 video VAE, the fp32 audio VAE, and the
+fp16 image VAE — all behind the nvfp4 encoder pinned to the CPU as described
+above.
 
 The image workflows run the Turbo UNet (`qwen_image_2.1_turbo_int8_convrot`) on
 the checkpoint's own 8-step sigma schedule (`ManualSigmas` -> `SamplerCustom`);
@@ -231,7 +267,15 @@ audio-driven lip-sync, which this tool does not expose yet.
 ## Timing
 
 The first call after ComfyUI has idled out takes about a minute (container
-start plus model load). Measured on the RX 9060 XT / 31 GB host:
+start plus model load). Measured on the RX 9060 XT / 64 GB host:
+
+- `h3_image()` at 2048×2048: 117.5 s warm, 217.9 s cold (A/B runs); the CPU
+  encoder dominates the cold start
+- `h3_video()` t2v, 1344×768, 192 frames (8 s): 575.2 s end to end through the
+  MCP tool path (cold start and model load included; the prompt itself ran
+  566 s), output verified 1344×768 / 24 fps / 8.00 s / stereo AAC, host RAM
+  peaked ~38/64 GiB. The earlier A/B run took ~22 min for the same job while a
+  concurrent LTX Gemma CPU encode competed — budget for contention.
 
 - `generate_image()` at 2048×2048, warm: ~60 s (1024×1024 is ~25–55 s)
 - `edit_image()` at a 1024 resolution budget: ~90 s for one image; multi-reference
@@ -283,7 +327,10 @@ sampling; square/non-square generation; and 1, 2, or 10 edit images through the
 MCP builder and positional WebUI upload wiring, including alpha preservation and
 cleanup. Video tests cover draft/staged I2V links, all four staged phases,
 output prefixes, scoped latent cleanup, safe cancellation, bounded alpha
-previews, and image/video exclusion. These are not a substitute for live tests.
+previews, and image/video exclusion. H3 tests cover the four templates' model
+references (no deleted files, encoder pinned to the CPU), graph patching for
+t2i/edit/t2v/i2v, frame rounding, size validation, and result shaping. These
+are not a substitute for live tests.
 
 ## Relation to the official server
 
