@@ -142,6 +142,51 @@ def test_all_clear_accepted_with_clean_successful_evidence() -> None:
     assert validated.findings == []
 
 
+def test_all_clear_for_large_inventory_checks_every_component() -> None:
+    # Regression: a no_actionable_findings report must list every inventory
+    # component in checked_component_ids. The schema cap once lagged the
+    # inventory ceiling at 50, so an inventory above 50 components could not
+    # produce a structurally valid all-clear.
+    from security_watch.models import Inventory, InventoryComponent
+
+    ids = [f"svc-{index:03d}" for index in range(1, 61)]
+    inventory = Inventory(
+        schema_version=1,
+        environment="test",
+        components=[
+            InventoryComponent(
+                id=component_id,
+                name=f"Service {component_id}",
+                version="1.0.0",
+                ecosystem="other",
+            )
+            for component_id in ids
+        ],
+    )
+    ledger = EvidenceLedger()
+    for component_id in ids:
+        ledger.record_success(
+            f"{component_id} advisory",
+            [
+                SearchResult(
+                    title=f"{component_id} advisory",
+                    url=f"https://advisories.example.test/{component_id}",
+                )
+            ],
+            component_id=component_id,
+        )
+    payload = report_payload(
+        assessment="no_actionable_findings",
+        findings=[],
+        checked_component_ids=ids,
+        evidence_ids=["E1"],
+        sources=["https://advisories.example.test/svc-001"],
+    )
+    validated = validate_report(report(**payload), inventory, ledger)
+    assert validated.assessment == "no_actionable_findings"
+    assert validated.checked_component_ids == ids
+
+
 def test_actionable_without_findings_rejected() -> None:
     payload = report_payload(assessment="actionable_findings", findings=[])
     with pytest.raises(ReportValidationError, match="requires at least one finding"):
@@ -274,6 +319,42 @@ def test_schema_rejects_finding_without_sources() -> None:
     no_sources["findings"][0]["sources"] = []
     with pytest.raises(ValidationError):
         SecurityReport.model_validate(no_sources)
+
+
+def test_schema_accepts_checked_ids_above_legacy_fifty_cap() -> None:
+    # Regression: checked_component_ids kept a 50-item cap after the inventory
+    # ceiling rose to MAX_COMPONENTS, so an all-clear for an inventory above
+    # 50 components was structurally impossible to write.
+    from security_watch.models import SecurityReport
+
+    ids = [f"svc-{index:03d}" for index in range(1, 52)]
+    payload = report_payload(
+        assessment="inconclusive",
+        findings=[],
+        checked_component_ids=ids,
+        evidence_ids=[],
+        sources=[],
+    )
+    validated = SecurityReport.model_validate(payload)
+    assert validated.checked_component_ids == ids
+
+
+def test_schema_checked_ids_share_the_inventory_ceiling() -> None:
+    from pydantic import ValidationError
+
+    from security_watch.models import MAX_COMPONENTS, SecurityReport
+
+    ids = [f"svc-{index:03d}" for index in range(1, MAX_COMPONENTS + 1)]
+    validated = SecurityReport.model_validate(
+        report_payload(checked_component_ids=ids)
+    )
+    assert len(validated.checked_component_ids) == MAX_COMPONENTS
+
+    overflow = ids + ["svc-overflow"]
+    with pytest.raises(ValidationError):
+        SecurityReport.model_validate(
+            report_payload(checked_component_ids=overflow)
+        )
 
 
 def test_ledger_urls_are_normalized() -> None:

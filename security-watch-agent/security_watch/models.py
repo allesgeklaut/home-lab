@@ -93,7 +93,11 @@ class SecurityReport(BaseModel):
     ]
     summary: str = Field(min_length=1, max_length=2000)
     findings: list[Finding] = Field(default_factory=list, max_length=20)
-    checked_component_ids: list[ComponentId] = Field(default_factory=list, max_length=50)
+    # An all-clear report must check every inventory component, so the checked
+    # list shares the inventory ceiling instead of the legacy 50-item cap.
+    checked_component_ids: list[ComponentId] = Field(
+        default_factory=list, max_length=MAX_COMPONENTS
+    )
     evidence_ids: list[EvidenceId] = Field(default_factory=list, max_length=40)
     sources: list[HttpUrl] = Field(default_factory=list, max_length=40)
     limitations: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
