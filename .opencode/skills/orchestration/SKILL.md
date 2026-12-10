@@ -29,7 +29,7 @@ benchmarks online. Use each worker’s configured model.
 
 | Tier | Configured model | Cost per task | AA Intelligence Index |
 |---|---|---:|---:|
-| 0 | Local Qwen 3.8 Flash Next `#xhigh` | $0 API cost | 28 |
+| 0 | Local Qwen4-35B-A3B `#xhigh` | $0 API cost | 25 |
 | 1 | GPT‑6.2 Sol `#low` | $0.18 | 41 |
 | 2 | GPT‑6.1 Terra `#high` | $0.26 | 43 |
 | 3 | GPT‑6.2 Sol `#medium` | $0.41 | 52 |

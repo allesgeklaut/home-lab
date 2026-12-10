@@ -1,5 +1,5 @@
 ---
-description: "Local API cost: $0 · AA Intelligence Index: 28"
+description: "Local API cost: $0 · AA Intelligence Index: 25"
 mode: subagent
 model: llama-cpp/qwen4-35b-worker#xhigh
 permissions:

@@ -40,13 +40,19 @@ Wiring, all in `litellm/`:
 `strata-worker` (port 8092, LiteLLM `qwen4-35b-worker`) is the tier‑0
 profile: the same Qwen4-35B-A3B GSQ-RCO-IQ3_S build as the qwen4 tenant,
 served from its own `.env-qwen4-worker` (gitignored; `.env-qwen4-worker.example`
-is the committed mirror) under a separate `worker` launch preset. Measured
-2026-12-10 (same 450-token decode bench, effort off): PARALLEL=4 at the
-tenant's 262,144 context — solo 67.5/73.7 tok/s (parity with the tenant's
-single slot), four concurrent requests batch at 119.5 rows/s aggregate,
-MTP drafting on (draft head downsized to Q4_K, ~48% accepted). Cutting the
-window to 64K was tried and rejected: ~3 tok/s solo, nothing on aggregate.
-The original `strata` route keeps the QFN interactive profile;
+is the committed mirror) under a separate `qwen4-worker` launch preset —
+deliberately not the old QFN preset name `worker`, whose persisted choices
+still carried QFN serving overrides (kv k8v4 pins, a 6 GiB conversation
+cache, a 42.8 GiB resident budget) and re-applied them to every launch
+(found in review 2026-12-10). Measured clean on the fresh preset (same
+450-token decode bench, effort off): PARALLEL=4 at the tenant's 262,144
+context — solo 73.9/74.9 tok/s, inside the tenant's same-day single-slot
+session band (74.3–85.0); four concurrent requests batch at 121.2 rows/s
+aggregate; MTP drafting on (draft head downsized to Q4_K, ~53–55%
+accepted). At PARALLEL=4 the launcher derives kv k8v4 (1.99 GiB per
+slot) so four slots fit in RAM — the tenant's single slot runs kv int8.
+Cutting the window to 64K was tried and rejected: ~3 tok/s solo, nothing
+on aggregate. The original `strata` route keeps the QFN interactive profile;
 Deep Research and security-watch run on the Qwen4 tenant instead
 (switched 2026-12-10 — their runners' model line, `#xhigh` effort). Both
 qwen4-profile containers share the `strata-qwen4` switch group, so a

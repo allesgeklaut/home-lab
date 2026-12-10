@@ -91,8 +91,6 @@ services:
     # No memory limit on purpose: Strata plans from the whole computer's RAM
     # and loads tens of GB. A limit would make it OOM instead of fitting.
 
-  # Same Qwen pack, separate launch preset and serving settings for tier-0.
-  # Share the prepared pack; LiteLLM switches the single GPU between tenants.
   # Tier-0 worker tenant: the SAME Qwen4-35B-A3B build as strata-qwen4
   # (GSQ-RCO-IQ3_S from .env-qwen4-worker — the proven profile), under its
   # own launch preset. It exists to try worker-specific serving profiles
