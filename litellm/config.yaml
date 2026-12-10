@@ -139,11 +139,13 @@ model_list:
       allowed_openai_params:
         - reasoning_effort
 
-  # Dedicated tier-0 route. Both Strata profiles serve the same upstream model
-  # ID; the client-facing alias selects the container before forwarding.
-  - model_name: qwen3.8-flash-next-worker
+  # Dedicated tier-0 worker route. The worker container serves the same
+  # Qwen4-35B-A3B GSQ-RCO-IQ3_S build as the main qwen4-35b route; the
+  # client-facing alias selects the container (strata-worker, its own preset
+  # and serving profile) before forwarding.
+  - model_name: qwen4-35b-worker
     litellm_params:
-      model: openai/qwen3.8-flash-next-iq3_s
+      model: openai/qwen4-35b-a3b
       api_base: os.environ/STRATA_WORKER_API_BASE
       api_key: os.environ/API_KEY
       allowed_openai_params:

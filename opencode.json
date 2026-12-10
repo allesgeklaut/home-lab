@@ -159,15 +159,15 @@
             { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } }
           ]
         },
-        "qwen3.8-flash-next-worker": {
-          "name": "qwen3.8-flash-next-worker",
-          "limit": { "context": 114688, "output": 8192 },
+        "qwen4-35b-worker": {
+          "name": "qwen4-35b-worker",
+          "limit": { "context": 262144, "output": 8192 },
           "modalities": { "input": ["text", "image"], "output": ["text"] },
-          "settings": { "reasoningEffort": "medium" },
+          "settings": { "reasoningEffort": "high" },
           "variants": [
-            { "id": "none", "settings": { "reasoningEffort": "none" } },
+            { "id": "none", "settings": { "reasoningEffort": "off" } },
             { "id": "low", "settings": { "reasoningEffort": "low" } },
-            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
             { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } }
           ]
         }

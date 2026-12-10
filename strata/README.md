@@ -37,15 +37,22 @@ Wiring, all in `litellm/`:
 | LiteLLM allowed to start/stop the containers | `portainer/lifecycle/policy.example.json` → `gpu_containers` (live copy: `/opt/secrets/lifecycle-policy.json`) |
 | Shared service key | `/opt/secrets/strata.env` (`API_KEY`), loaded by all tenants |
 
-`strata-worker` (port 8092, LiteLLM `qwen3.8-flash-next-worker`) is the tier‑0
-profile: 114,688 context, two slots, 1024 MiB RAM floor, and a 42.8 GiB resident
-budget. It reuses the Qwen pack and keeps a separate `worker` launch preset.
-The original `strata` route keeps the 196,608-token single-slot interactive
-profile; Deep Research and security-watch run on the Qwen4 tenant instead
-(switched 2026-12-10 — their runners' model line, `#xhigh` effort). Both use the same GPU:
+`strata-worker` (port 8092, LiteLLM `qwen4-35b-worker`) is the tier‑0
+profile: the same Qwen4-35B-A3B GSQ-RCO-IQ3_S build as the qwen4 tenant,
+served from its own `.env-qwen4-worker` (gitignored; `.env-qwen4-worker.example`
+is the committed mirror) under a separate `worker` launch preset. Measured
+2026-12-10 (same 450-token decode bench, effort off): PARALLEL=4 at the
+tenant's 262,144 context — solo 67.5/73.7 tok/s (parity with the tenant's
+single slot), four concurrent requests batch at 119.5 rows/s aggregate,
+MTP drafting on (draft head downsized to Q4_K, ~48% accepted). Cutting the
+window to 64K was tried and rejected: ~3 tok/s solo, nothing on aggregate.
+The original `strata` route keeps the QFN interactive profile;
+Deep Research and security-watch run on the Qwen4 tenant instead
+(switched 2026-12-10 — their runners' model line, `#xhigh` effort). Both
+qwen4-profile containers share the `strata-qwen4` switch group, so a
+request to the other profile gets a retryable 503 while its peer is busy:
 create the worker with `docker compose create strata-worker` and
-let LiteLLM start it on demand. A request to the other profile gets a retryable
-503 while its peer is busy or its idle state cannot be confirmed. Dashboard
+let LiteLLM start it on demand. Dashboard
 deployments use `STRATA_WORKER_URL` to display the worker's metrics.
 
 The last two are the ones a rebuild forgets: the lifecycle gateway enforces its

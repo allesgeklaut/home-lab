@@ -111,6 +111,8 @@
 # The second tenant's live settings. The generic .env patterns do not cover the
 # hyphenated name, so it needs its own rule; .env-qwen4.example is tracked.
 /strata/.env-qwen4
+# The tier-0 worker tenant's live settings, same hyphen rule.
+/strata/.env-qwen4-worker
 
 # code-server (full runtime tree: config, extensions, logs, docker config)
 /code-server/data/

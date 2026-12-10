@@ -93,18 +93,52 @@ services:
 
   # Same Qwen pack, separate launch preset and serving settings for tier-0.
   # Share the prepared pack; LiteLLM switches the single GPU between tenants.
+  # Tier-0 worker tenant: the SAME Qwen4-35B-A3B build as strata-qwen4
+  # (GSQ-RCO-IQ3_S from .env-qwen4-worker — the proven profile), under its
+  # own launch preset. It exists to try worker-specific serving profiles
+  # (PARALLEL, CONTEXT) without touching the main tenant: both share one
+  # data volume and the same downloaded/prepared files, so the worker never
+  # downloads anything, but PRESET=worker keeps launch files, engine logs
+  # and serving settings apart. It must NOT inherit .env (the Qwen tenant's
+  # KV=k8v4, MODEL_PATH and conversation-cache STRATA_SET do not apply to
+  # this engine) — hence a full service, not `extends`, mirroring
+  # strata-qwen4. Same GPU rules: never run two Strata tenants at once;
+  # litellm's idle manager is what switches between them.
   strata-worker:
-    extends:
-      service: strata
+    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.29-rocm-gfx120x}
     container_name: strata-worker
-    ports: !override
+    restart: "no"
+
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - "992"   # render GID
+      - "44"    # video GID
+
+    security_opt:
+      - no-new-privileges:true
+
+    ports:
       - "${STRATA_HOST_IP}:${STRATA_WORKER_PORT:-8092}:8080"
       - "127.0.0.1:${STRATA_WORKER_PORT:-8092}:8080"
+
+    env_file:
+      - /opt/stacks/strata/.env-qwen4-worker
+      - /opt/secrets/strata.env
+
     environment:
-      PRESET: worker
-      CONTEXT: "114688"
-      PARALLEL: "2"
-      STRATA_SET: "conversation_cache_mib=6144 conversation_cache_min_free_mib=1024 resident_budget_gib=42.8"
+      - TZ=${TZ:-Europe/Vienna}
+
+    ulimits:
+      memlock: -1
+    shm_size: 2g
+    stop_grace_period: 2m
+
+    volumes:
+      - /opt/stacks/strata/data:/data
+    # No /models mount: MODEL_PATH is unset here, so the worker uses the pack
+    # the qwen4 tenant already prepared in the shared volume.
 
   # Separate Strata tenant: Qwen4-35B-A3B, on the strata-q4-lite shape engine
   # (downloaded on first start). The build comes from MODEL in .env-qwen4 —
