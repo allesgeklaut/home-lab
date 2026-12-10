@@ -521,6 +521,8 @@ Two different caches, easy to confuse in the log:
   OpenCode with the model's variants. Qwen4-35B-A3B takes `off|low|high|xhigh`
   levels; its OpenCode entry exposes the four, default `high`, and a request
   with `reasoning_effort: off` measured 0 reasoning tokens on a 34K prompt.
+  Open WebUI carries a Thinking control for it (Off/Low/High/X-High,
+  default High; model row in `webui/data/webui.db`, house pattern).
 - **Firewall:** neither 8090 (`strata`) nor 8091 (`strata-qwen4`) is in the
   LAN allowlist of `firewall/firewall-setup.py` (`TCP_PORTS`), so only this
   host and containers reach them today — enough for litellm and Open WebUI via
