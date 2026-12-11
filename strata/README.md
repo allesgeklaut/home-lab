@@ -120,6 +120,21 @@ Deliberate settings:
   expert residency. The 0.2.29 app-level picture support for
   Compact/Balanced/Ultra is NVIDIA-only — an app limitation, not an
   engine one; the API path here answers pictures either way.
+- **`STRATA_SET="kv=int8"`** — the KV cache format is pinned to int8. The
+  150K-parking sessions (2026-12-10) had written `kv=k8v4` into the
+  preset's saved choices, and it survived unnoticed in every start after
+  (STRATA_SET settings persist in the preset's `extra` after the variable
+  is emptied). Era-matched engine-log comparison 2026-12-11: k8v4
+  prefilled 2.3-2.5x slower than int8 on this pack at every prompt size
+  (1-5K fresh reads avg 610 vs 1497 tok/s, 10-20K avg 653 vs 1422).
+  Re-measured on int8 with fresh cold prompts: ~5.2K reads 1977-2029
+  tok/s, a 26.5K read 2296 tok/s — no length penalty at int8; the
+  k8v4-era "prefill falls with prompt size" curve was the pin, not the
+  engine. Decode and free-VRAM headroom unchanged. At PARALLEL=1 int8 is
+  the launcher's own derivation anyway (only multi-slot profiles derive
+  k8v4 so slots fit in RAM). The trade: k8v4 shrank parked-conversation
+  bytes for 150K-class parking; if that is ever needed again, set
+  `kv=k8v4` here and restart.
 
 `vram-reserve` lowers the q4-lite tier floor (default 640 MiB on this
 card) so more expert chunks stay on the card, but it is deliberately NOT
