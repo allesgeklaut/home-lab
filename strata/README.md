@@ -51,12 +51,15 @@ session band (74.3–85.0); four concurrent requests batch at 121.2 rows/s
 aggregate; MTP drafting on (draft head downsized to Q4_K, ~53–55%
 accepted). At PARALLEL=4 the launcher derives kv k8v4 (1.99 GiB per
 slot) so four slots fit in RAM — the tenant's single slot runs kv int8.
-Since 2026-12-11 the worker pins `KV=int8` over that derivation: int8
-prefilled 2.3-2.5x faster than k8v4 at every prompt size on this pack
-(era-matched engine-log comparison; re-measured 1977-2296 tok/s on
-5-26K fresh reads), worth the ~2.3 GiB of RAM headroom for prefill-heavy
-tier-0 runs. Exact int8 V values instead of rotated Q4_0 are a side
-benefit.
+Since 2026-12-11 the worker forces `kv=int8` over that derivation via
+`STRATA_SET`: int8 prefilled 2.3-2.5x faster than k8v4 at every prompt
+size on this pack (era-matched engine-log comparison; this worker
+re-measured 712-724 tok/s on 5.2K fresh reads at k8v4, vs 1868 at 5.2K
+and 2226 at 26.5K at int8), worth the ~2.3 GiB of RAM headroom for
+prefill-heavy tier-0 runs. Exact int8 V values instead of rotated Q4_0
+are a side benefit. Gotcha: the `KV=` env knob is NOT enough on this
+profile — the launcher silently re-derives k8v4 at PARALLEL=4 over it;
+only the STRATA_SET override wins.
 Cutting the window to 64K was tried and rejected: ~3 tok/s solo, nothing
 on aggregate. The original `strata` route keeps the QFN interactive profile;
 Deep Research and security-watch run on the Qwen4 tenant instead
