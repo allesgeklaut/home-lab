@@ -180,7 +180,13 @@ def fake_validator(
     ) -> orchestrate.Validated:
         calls.append((report_path, inventory_path, events_path, mandated_queries, facts))
         if failures:
-            raise orchestrate.OrchestrateError(failures.pop(0))
+            # Production wraps report-content rejections as OrchestrateError
+            # chained from ReportValidationError; the repair loop only
+            # repairs those.
+            message = failures.pop(0)
+            raise orchestrate.OrchestrateError(
+                message
+            ) from orchestrate.ReportValidationError(message)
         return orchestrate.Validated(
             report=value,
             searches_attempted=2,
@@ -376,6 +382,7 @@ def test_runner_command_environment_and_isolation(
         config(tmp_path),
         tmp_path / "inventory.json",
         tmp_path / "staging",
+        events_log=tmp_path / "state" / "events.jsonl",
         standing_path=tmp_path / "standing.json",
         facts_path=tmp_path / "facts.json",
     )
@@ -395,6 +402,9 @@ def test_runner_command_environment_and_isolation(
     command = captured["command"]
     assert command[1:3] == ["run", "run.ts"] and command[0].endswith("bun")
     assert command[command.index("--run-dir") + 1] == str(tmp_path / "staging")
+    assert command[command.index("--events-log") + 1] == str(
+        tmp_path / "state" / "events.jsonl"
+    )
     assert command[command.index("--deadline") + 1] == "5"
     assert command[command.index("--standing") + 1] == str(tmp_path / "standing.json")
     assert command[command.index("--facts") + 1] == str(tmp_path / "facts.json")
@@ -419,7 +429,10 @@ def test_runner_failure_is_operational(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(orchestrate.subprocess, "Popen", FakePopen)
     with pytest.raises(orchestrate.OrchestrateError, match="exited before a turn"):
         orchestrate.run_runner(
-            config(tmp_path), tmp_path / "inventory.json", tmp_path / "staging"
+            config(tmp_path),
+            tmp_path / "inventory.json",
+            tmp_path / "staging",
+            events_log=tmp_path / "state" / "events.jsonl",
         )
 
 
@@ -436,7 +449,10 @@ def test_runner_rejects_invalid_turn_line(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(orchestrate.subprocess, "Popen", FakePopen)
     with pytest.raises(orchestrate.OrchestrateError, match="not valid JSON"):
         orchestrate.run_runner(
-            config(tmp_path), tmp_path / "inventory.json", tmp_path / "staging"
+            config(tmp_path),
+            tmp_path / "inventory.json",
+            tmp_path / "staging",
+            events_log=tmp_path / "state" / "events.jsonl",
         )
 
 

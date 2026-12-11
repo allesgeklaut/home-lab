@@ -505,12 +505,13 @@ def run_runner(
     inventory_path: Path,
     run_dir: Path,
     *,
+    events_log: Path,
     standing_path: Path | None = None,
     facts_path: Path | None = None,
 ) -> RunnerSession:
     deadline = _positive_int(config, "deadline_seconds")
     run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    events_log = Path(inventory_path).parent / "events.jsonl"
+    events_log.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     environment = {
         key: value
         for key, value in os.environ.items()
@@ -588,8 +589,13 @@ def validate_run(
             record_facts_receipts(reconstruction.ledger, facts)
         derived = derive_evidence_ids(report, reconstruction.ledger)
         validate_report(report, inventory, reconstruction.ledger)
-    except (InventoryError, InputError, KeyError, TypeError, ReportValidationError) as error:
-        raise OrchestrateError(f"Report validation failed: {error}") from None
+    except (InventoryError, InputError, KeyError, TypeError) as error:
+        # Plumbing failures (unreadable or malformed inputs) are not report
+        # defects; chain them so the repair loop re-raises instead of burning
+        # repair rounds the agent cannot fix.
+        raise OrchestrateError(f"Report validation failed: {error}") from error
+    except ReportValidationError as error:
+        raise OrchestrateError(f"Report validation failed: {error}") from error
     return Validated(
         report=report,
         searches_attempted=reconstruction.attempted,
@@ -1944,6 +1950,11 @@ def run(
             config,
             staging_inventory_path,
             staging,
+            # The events log is the orchestrator's audit trail and lives in
+            # the state run dir, outside the agent's .state/** sandbox: the
+            # agent must not be able to read or rewrite the evidence that
+            # validation reconstructs its searches from.
+            events_log=run_dir / "events.jsonl",
             standing_path=standing_input_path,
             facts_path=staging_facts_path,
         )
@@ -1964,8 +1975,11 @@ def run(
                     # A rejected report is mechanical: the runner session
                     # holds the research context, so send the exact errors
                     # back over the turn protocol instead of discarding the
-                    # run. The gate stays binary - only a fully revalidated
-                    # report publishes.
+                    # run. Only report-content rejections are repairable;
+                    # plumbing failures re-raise immediately. The gate stays
+                    # binary - only a fully revalidated report publishes.
+                    if not isinstance(error.__cause__, ReportValidationError):
+                        raise
                     if repairs >= MAX_REPAIR_ROUNDS:
                         raise
                     repairs += 1
