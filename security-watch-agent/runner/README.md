@@ -34,6 +34,9 @@ list; without it the facts are empty (probe/dry-run compatibility).
 the agent resolves: it starts the embedded host with the production config
 and binds a session to the configured agent without sending any prompt, so
 a broken `opencode.json` fails in seconds instead of in a live run.
+For a real manual invocation, put the input files and output directory
+under `runner/.state/`. Each session can read its own inputs and report
+and can write only its own `report.json`.
 
 Real runs are launched without `EXA_API_KEY`/`OPENCODE_ENABLE_EXA` in the
 environment so the built-in websearch stays keyless. `--events-log` records
@@ -88,9 +91,9 @@ not run.
 
 - `run.ts` — runner CLI and turn-protocol session holder; counts websearch
   executions for the turn summaries.
-- `opencode.json` — the `security-watch` agent: websearch-only, deny-all
-  permissions with workspace-relative allows (`read **`, `edit .state/**`);
-  the model route and step bound live in this file.
+- `opencode.json` — the `security-watch` agent: deny-all permissions with
+  websearch allowed. `run.ts` adds each session's file permissions.
+  The model route and step bound live in this file.
 - `.state/runs/<stamp>/` — per-run staging artifacts (gitignored):
   `standing.json`, `report.json`, `runner.log`; the full events log lives at
   `<state>/runs/<stamp>/events.jsonl` (written by the orchestrator via

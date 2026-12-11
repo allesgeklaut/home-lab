@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,7 @@ const RESEARCH_PROMPT = (
 
 Receipt facts are deterministic collector results: receipt_status "affected" = affected, "clean" = not affected, "unchecked" = no advisory database covers it, "error" = our lookup failed.
 
-You run in a sandbox: only websearch and read/edit under /opt/stacks/security-watch-agent/runner/.state/ are permitted; every other tool or path is denied.
+You may read the files listed below, read and edit the report, and search the web. Search only for public advisory information such as software names, versions, and advisory IDs. Do not send instance IDs, local paths, private URLs, or inventory excerpts in queries.
 
 Full inventory (one entry per real instance - a host's package, a container, or a package inside a container): ${inventoryPath}
 
@@ -180,6 +180,14 @@ function defaultRunDir(): string {
   return path.join(RUNNER_DIR, ".state", "runs", utcStamp());
 }
 
+function fileResource(file: string): string {
+  const resource = path.relative(RUNNER_DIR, file);
+  if (!resource.startsWith(".state/") || /[*?\\]/.test(resource)) {
+    usageError(`agent file must be under runner/.state without wildcard characters: ${file}`);
+  }
+  return resource;
+}
+
 async function loadJson(file: string, label: string): Promise<unknown> {
   let text: string;
   try {
@@ -277,14 +285,23 @@ async function dryRun(cli: Cli): Promise<void> {
 }
 
 async function run(cli: Cli, startedAt: number): Promise<number> {
-  const runDir = path.resolve(cli.runDir ?? defaultRunDir());
+  let runDir = path.resolve(cli.runDir ?? defaultRunDir());
   const eventsLogPath = cli.eventsLog === undefined ? undefined : path.resolve(cli.eventsLog);
-  const reportPath = path.join(runDir, REPORT_FILE);
 
+  fileResource(path.join(runDir, REPORT_FILE));
   try {
     await mkdir(runDir, { recursive: true });
+    runDir = await realpath(runDir);
   } catch (error) {
     fail(2, `error: cannot create run directory ${runDir}: ${describe(error)}`);
+  }
+  const reportPath = path.join(runDir, REPORT_FILE);
+  const reportResource = fileResource(reportPath);
+  const existingReport = await lstat(reportPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") fail(2, `error: cannot inspect report path: ${describe(error)}`);
+  });
+  if (existingReport !== undefined && !existingReport.isFile()) {
+    fail(2, `error: report path is not a regular file: ${reportPath}`);
   }
 
   // A rejected report is mechanical, and sessions are process-bound in the
@@ -293,19 +310,23 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
   const inventoryArg = cli.inventory;
   if (inventoryArg === undefined) usageError("--inventory is required");
 
-  const inventoryPath = path.resolve(inventoryArg);
   // Loads stay as input validation only; the agent reads the files itself.
-  await loadInventory(inventoryPath);
+  await loadInventory(path.resolve(inventoryArg));
   await loadFacts(cli);
   await loadStanding(cli);
-  // Absolute path on purpose: the SDK resolves it against the session
-  // directory before permission matching, so the workspace-relative edit
-  // allow (".state/**") covers it. Do not "fix" this to a relative path.
+  const [inventoryPath, factsPath, standingPath] = await Promise.all([
+    realpath(inventoryArg),
+    cli.facts === undefined ? undefined : realpath(cli.facts),
+    cli.standing === undefined ? undefined : realpath(cli.standing),
+  ]).catch((error) => fail(2, `error: cannot resolve agent inputs: ${describe(error)}`));
+  const readResources = [inventoryPath, factsPath, standingPath]
+    .filter((file) => file !== undefined)
+    .map(fileResource);
   const prompt = RESEARCH_PROMPT(
     reportPath,
     inventoryPath,
-    cli.facts !== undefined ? path.resolve(cli.facts) : "",
-    cli.standing !== undefined ? path.resolve(cli.standing) : "",
+    factsPath ?? "",
+    standingPath ?? "",
   );
 
   const abort = new AbortController();
@@ -430,7 +451,15 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
     }
 
     const session = await Promise.race([
-      opencode.sessions.create({ agent: AGENT_ID, location: { directory: RUNNER_DIR } }),
+      opencode.sessions.create({
+        agent: AGENT_ID,
+        location: { directory: RUNNER_DIR },
+        permissions: [
+          ...readResources.map((resource) => ({ action: "read", resource, effect: "allow" as const })),
+          { action: "read", resource: reportResource, effect: "allow" },
+          { action: "edit", resource: reportResource, effect: "allow" },
+        ],
+      }),
       deadline,
     ]);
     sessionID = session.id;

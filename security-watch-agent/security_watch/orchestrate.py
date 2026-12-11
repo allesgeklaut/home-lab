@@ -26,6 +26,7 @@ from .inventory import InventoryError, load_inventory
 from .models import MAX_COMPONENTS, Inventory, InventoryComponent, SecurityReport
 from .runner_validate import (
     InputError,
+    ReportInputError,
     _degraded,
     _load_events,
     _load_report,
@@ -589,12 +590,7 @@ def validate_run(
             record_facts_receipts(reconstruction.ledger, facts)
         derived = derive_evidence_ids(report, reconstruction.ledger)
         validate_report(report, inventory, reconstruction.ledger)
-    except (InventoryError, InputError, KeyError, TypeError) as error:
-        # Plumbing failures (unreadable or malformed inputs) are not report
-        # defects; chain them so the repair loop re-raises instead of burning
-        # repair rounds the agent cannot fix.
-        raise OrchestrateError(f"Report validation failed: {error}") from error
-    except ReportValidationError as error:
+    except (InventoryError, InputError, KeyError, TypeError, ReportValidationError) as error:
         raise OrchestrateError(f"Report validation failed: {error}") from error
     return Validated(
         report=report,
@@ -1931,10 +1927,8 @@ def run(
                 }
             _write_verification(verification_path, mapped, verification)
 
-        # PORT NOTE: the runner's permissions are workspace-relative (read
-        # and edit confined to runner/.state/**), so everything the agent
-        # must read - inventory, facts, standing - lives in the staging
-        # tree it can access; the state run dir keeps the archive copies.
+        # Stage the inputs for the runner's per-file permissions; the state
+        # run dir keeps the archive copies.
         # The events log stays in state for the orchestrator.
         staging = RUNNER_DIR / ".state" / "runs" / stamp
         staging.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1951,7 +1945,7 @@ def run(
             staging_inventory_path,
             staging,
             # The events log is the orchestrator's audit trail and lives in
-            # the state run dir, outside the agent's .state/** sandbox: the
+            # the state run dir, outside the agent's file permissions: the
             # agent must not be able to read or rewrite the evidence that
             # validation reconstructs its searches from.
             events_log=run_dir / "events.jsonl",
@@ -1978,7 +1972,7 @@ def run(
                     # run. Only report-content rejections are repairable;
                     # plumbing failures re-raise immediately. The gate stays
                     # binary - only a fully revalidated report publishes.
-                    if not isinstance(error.__cause__, ReportValidationError):
+                    if not isinstance(error.__cause__, (ReportInputError, ReportValidationError)):
                         raise
                     if repairs >= MAX_REPAIR_ROUNDS:
                         raise

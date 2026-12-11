@@ -107,10 +107,6 @@
     }
   },
   "agents": {
-    "compaction": {
-      "description": "Compaction summarizer: same model without thinking, so the summary text gets the full output budget.",
-      "model": "llama-cpp/qwen4-35b#none"
-    },
     "security-watch": {
       "description": "Daily security review over the full instance inventory with deterministic advisory receipts; websearch allowed, writes only the report file. The goal, data, and report schema arrive in the user message; the workflow is the agent's own judgment, only the report is validated.",
       "mode": "primary",
@@ -124,16 +120,6 @@
         {
           "action": "websearch",
           "resource": "*",
-          "effect": "allow"
-        },
-        {
-          "action": "read",
-          "resource": ".state/**",
-          "effect": "allow"
-        },
-        {
-          "action": "edit",
-          "resource": ".state/**",
           "effect": "allow"
         }
       ],

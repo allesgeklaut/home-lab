@@ -504,6 +504,22 @@ def test_repair_round_fixes_a_rejected_report(tmp_path: Path) -> None:
     assert (Path(cfg["state_dir"]) / "latest.json").exists()
 
 
+def test_report_schema_error_enters_repair_loop(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    collector, _ = fake_collector()
+    runner = fake_runner()
+    accept_repaired_report = fake_validator()
+
+    def validator(*args, **kwargs):
+        if not runner.messages:
+            return orchestrate.validate_run(*args, **kwargs)
+        return accept_repaired_report(*args, **kwargs)
+
+    assert orchestrate.run(cfg, False, collector=collector, runner=runner, validator=validator) == 0
+    assert len(runner.messages) == 1
+    assert "report does not match SecurityReport" in runner.messages[0]
+
+
 def test_repair_rounds_are_bounded_at_five(tmp_path: Path) -> None:
     cfg = config(tmp_path)
     collector, _ = fake_collector()

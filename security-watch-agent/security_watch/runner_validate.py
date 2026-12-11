@@ -51,6 +51,10 @@ class InputError(ValueError):
     """An input file is unreadable or does not match its schema."""
 
 
+class ReportInputError(InputError):
+    """The report was read but its contents are invalid."""
+
+
 @dataclass
 class Reconstruction:
     ledger: EvidenceLedger = field(default_factory=EvidenceLedger)
@@ -93,17 +97,17 @@ def _load_report(path: Path) -> SecurityReport:
     except OSError as error:
         raise InputError(f"cannot read report: {error.strerror or error}") from None
     except UnicodeDecodeError:
-        raise InputError("report is not valid UTF-8") from None
+        raise ReportInputError("report is not valid UTF-8") from None
     try:
         raw = json.loads(text)
     except ValueError as error:
-        raise InputError(f"report is not valid JSON: {error}") from None
+        raise ReportInputError(f"report is not valid JSON: {error}") from None
     if not isinstance(raw, dict):
-        raise InputError("report must be a JSON object")
+        raise ReportInputError("report must be a JSON object")
     try:
         return SecurityReport.model_validate(raw)
     except ValidationError as error:
-        raise InputError(
+        raise ReportInputError(
             f"report does not match SecurityReport: {_validation_summary(error)}"
         ) from None
 

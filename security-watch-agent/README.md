@@ -244,10 +244,10 @@ workspace-relative allows (model and step bound in `runner/opencode.json`). It
 writes `report.json` and the JSONL event log, counts successful websearch
 calls fail-closed, and exits 0/2/3/4 for ok/input/contract/deadline.
 
-The agent's edit allow is workspace-relative (`runner/.state/**`), so the
-report is written under `runner/.state/runs/<stamp>` and copied to the state
-run directory. The full mapped inventory, facts, and events log are kept in
-`<state_dir>/runs/<stamp>/`.
+The runner grants read access to that run's staged inputs and report, and
+write access only to its `report.json` under `runner/.state/runs/<stamp>`.
+The orchestrator copies the report to `<state_dir>/runs/<stamp>/`, which
+also holds the full mapped inventory, facts, and events log.
 
 ## State and alerts
 
