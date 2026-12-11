@@ -51,6 +51,28 @@ def _search(call_id: str, query: str, results: list[tuple[str, str]]) -> list[di
     return [_started(call_id), _called(call_id, query), _success(call_id, results)]
 
 
+def test_parallel_research_audit_scopes_calls_to_the_run() -> None:
+    events = [
+        {"type": "session.created", "data": {"sessionID": "root", "agent": "security-watch"}},
+    ]
+    for session, parent, url in [
+        ("one", "root", URL1),
+        ("two", "root", URL2),
+        ("outside", "other", "https://example.test/unrelated"),
+    ]:
+        events.append({
+            "type": "session.created",
+            "data": {"sessionID": session, "parentID": parent, "agent": "advisory-researcher"},
+        })
+        for event in _search("same-call-id", "Acme Web App advisory", [("Advisory", url)]):
+            event["data"]["sessionID"] = session
+            events.append(event)
+
+    reconstructed = _reconstruct(events, inventory())
+    assert reconstructed.attempted == reconstructed.successful == 2
+    assert {item.url for item in reconstructed.ledger.evidence} == {URL1, URL2}
+
+
 def _run(
     tmp_path: Path,
     capsys,

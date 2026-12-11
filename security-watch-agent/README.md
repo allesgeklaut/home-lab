@@ -238,11 +238,11 @@ for the dashboard, matching what it expects.
 
 ## Runner
 
-`runner/README.md` documents the runner. It is an in-process OpenCode host
-with the `security-watch` agent: websearch-only, deny-all permissions with
-workspace-relative allows (model and step bound in `runner/opencode.json`). It
-writes `report.json` and the JSONL event log, counts successful websearch
-calls fail-closed, and exits 0/2/3/4 for ok/input/contract/deadline.
+`runner/README.md` documents the in-process OpenCode host. The `security-watch`
+coordinator delegates public advisory research to three search-only subagents
+on `qwen4-35b-worker` and writes `report.json`. The runner captures the JSONL
+event log, counts successful web searches across those sessions, and exits
+0/2/3/4 for ok/input/contract/deadline.
 
 The runner grants read access to that run's staged inputs and report, and
 write access only to its `report.json` under `runner/.state/runs/<stamp>`.
