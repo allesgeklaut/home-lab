@@ -1,13 +1,15 @@
 # Runner (OpenCode SDK)
 
-Headless security-watch daily triage runner: an in-process OpenCode host with
+Headless security-watch daily review runner: an in-process OpenCode host with
 a locked-down agent that uses only the keyless built-in websearch
-(`provider: "random"`) and the local model route named in `opencode.json`. It scans mandated
-news, triages it against the full component list, appends evidence-backed
-matches to the day's scope file, re-verifies standing items, researches the
-final scope, and writes `report.json`. The report contract (`SecurityReport` +
-evidence ledger + news mandates) is enforced Python-side after the runner
-exits, not here.
+(`provider: "random"`) and the local model route named in `opencode.json`.
+The agent runs on the default OpenCode system prompt — no custom contract,
+no step lists, no mandated queries. The user message carries one goal
+(today's `report.json` with the exact JSON schema), all the information
+(the full instance inventory, per-instance advisory receipts, KEV
+candidates, standing items), and the report's honesty rules. How the agent
+works is its own judgment; only the report is validated Python-side after
+the runner exits (`SecurityReport` + evidence ledger + receipts), not here.
 
 The host Node is EOL v18; the runner uses bun, installed user-level at
 `~/.bun/bin/bun` (`curl -fsSL https://bun.sh/install | bash`). The
@@ -20,16 +22,18 @@ cd /opt/stacks/security-watch-agent/runner
 bun install                   # once
 
 bun run run.ts --dry-run --inventory ../fixtures/inventory.json
-bun run run.ts --inventory <scope.json> [--run-dir <path>] \
-  [--standing <path>] [--triage <path>] \
+bun run run.ts --inventory <inventory.json> [--run-dir <path>] \
+  [--facts <facts.json>] [--standing <path>] \
   [--deadline <seconds>] [--events-log <path>]
 ```
 
-`--inventory` is the final scope file and the contract inventory. The agent may
-append news-matched components to it in place. `--standing` is a JSON list of
-items to re-verify; `--triage` carries the full sanitized component list and
-mandated news queries. Without `--triage`, the scope doubles as the triage
-reference and no mandates apply (probe/dry-run compatibility).
+`--inventory` is the full sanitized mapped instance inventory. `--facts`
+carries the collector's per-instance advisory receipts and the `attention`
+list; without it the facts are empty (probe/dry-run compatibility).
+`--standing` is a JSON list of items to re-verify. `--dry-run` also proves
+the agent resolves: it starts the embedded host with the production config
+and binds a session to the configured agent without sending any prompt, so
+a broken `opencode.json` fails in seconds instead of in a live run.
 
 Real runs are launched without `EXA_API_KEY`/`OPENCODE_ENABLE_EXA` in the
 environment so the built-in websearch stays keyless. `--events-log` records
@@ -67,16 +71,18 @@ instructions.
 cd /opt/stacks/security-watch-agent
 .venv/bin/python -m security_watch.runner_validate \
   --report runner/.state/runs/<run>/report.json \
-  --inventory <the same final scope file> \
-  --events runner/.state/runs/<run>/events.jsonl \
-  --mandate "<required news query substring>"
+  --inventory <the run's full inventory file> \
+  --facts <the run's facts.json> \
+  --events runner/.state/runs/<run>/events.jsonl
 ```
 
-Reconstructs the evidence ledger from the event log and enforces the full
-report contract, including each mandated news query in a successful search.
-Evidence IDs are derived from the report's cited URLs against the ledger;
-citations the ledger never saw fail the contract. `degraded` lists any check
-that could not run.
+Reconstructs the evidence ledger from the event log and judges the report:
+findings must name real instances, citations must resolve to recorded
+search results or receipt URLs, receipt-affected instances must be covered,
+and an all-clear needs at least one successful search. Evidence IDs are
+derived from the report's cited URLs against the ledger; citations the
+ledger never saw fail the contract. `degraded` lists any check that could
+not run.
 
 ## Layout
 
@@ -85,5 +91,8 @@ that could not run.
 - `opencode.json` — the `security-watch` agent: websearch-only, deny-all
   permissions with workspace-relative allows (`read **`, `edit .state/**`);
   the model route and step bound live in this file.
-- `.state/runs/<stamp>/` — per-run artifacts (gitignored): `scope.json`,
-  `standing.json`, `triage.json`, `report.json`, `events.jsonl`, `runner.log`.
+- `.state/runs/<stamp>/` — per-run staging artifacts (gitignored):
+  `standing.json`, `report.json`, `runner.log`; the full events log lives at
+  `<state>/runs/<stamp>/events.jsonl` (written by the orchestrator via
+  `--events-log`), and the run archive at `<state>/runs/<stamp>/` holds
+  `facts.json`, `inventory.json`, and the copied `report.json`.

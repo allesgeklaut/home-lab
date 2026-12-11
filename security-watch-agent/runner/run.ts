@@ -11,40 +11,38 @@ const DEFAULT_DEADLINE_SECONDS = 1800;
 
 const RESEARCH_PROMPT = (
   reportPath: string,
-  scopePath: string,
-  inventory: unknown,
-  full: unknown,
-  standing: unknown,
-  mandates: unknown,
+  inventoryPath: string,
+  factsPath: string,
+  standingPath: string,
 ): string =>
-  `Deliver ${REPORT_FILE} at ${reportPath} per your system contract.
+  `You are the daily security reviewer for this homelab. Deliver today's security report at ${reportPath} as JSON with exactly these keys:
 
-Final scope file (the contract inventory; append news-matched components here, never remove any): ${scopePath}
-Final scope JSON: ${JSON.stringify(inventory)}
+{"assessment":"actionable_findings|no_actionable_findings|inconclusive","summary":"...","findings":[{"component_id":"...","title":"...","severity":"critical|high|medium|low|info","status":"confirmed|possible|unverified","sources":["https://..."],"impact":"...","recommendation":"...","uncertainty":"...","advisory":"...","installed_version":"...","affected_versions":"...","fixed_version":"...","exploited":"yes|no|unknown","confidence":"high|medium|low"}],"checked_component_ids":["..."],"sources":["https://..."],"limitations":["..."],"research_notes":"..."}
 
-Full sanitized component list (triage reference only; do not research every entry):
-${JSON.stringify(full)}
+Receipt facts are deterministic collector results: receipt_status "affected" = affected, "clean" = not affected, "unchecked" = no advisory database covers it, "error" = our lookup failed.
 
-Standing items to re-verify:
-${JSON.stringify(standing)}
+You run in a sandbox: only websearch and read/edit under /opt/stacks/security-watch-agent/runner/.state/ are permitted; every other tool or path is denied.
 
-Mandated news searches (each substring must appear verbatim in a successful websearch query):
-${JSON.stringify(mandates)}`;
+Full inventory (one entry per real instance - a host's package, a container, or a package inside a container): ${inventoryPath}
+
+Advisory receipt facts (per instance: receipt_status, advisories with id/url/summary/versions, kev, new/changed/due flags; plus the attention list): ${factsPath}
+
+Standing items from previous runs: ${standingPath}`;
 
 const USAGE = `Usage:
-  bun run run.ts --inventory <path> [--run-dir <path>] [--deadline <seconds>]
-                 [--standing <path>] [--triage <path>]
+  bun run run.ts --inventory <path> [--facts <path>] [--standing <path>]
+                 [--run-dir <path>] [--deadline <seconds>]
   bun run run.ts --dry-run [--inventory <path>] [--run-dir <path>]
   bun run run.ts --help
 
 Options:
-  --inventory <path>    final scope inventory JSON (required for a real run)
+  --inventory <path>    full sanitized inventory JSON (required for a real run)
+  --facts <path>        collector facts JSON (advisory receipts, research flags, news queries)
   --run-dir <path>      output directory (default: .state/runs/<UTC stamp>)
   --deadline <seconds>  overall deadline (default: ${DEFAULT_DEADLINE_SECONDS})
   --events-log <path>   append every SDK event as JSONL (diagnostics)
   --standing <path>     standing findings JSON list for re-verification
-  --triage <path>       full component list and mandated news queries JSON
-  --dry-run             validate inputs without creating an OpenCode session
+  --dry-run             validate inputs and agent resolution; no model call
   --help                show this help
 
 Turn protocol: after each agent turn the runner prints one JSON summary
@@ -64,7 +62,7 @@ type Cli = {
   readonly runDir?: string;
   readonly eventsLog?: string;
   readonly standing?: string;
-  readonly triage?: string;
+  readonly facts?: string;
   readonly deadlineSeconds: number;
   readonly dryRun: boolean;
   readonly help: boolean;
@@ -94,7 +92,7 @@ function parseArgs(argv: string[]): Cli {
   let runDir: string | undefined;
   let eventsLog: string | undefined;
   let standing: string | undefined;
-  let triage: string | undefined;
+  let facts: string | undefined;
   let deadlineSeconds = DEFAULT_DEADLINE_SECONDS;
   let dryRun = false;
   let help = false;
@@ -116,10 +114,10 @@ function parseArgs(argv: string[]): Cli {
         index += 1;
         break;
       }
-      case "--triage": {
+      case "--facts": {
         const value = argv[index + 1];
-        if (value === undefined || value.startsWith("--")) usageError("--triage requires a path");
-        triage = value;
+        if (value === undefined || value.startsWith("--")) usageError("--facts requires a path");
+        facts = value;
         index += 1;
         break;
       }
@@ -164,7 +162,7 @@ function parseArgs(argv: string[]): Cli {
     runDir,
     eventsLog,
     standing,
-    triage,
+    facts,
     deadlineSeconds,
     dryRun,
     help,
@@ -200,26 +198,17 @@ async function loadInventory(file: string): Promise<unknown> {
   return loadJson(file, "inventory");
 }
 
-function componentList(inventory: unknown): unknown {
-  if (typeof inventory !== "object" || inventory === null) return [];
-  return (inventory as { components?: unknown }).components ?? [];
-}
-
-// PORT NOTE: --triage carries the full component list and mandated queries so
-// --inventory stays exactly the final contract scope.
-async function loadTriage(cli: Cli): Promise<{ full: unknown; mandates: unknown }> {
-  if (cli.triage === undefined) {
-    return { full: componentList(await loadInventory(cli.inventory as string)), mandates: [] };
+// PORT NOTE: --facts carries the collector's deterministic advisory receipts
+// and research flags; --inventory stays exactly the full mapped inventory.
+async function loadFacts(cli: Cli): Promise<unknown> {
+  if (cli.facts === undefined) {
+    return { components: {}, attention: [] };
   }
-  const value = await loadJson(path.resolve(cli.triage), "triage");
-  if (typeof value !== "object" || value === null) {
-    fail(2, "error: triage must be a JSON object");
+  const value = await loadJson(path.resolve(cli.facts), "facts");
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    fail(2, "error: facts must be a JSON object");
   }
-  const triage = value as { components?: unknown; news_queries?: unknown };
-  return {
-    full: triage.components ?? [],
-    mandates: triage.news_queries ?? [],
-  };
+  return value;
 }
 
 async function loadStanding(cli: Cli): Promise<unknown> {
@@ -255,11 +244,8 @@ async function dryRun(cli: Cli): Promise<void> {
   if (cli.standing !== undefined) {
     await loadStanding(cli);
   }
-  if (cli.triage !== undefined) {
-    const value = await loadJson(path.resolve(cli.triage), "triage");
-    if (typeof value !== "object" || value === null) {
-      fail(2, "error: triage must be a JSON object");
-    }
+  if (cli.facts !== undefined) {
+    await loadFacts(cli);
   }
   try {
     await mkdir(runDir, { recursive: true });
@@ -268,6 +254,24 @@ async function dryRun(cli: Cli): Promise<void> {
     await unlink(probe);
   } catch (error) {
     fail(2, `error: run directory is not writable: ${describe(error)}`);
+  }
+  // Agent resolution probe: create the embedded host with the production
+  // config and bind a session to the configured agent, without sending any
+  // prompt (no model call). A config that fails to define or resolve the
+  // agent must fail here in seconds, not in a 40-minute live run.
+  await using opencode = await OpenCode.create({
+    config: { project: false, file: path.join(RUNNER_DIR, "opencode.json") },
+  });
+  try {
+    const session = await opencode.sessions.create({
+      agent: AGENT_ID,
+      location: { directory: RUNNER_DIR },
+    });
+    process.stdout.write(
+      `agent resolved: ${AGENT_ID} (session ${session.id})\n`,
+    );
+  } catch (error) {
+    fail(3, `error: agent ${AGENT_ID} does not resolve: ${describe(error)}`);
   }
   process.stdout.write(`dry run ok: ${runDir}\n`);
 }
@@ -290,19 +294,18 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
   if (inventoryArg === undefined) usageError("--inventory is required");
 
   const inventoryPath = path.resolve(inventoryArg);
-  const inventory = await loadInventory(inventoryPath);
-  const triage = await loadTriage(cli);
-  const standing = await loadStanding(cli);
+  // Loads stay as input validation only; the agent reads the files itself.
+  await loadInventory(inventoryPath);
+  await loadFacts(cli);
+  await loadStanding(cli);
   // Absolute path on purpose: the SDK resolves it against the session
   // directory before permission matching, so the workspace-relative edit
   // allow (".state/**") covers it. Do not "fix" this to a relative path.
   const prompt = RESEARCH_PROMPT(
     reportPath,
     inventoryPath,
-    inventory,
-    triage.full,
-    standing,
-    triage.mandates,
+    cli.facts !== undefined ? path.resolve(cli.facts) : "",
+    cli.standing !== undefined ? path.resolve(cli.standing) : "",
   );
 
   const abort = new AbortController();

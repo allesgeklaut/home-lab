@@ -73,10 +73,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--inventory", required=True, help="sanitized inventory JSON path")
     parser.add_argument("--events", help="runner events JSONL path (optional)")
     parser.add_argument(
-        "--mandate",
-        action="append",
-        default=[],
-        help="required substring of a successful news search query (repeatable)",
+        "--facts",
+        help="facts.json path: records collector advisory receipts and the attention list",
     )
     return parser
 
@@ -315,16 +313,72 @@ def _reconstruct(
     return reconstruction
 
 
-def missing_mandates(mandates: list[str], queries: list[str]) -> list[str]:
-    """Return each mandated substring absent from every successful query."""
+def _load_facts(path: Path) -> dict[str, object]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise InputError(f"cannot read facts: {error.strerror or error}") from None
+    except UnicodeDecodeError:
+        raise InputError("facts is not valid UTF-8") from None
+    try:
+        facts = json.loads(text)
+    except ValueError as error:
+        raise InputError(f"facts is not valid JSON: {error}") from None
+    if not isinstance(facts, dict):
+        raise InputError("facts must be a JSON object")
+    return facts
 
-    folded = [query.casefold() for query in queries if query]
-    missing: list[str] = []
-    for mandate in mandates:
-        needle = mandate.strip().casefold()
-        if not needle or not any(needle in query for query in folded):
-            missing.append(mandate)
-    return missing
+
+def record_facts_receipts(ledger: EvidenceLedger, facts: dict[str, object]) -> list[str]:
+    """Record collector advisory receipts from facts into the ledger.
+
+    Advisory receipts and failed lookups (receipt_status "error") are both
+    recorded; the report gate holds findings or disclosures for either.
+    Returns the research-required component ids. Facts are orchestrator-built
+    deterministic input, so malformed receipts fail loudly instead of being
+    skipped: a silently missing receipt would weaken the report gate.
+    """
+
+    if not isinstance(facts, dict):
+        raise InputError("facts must be a JSON object")
+    components = facts.get("components")
+    if not isinstance(components, dict):
+        raise InputError("facts components must be a JSON object")
+    for component_id, entry in components.items():
+        if not isinstance(component_id, str) or not component_id or not isinstance(entry, dict):
+            raise InputError("facts components are invalid")
+        if entry.get("receipt_status") == "error":
+            ledger.record_receipt_error(component_id)
+            continue
+        advisories = entry.get("advisories")
+        if advisories is None:
+            continue
+        if not isinstance(advisories, list):
+            raise InputError("facts advisory receipts must be a list")
+        for advisory in advisories:
+            if not isinstance(advisory, dict):
+                raise InputError("facts advisory receipts are invalid")
+            identifier = advisory.get("id")
+            url = advisory.get("url")
+            if not isinstance(identifier, str) or not identifier:
+                raise InputError("facts advisory receipts are invalid")
+            if not isinstance(url, str) or not url:
+                raise InputError("facts advisory receipts are invalid")
+            summary = advisory.get("summary")
+            ledger.record_receipt(
+                component_id,
+                identifier,
+                url,
+                summary if isinstance(summary, str) else "",
+            )
+    required = facts.get("attention")
+    if required is None:
+        required = []
+    if not isinstance(required, list) or not all(
+        isinstance(item, str) and item for item in required
+    ):
+        raise InputError("facts attention must be a list of instance ids")
+    return list(required)
 
 
 def _derive_ids(sources: list[object], by_url: dict[str, str]) -> list[str] | None:
@@ -428,20 +482,27 @@ def main(argv: list[str] | None = None) -> int:
     except InputError as error:
         return _input_error(error)
 
+    facts: dict[str, object] | None = None
+    if args.facts is not None:
+        try:
+            facts = _load_facts(Path(args.facts))
+        except InputError as error:
+            return _input_error(error)
+
     reconstruction = (
         Reconstruction() if events is None else _reconstruct(events, inventory)
     )
+    if facts is not None:
+        try:
+            record_facts_receipts(reconstruction.ledger, facts)
+        except InputError as error:
+            return _input_error(error)
     derived = derive_evidence_ids(report, reconstruction.ledger)
     try:
         validate_report(report, inventory, reconstruction.ledger)
         errors: list[str] = []
     except ReportValidationError as error:
         errors = _errors(error)
-
-    mandates = list(args.mandate)
-    missing = missing_mandates(mandates, reconstruction.successful_queries)
-    if mandates:
-        errors += [f"mandated news search missing: {mandate}" for mandate in missing]
 
     payload = {
         "valid": not errors,
@@ -453,9 +514,6 @@ def main(argv: list[str] | None = None) -> int:
         "unattributed_searches": reconstruction.unattributed,
         "degraded": _degraded(events is not None, reconstruction),
     }
-    if mandates:
-        payload["mandated_queries"] = mandates
-        payload["missing_mandates"] = missing
     print(json.dumps(payload, ensure_ascii=False))
     return 0 if not errors else 1
 

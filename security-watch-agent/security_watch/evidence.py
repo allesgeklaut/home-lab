@@ -135,6 +135,8 @@ class EvidenceLedger:
     def __init__(self) -> None:
         self._evidence: dict[str, EvidenceItem] = {}
         self._by_url: dict[str, str] = {}
+        self._receipt_advisories: dict[str, set[str]] = {}
+        self._receipt_errors: set[str] = set()
         self.attempts: list[SearchAttempt] = []
         self.successful_calls = 0
         self.empty_calls = 0
@@ -257,6 +259,72 @@ class EvidenceLedger:
 
         with self._lock:
             self._record_failure_locked(query, error, component_id=component_id)
+
+    def record_receipt(
+        self,
+        component_id: str,
+        advisory_id: str,
+        url: str,
+        summary: str = "",
+    ) -> None:
+        """Record one collector advisory receipt as evidence.
+
+        Receipts are deterministic collector facts, not search results: they
+        join the evidence-id and URL maps so report citations resolve to them
+        like any other evidence, but they are never search attempts and do not
+        affect the call counters or search-attributed component coverage.
+        """
+
+        with self._lock:
+            self._receipt_advisories.setdefault(advisory_id, set()).add(component_id)
+            canonical = normalize_url(url)
+            if canonical is None:
+                return
+            if canonical in self._by_url:
+                return
+            evidence_id = f"E{len(self._evidence) + 1}"
+            item = EvidenceItem(
+                evidence_id=evidence_id,
+                query=f"collector receipt: {clean_text(advisory_id, 150)}",
+                title=clean_text(advisory_id, MAX_TITLE_CHARS) or urlsplit(canonical).hostname or canonical,
+                url=canonical,
+                snippet=clean_text(summary, MAX_SNIPPET_CHARS),
+            )
+            self._evidence[evidence_id] = item
+            self._by_url[canonical] = evidence_id
+
+    @property
+    def receipt_component_ids(self) -> set[str]:
+        """Components with at least one recorded advisory receipt."""
+
+        with self._lock:
+            return {
+                component_id
+                for components in self._receipt_advisories.values()
+                for component_id in components
+            }
+
+    def receipt_advisories(self) -> dict[str, set[str]]:
+        """Advisory id -> component ids for every recorded receipt."""
+
+        with self._lock:
+            return {
+                advisory_id: set(components)
+                for advisory_id, components in self._receipt_advisories.items()
+            }
+
+    def record_receipt_error(self, component_id: str) -> None:
+        """Record a failed collector receipt lookup for the component."""
+
+        with self._lock:
+            self._receipt_errors.add(component_id)
+
+    @property
+    def receipt_error_component_ids(self) -> set[str]:
+        """Components whose collector receipt lookup failed."""
+
+        with self._lock:
+            return set(self._receipt_errors)
 
     def _record_failure_locked(
         self,

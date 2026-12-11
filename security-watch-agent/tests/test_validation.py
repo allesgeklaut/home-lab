@@ -7,6 +7,7 @@ from security_watch.evidence import (
     SearchResult,
     normalize_url,
 )
+from security_watch.models import Inventory
 from security_watch.validation import ReportValidationError, validate_report
 
 from .helpers import (
@@ -61,15 +62,6 @@ def test_checked_invented_component_rejected() -> None:
         validate_report(report(**payload), inventory(), ledger_with_evidence())
 
 
-def test_checked_component_without_search_rejected() -> None:
-    payload = report_payload(checked_component_ids=["web-app", "api-service"])
-    with pytest.raises(
-        ReportValidationError,
-        match="checked components without a successful evidence-bearing search",
-    ):
-        validate_report(report(**payload), inventory(), ledger_with_evidence())
-
-
 def test_unsupported_citation_rejected() -> None:
     payload = report_payload()
     payload["findings"][0]["sources"] = ["https://invented.example.test/not-in-ledger"]
@@ -97,41 +89,38 @@ def test_all_clear_without_evidence_rejected() -> None:
         validate_report(report(**payload), inventory(), EvidenceLedger())
 
 
-def test_all_clear_with_partial_reported_coverage_rejected() -> None:
-    payload = report_payload(
-        assessment="no_actionable_findings",
-        findings=[],
-        checked_component_ids=["web-app"],
-        evidence_ids=["E1"],
-        sources=[URL1],
+def test_all_clear_rejected_with_receipt_advisories() -> None:
+    ledger = ledger_with_full_coverage()
+    ledger.record_receipt(
+        "api-service", "GHSA-aaaa-bbbb-cccc", URL2, "Receipt advisory."
     )
-    with pytest.raises(ReportValidationError, match="every inventory component"):
-        validate_report(report(**payload), inventory(), ledger_with_full_coverage())
+    with pytest.raises(ReportValidationError, match="advisory receipts exist"):
+        validate_report(report(**all_clear_payload()), inventory(), ledger)
 
 
-def test_all_clear_requires_searched_coverage_even_when_checked_claims_all() -> None:
+def test_all_clear_accepts_checked_claims_beyond_searched_evidence() -> None:
+    # The free-agent design judges the report, not the workflow: checked ids
+    # only need to exist in the inventory - no process attribution gate.
     ledger = EvidenceLedger()
     ledger.record_success("web app advisory", results(), component_id="web-app")
     ledger.record_success("api advisory", results(), component_id="api-service")
-    with pytest.raises(
-        ReportValidationError,
-        match="successful evidence-bearing search for every inventory component",
-    ):
-        validate_report(report(**all_clear_payload()), inventory(), ledger)
+    validated = validate_report(
+        report(**all_clear_payload()), inventory(), ledger
+    )
+    assert validated.assessment == "no_actionable_findings"
 
 
-def test_all_clear_rejected_after_failed_search() -> None:
+def test_all_clear_tolerates_failed_and_empty_searches() -> None:
+    # Exploration is the agent's judgment: a failed or empty query no longer
+    # blocks an all-clear as long as one successful search exists and no
+    # receipt-affected instance went unreported.
     ledger = ledger_with_full_coverage()
     ledger.record_failure("failed query", "upstream unavailable", component_id="web-app")
-    with pytest.raises(ReportValidationError, match="failed search attempts"):
-        validate_report(report(**all_clear_payload()), inventory(), ledger)
-
-
-def test_all_clear_rejected_after_empty_search() -> None:
-    ledger = ledger_with_full_coverage()
-    ledger.record_success("empty query", [], component_id="web-app")
-    with pytest.raises(ReportValidationError, match="empty search results"):
-        validate_report(report(**all_clear_payload()), inventory(), ledger)
+    ledger.record_success("empty query", [], component_id="api-service")
+    validated = validate_report(
+        report(**all_clear_payload()), inventory(), ledger
+    )
+    assert validated.assessment == "no_actionable_findings"
 
 
 def test_all_clear_accepted_with_clean_successful_evidence() -> None:
@@ -274,10 +263,237 @@ def test_duplicate_title_without_advisory_is_case_insensitive() -> None:
         validate_report(report(**payload), inventory(), ledger_with_evidence())
 
 
-def test_finding_component_must_be_checked() -> None:
+def test_finding_component_must_be_checked_or_receipt_covered() -> None:
     payload = report_payload(checked_component_ids=["api-service", "edge-proxy"])
-    with pytest.raises(ReportValidationError, match="not in checked_component_ids"):
+    with pytest.raises(
+        ReportValidationError, match="neither checked nor receipt-covered"
+    ):
         validate_report(report(**payload), inventory(), ledger_with_full_coverage())
+
+
+def test_finding_on_receipt_covered_component_needs_no_search() -> None:
+    # A collector receipt is verified deterministic evidence: the finding
+    # may rest on it without a component search. The news scan still has to
+    # run, so the ledger carries one unrelated successful search.
+    ledger = EvidenceLedger()
+    ledger.record_success("recent CVE advisories news scan", results())
+    ledger.record_receipt("web-app", "GHSA-aaaa-bbbb-cccc", URL1, "Receipt advisory.")
+    payload = report_payload(
+        checked_component_ids=[],
+        evidence_ids=["E1"],
+        sources=[URL1],
+    )
+    payload["findings"][0]["advisory"] = "GHSA-aaaa-bbbb-cccc"
+    validated = validate_report(report(**payload), inventory(), ledger)
+    assert validated.findings[0].component_id == "web-app"
+    assert validated.checked_component_ids == []
+
+
+def test_receipt_affected_component_without_finding_rejected() -> None:
+    ledger = ledger_with_full_coverage()
+    ledger.record_receipt(
+        "api-service", "GHSA-aaaa-bbbb-cccc", URL2, "Receipt advisory."
+    )
+    # The default finding covers web-app only; the receipt-affected
+    # api-service has no finding.
+    with pytest.raises(
+        ReportValidationError, match="without a finding or disclosure"
+    ):
+        validate_report(report(**report_payload()), inventory(), ledger)
+
+
+def test_receipt_gate_requires_finding_or_disclosure() -> None:
+    # Twelve receipt-affected components and no finding cap: the report
+    # must account for every one - a finding naming it, or an explicit
+    # disclosure in the limitations. Nothing affected may be silently
+    # dropped.
+    ledger = EvidenceLedger()
+    ledger.record_success("sweep", results(), component_id="web-app")
+    affected = [f"comp-{index:02d}" for index in range(12)]
+    urls = {
+        component_id: f"https://advisories.example.test/{component_id}"
+        for component_id in affected
+    }
+    for index, component_id in enumerate(affected):
+        ledger.record_receipt(
+            component_id, f"GHSA-aaaa-bbbb-00{index}", urls[component_id], "Receipt advisory."
+        )
+    many = Inventory.model_validate(
+        {
+            "schema_version": 1,
+            "environment": "test",
+            "components": [
+                {
+                    "id": component_id,
+                    "name": component_id,
+                    "version": "1.0.0",
+                    "ecosystem": "PyPI",
+                }
+                for component_id in affected
+            ],
+        }
+    )
+    def receipt_finding(component_id: str, evidence_id: str) -> dict:
+        return {
+            "component_id": component_id,
+            "title": f"Receipt advisory affects {component_id}",
+            "severity": "high",
+            "status": "confirmed",
+            "sources": [urls[component_id]],
+            "impact": "Synthetic impact.",
+            "recommendation": "Upgrade.",
+            "uncertainty": "Receipt-backed.",
+            "evidence_ids": [evidence_id],
+        }
+
+    # The sweep search records E1/E2 (its two results); the receipts
+    # follow, so E3..E14 map to comp-00..comp-11.
+    ordered = sorted(affected)
+    findings = [
+        receipt_finding(component_id, f"E{index + 3}")
+        for index, component_id in enumerate(ordered)
+    ]
+    # A finding for every affected instance validates - there is no cap
+    # left to hit.
+    validate_report(
+        report(
+            **report_payload(
+                findings=findings,
+                checked_component_ids=[],
+                evidence_ids=["E1", "E2"] + [f"E{index + 3}" for index in range(12)],
+                sources=[urls[component_id] for component_id in ordered],
+            )
+        ),
+        many,
+        ledger,
+    )
+
+    # Dropping one finding without disclosing the instance fails.
+    eleven = findings[:-1]
+    with pytest.raises(
+        ReportValidationError, match="without a finding or disclosure"
+    ):
+        validate_report(
+            report(
+                **report_payload(
+                    findings=eleven,
+                    checked_component_ids=[],
+                    evidence_ids=["E1", "E2"] + [f"E{index + 3}" for index in range(11)],
+                    sources=[urls[component_id] for component_id in ordered[:-1]],
+                )
+            ),
+            many,
+            ledger,
+        )
+
+    # Naming the dropped instance in the limitations accounts for it.
+    deferred = ordered[-1]
+    validate_report(
+        report(
+            **report_payload(
+                findings=eleven,
+                checked_component_ids=[],
+                evidence_ids=["E1", "E2"] + [f"E{index + 3}" for index in range(11)],
+                sources=[urls[component_id] for component_id in ordered[:-1]],
+                limitations=[
+                    f"{deferred} is covered by the comp-00 family finding."
+                ],
+            )
+        ),
+        many,
+        ledger,
+    )
+
+
+def test_receipt_error_requires_finding_or_disclosure() -> None:
+    # A failed receipt lookup is accounted for like an affected one: a
+    # finding naming it, or an explicit disclosure in the limitations.
+    # An all-clear over silent receipt errors is not publishable.
+    ledger = ledger_with_evidence()
+    ledger.record_receipt_error("api-service")
+
+    # All-clear with an undisclosed receipt error fails.
+    with pytest.raises(
+        ReportValidationError, match="without a finding or disclosure"
+    ):
+        validate_report(report(**all_clear_payload()), inventory(), ledger)
+
+    # Disclosing the failed lookup in the limitations makes the all-clear
+    # honest and publishable.
+    validate_report(
+        report(
+            **report_payload(
+                assessment="no_actionable_findings",
+                findings=[],
+                checked_component_ids=["web-app", "api-service", "edge-proxy"],
+                evidence_ids=["E1", "E2"],
+                sources=[URL1, URL2],
+                limitations=[
+                    "api-service receipt lookup failed this run; "
+                    "verified clean by search."
+                ],
+            )
+        ),
+        inventory(),
+        ledger,
+    )
+
+    # The agent may also research the errored instance itself and report
+    # what it found; the receipt error puts the component in scope.
+    validate_report(
+        report(
+            **report_payload(
+                findings=[
+                    {
+                        "component_id": "api-service",
+                        "title": "Receipt lookup failed; researched advisory applies",
+                        "severity": "medium",
+                        "status": "possible",
+                        "sources": [URL1],
+                        "evidence_ids": ["E1"],
+                        "impact": "Synthetic impact.",
+                        "recommendation": "Upgrade.",
+                        "uncertainty": "Receipt evidence unavailable this run.",
+                    }
+                ],
+                checked_component_ids=[],
+            )
+        ),
+        inventory(),
+        ledger,
+    )
+
+
+def test_receipt_advisory_finding_accepted_via_citation() -> None:
+    ledger = ledger_with_full_coverage()
+    ledger.record_receipt(
+        "api-service", "GHSA-aaaa-bbbb-cccc", URL2, "Receipt advisory."
+    )
+    payload = report_payload(
+        findings=[
+            {
+                "component_id": "api-service",
+                "title": "Receipt advisory affects Acme API",
+                "severity": "high",
+                "status": "confirmed",
+                "sources": [URL2],
+                "impact": "Synthetic impact.",
+                "recommendation": "Upgrade.",
+                "uncertainty": "Collector receipt.",
+                "advisory": "GHSA-aaaa-bbbb-cccc",
+                "installed_version": "1.8.0",
+                "affected_versions": ">= 1.8.0, < 1.9.0",
+                "fixed_version": "1.9.0",
+                "exploited": "unknown",
+                "confidence": "high",
+                "evidence_ids": ["E2"],
+            }
+        ],
+        checked_component_ids=["web-app", "api-service", "edge-proxy"],
+        sources=[URL1, URL2],
+    )
+    validated = validate_report(report(**payload), inventory(), ledger)
+    assert validated.findings[0].advisory == "GHSA-aaaa-bbbb-cccc"
 
 
 def test_empty_ledger_with_cited_ids_rejected() -> None:

@@ -92,14 +92,19 @@ class SecurityReport(BaseModel):
         "inconclusive",
     ]
     summary: str = Field(min_length=1, max_length=2000)
-    findings: list[Finding] = Field(default_factory=list, max_length=20)
+    # Findings are gated by honesty, not a count: each names a real
+    # instance and duplicates are rejected, so the inventory ceiling is
+    # the structural bound.
+    findings: list[Finding] = Field(default_factory=list, max_length=MAX_COMPONENTS)
     # An all-clear report must check every inventory component, so the checked
     # list shares the inventory ceiling instead of the legacy 50-item cap.
     checked_component_ids: list[ComponentId] = Field(
         default_factory=list, max_length=MAX_COMPONENTS
     )
-    evidence_ids: list[EvidenceId] = Field(default_factory=list, max_length=40)
-    sources: list[HttpUrl] = Field(default_factory=list, max_length=40)
+    # Sized to hold the deduplicated union of per-finding citations for an
+    # uncapped findings list; the per-finding lists stay tight (8 each).
+    evidence_ids: list[EvidenceId] = Field(default_factory=list, max_length=400)
+    sources: list[HttpUrl] = Field(default_factory=list, max_length=400)
     limitations: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
         min_length=1,
         max_length=10,

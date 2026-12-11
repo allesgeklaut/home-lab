@@ -35,6 +35,12 @@ ROOT = Path(__file__).resolve().parent
 OSV = "https://api.osv.dev/v1/querybatch"
 
 
+OSV_VULN = "https://api.osv.dev/v1/vulns/"
+
+
+RECEIPT_DETAIL_CAP = 25  # Distinct advisory detail fetches per run; beyond it receipts carry ids only.
+
+
 KEV = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 
 
@@ -349,12 +355,17 @@ def collect_local_inventory(config):
             "Host package applicability requires distro advisory research; apt cache is not refreshed by this script.",
         ],
     }
-    installed = command(["dpkg-query", "-W", "-f=${binary:Package}\t${Version}\t${db:Status-Status}\n"])
+    installed = command(["dpkg-query", "-W", "-f=${binary:Package}\t${Version}\t${db:Status-Status}\t${source:Package}\n"])
     for row in installed.splitlines():
-        name, installed_version, status = row.split("\t")
-        name = name.split(":")[0]
-        if (name in config["host_packages"] or any(name.startswith(p) for p in config.get("host_package_prefixes", []))) and status == "installed":
-            inventory["host"]["packages"].append({"name": row.split("\t")[0], "version": installed_version})
+        name, installed_version, status, source = row.split("\t")
+        base = name.split(":")[0]
+        if (base in config["host_packages"] or any(base.startswith(p) for p in config.get("host_package_prefixes", []))) and status == "installed":
+            # "name" keeps the :arch suffix dpkg reported; receipts join on
+            # the arch-stripped name. "source" is the dpkg source package -
+            # OSV's distro data is source-indexed.
+            inventory["host"]["packages"].append(
+                {"name": name, "version": installed_version, "source": source or base}
+            )
     # InRelease mtime is the upstream publication date, NOT last apt update.
     stamp = Path("/var/lib/apt/periodic/update-success-stamp")
     inventory["host"]["apt_last_successful_refresh"] = (
@@ -399,6 +410,9 @@ def collect_local_inventory(config):
             "version_source": "matching image source label (application unverified)" if label_version else "image tag (may not be application version)",
             "exposure": exposure(item["ports"], item["network"], config["exposure"].get(name)),
         }
+        source_label = labels.get("source", "") or ""
+        if label_matches_image(item["image"], source_label):
+            component["upstream"] = source_label
         revision = labels.get("revision", "") or ""
         if re.fullmatch(r"[0-9a-f]{7,64}", revision):
             component["revision"] = revision
@@ -518,28 +532,327 @@ def collect_inventory(config):
     return inventory
 
 
-def advisory_checks(inventory):
-    result = {"checked_at": now(), "osv_matches": [], "osv_queries": [], "kev_candidates": [], "errors": []}
-    packages = inventory["packages"]
+def distro_ecosystem(distribution, release):
+    """OSV distro ecosystem for a collected host, or None when unmappable.
+
+    Pop!_OS tracks Ubuntu's archive and release numbering (ID_LIKE includes
+    ubuntu), so its packages query Ubuntu's ecosystem.
+    """
+    distribution = str(distribution or "").strip().lower()
+    release = str(release or "").strip()
+    if distribution in ("ubuntu", "pop") and re.fullmatch(r"\d{2}\.\d{2}", release):
+        return f"Ubuntu:{release}"
+    if distribution == "debian" and re.fullmatch(r"\d{1,3}", release):
+        return f"Debian:{release}"
+    return None
+
+
+# A distro revision marker inside the dpkg version: Ubuntu builds carry
+# "-0ubuntu3", "+ubuntu1"; Debian security updates carry "+deb13u7",
+# "-1~deb13u1". The marker is one-directional: a match proves a distro
+# build, but its absence does NOT prove upstream. Plain-revision Debian
+# archive builds (e.g. "3.13.5-1", "2:8.4+96") also miss the marker, are
+# classified "upstream", and therefore get no daily receipt - they wait
+# for the recency-ledger rotation instead (roughly a week at the current
+# fleet size). Upstream/third-party builds (nodesource "26.14.0-
+# 1nodesource1", docker "~ubuntu.24.04", Armbian/RPi kernels, tailscale)
+# never match, and Ubuntu's OSV data is indexed by SOURCE package name, so
+# distro receipts are only trustworthy when both signals hold.
+DISTRO_REVISION = {
+    "ubuntu": re.compile(r"ubuntu\d"),
+    "debian": re.compile(r"deb\d"),
+}
+
+
+def _distro_build(ecosystem, version):
+    """True when the version is a genuine build of the distro ecosystem."""
+    family = ecosystem.split(":", 1)[0].lower() if ecosystem else ""
+    marker = DISTRO_REVISION.get(family)
+    return bool(marker) and bool(marker.search(version))
+
+
+def _receipt_rows(inventory):
+    """Receipt rows for every advisory-checkable package-version.
+
+    Runtime container packages use their probe ecosystem. Host OS packages
+    query their host's distro ecosystem by SOURCE package name (OSV distro
+    data is source-indexed), but only when the dpkg version carries the
+    distro's revision marker - a third-party build (nodesource, docker,
+    OMV, RPi/Armbian kernels) is not the distro's lineage and must not read
+    as a clean check; those rows are marked "upstream" and fall back to the
+    orchestrator's recency ledger. A host with an unmappable distro
+    contributes "error" rows so its packages fall back to agent research.
+    """
+    rows = []
+    skipped = []
+    for package in inventory.get("packages", []):
+        if not isinstance(package, dict):
+            continue
+        rows.append(
+            {
+                "name": str(package.get("name", "")),
+                "version": str(package.get("version", "")),
+                "ecosystem": str(package.get("ecosystem", "")),
+                "origin": str(package.get("component", "")),
+            }
+        )
+    hosts = [inventory.get("host", {})]
+    hosts += [
+        remote.get("host", {})
+        for remote in inventory.get("remote_hosts", [])
+        if isinstance(remote, dict)
+    ]
+    for host in hosts:
+        if not isinstance(host, dict):
+            continue
+        alias = str(host.get("alias") or "host")
+        ecosystem = distro_ecosystem(host.get("distribution"), host.get("release"))
+        seen: set[tuple[str, str]] = set()
+        for package in host.get("packages", []):
+            if not isinstance(package, dict):
+                continue
+            name = str(package.get("name", "")).split(":")[0]  # Strip :arch only.
+            version = str(package.get("version", ""))
+            source = str(package.get("source", "")).split(":")[0] or name
+            if not name or not version or (name, version) in seen:
+                continue
+            seen.add((name, version))
+            row = {
+                "name": name,
+                "version": version,
+                "source": source,
+                "origin": f"host:{alias}",
+            }
+            if ecosystem is None:
+                row["ecosystem"] = "unknown"
+                row["error"] = f"distro ecosystem unknown for host {alias}"
+                skipped.append(row)
+            elif not _distro_build(ecosystem, version):
+                row["ecosystem"] = ecosystem
+                row["status"] = "upstream"
+                row["note"] = (
+                    f"upstream/third-party build {version!r} is not a {ecosystem} "
+                    "archive package; distro receipt not trustworthy"
+                )
+                skipped.append(row)
+            else:
+                row["ecosystem"] = ecosystem
+                rows.append(row)
+    return rows, skipped
+
+
+def _advisory_detail(identifier):
+    """One OSV advisory distilled to bounded receipt fields.
+
+    A fetch failure returns fetched=False with the canonical URL only: the
+    advisory id itself is already validated evidence, and the agent can
+    still cite the URL after confirming details with its own searches.
+    """
+    entry = {"url": "https://osv.dev/vulnerability/" + identifier, "fetched": False}
     try:
-        queries = [{"package": {"name": p["name"], "ecosystem": p["ecosystem"]}, "version": p["version"]} for p in packages]
+        advisory = request_json(OSV_VULN + identifier, retry=True)
+        if not isinstance(advisory, dict):
+            raise WatchError("OSV advisory is not an object")
+    except (WatchError, ValueError, TypeError):
+        return entry
+    summary = str(advisory.get("summary") or advisory.get("details") or "")
+    if summary:
+        entry["summary"] = summary[:400]
+    aliases = [
+        str(alias) for alias in advisory.get("aliases", []) if isinstance(alias, str)
+    ]
+    if aliases:
+        entry["aliases"] = aliases[:8]
+    affected_versions = "not stated"
+    fixed_version = "not stated"
+    for affected in advisory.get("affected", []):
+        if not isinstance(affected, dict):
+            continue
+        for event_range in affected.get("ranges", []):
+            if not isinstance(event_range, dict):
+                continue
+            introduced = None
+            fixed = []
+            for event in event_range.get("events", []):
+                if not isinstance(event, dict):
+                    continue
+                if isinstance(event.get("introduced"), str):
+                    introduced = event["introduced"]
+                if isinstance(event.get("fixed"), str):
+                    fixed.append(event["fixed"])
+            if introduced is None and not fixed:
+                continue
+            parts = []
+            if introduced is not None:
+                parts.append(">= " + introduced)
+            if fixed:
+                parts.append("< " + fixed[-1])
+                fixed_version = fixed[-1][:120]
+            affected_versions = ", ".join(parts)[:200]
+            break
+        if affected_versions != "not stated":
+            break
+    entry["affected_versions"] = affected_versions
+    entry["fixed_version"] = fixed_version
+    entry["fetched"] = True
+    return entry
+
+
+def advisory_checks(inventory):
+    result = {
+        "checked_at": now(),
+        "osv_matches": [],
+        "osv_queries": [],
+        "kev_candidates": [],
+        "errors": [],
+        "receipts": {"queries": [], "advisory_details": {}},
+    }
+    rows, skipped = _receipt_rows(inventory)
+    for row in skipped:
+        if row.get("error"):
+            result["errors"].append(
+                f"{row['origin']}: {row['error']}; host packages fall back to agent research"
+            )
+    try:
+        # Host rows query by dpkg source package name (Ubuntu/Debian OSV data
+        # is source-indexed); the receipt keeps the binary name for joins.
+        queries = [
+            {
+                "package": {"name": (row.get("source") or row["name"]), "ecosystem": row["ecosystem"]},
+                "version": row["version"],
+            }
+            for row in rows
+        ]
         response = request_json(OSV, {"queries": queries}, retry=True) if queries else {"results": []}
-        if len(response["results"]) != len(packages):
+        if not isinstance(response, dict) or not isinstance(response.get("results", []), list) or len(response["results"]) != len(rows):
             raise WatchError("OSV returned incomplete results")
         successful_queries = []
-        for package, matches in zip(packages, response["results"]):
+        for row, matches in zip(rows, response["results"]):
+            receipt = {
+                "name": row["name"][:120],
+                "version": row["version"][:80],
+                "ecosystem": row["ecosystem"][:40],
+                "origin": row["origin"][:120],
+                "queried": (row.get("source") or row["name"])[:120],
+                "status": "ok",
+                "advisories": [],
+            }
             if not isinstance(matches, dict) or not isinstance(matches.get("vulns", []), list):
-                raise WatchError("OSV returned malformed results")
+                receipt["status"] = "error"
+                receipt["error"] = "OSV returned malformed results"
+                result["errors"].append(
+                    f"{row['origin']}: OSV returned malformed results for {row['name']}"
+                )
+                result["receipts"]["queries"].append(receipt)
+                continue
+            identifiers = []
             for match in matches.get("vulns", []):
+                if not isinstance(match, dict) or not isinstance(match.get("id"), str):
+                    receipt["status"] = "error"
+                    receipt["error"] = "OSV returned an invalid advisory id"
+                    result["errors"].append(
+                        f"{row['origin']}: OSV returned an invalid advisory id for {row['name']}"
+                    )
+                    break
                 identifier = match["id"]
                 if not re.fullmatch(r"[A-Za-z0-9_.-]{1,150}", identifier):
-                    raise WatchError("OSV returned an invalid advisory id")
-                result["osv_matches"].append({**package, "advisory": identifier, "url": "https://osv.dev/vulnerability/" + identifier})
-            successful_queries.append({**package, "advisories": [m["id"] for m in matches.get("vulns", [])]})
+                    receipt["status"] = "error"
+                    receipt["error"] = "OSV returned an invalid advisory id"
+                    result["errors"].append(
+                        f"{row['origin']}: OSV returned an invalid advisory id for {row['name']}"
+                    )
+                    break
+                identifiers.append(identifier)
+                result["osv_matches"].append(
+                    {
+                        "component": row["origin"],
+                        "ecosystem": row["ecosystem"],
+                        "name": row["name"],
+                        "version": row["version"],
+                        "advisory": identifier,
+                        "url": "https://osv.dev/vulnerability/" + identifier,
+                    }
+                )
+            if receipt["status"] == "error":
+                result["receipts"]["queries"].append(receipt)
+                continue
+            receipt["advisories"] = identifiers
+            result["receipts"]["queries"].append(receipt)
+            successful_queries.append(
+                {
+                    "component": row["origin"],
+                    "ecosystem": row["ecosystem"],
+                    "name": row["name"],
+                    "version": row["version"],
+                    "advisories": identifiers,
+                }
+            )
         # Publish receipts only after the entire response was validated.
         result["osv_queries"] = successful_queries
     except (WatchError, KeyError, TypeError) as error:
-        result["errors"].append(str(error) if isinstance(error, WatchError) else "OSV returned malformed results")
+        message = str(error) if isinstance(error, WatchError) else "OSV returned malformed results"
+        result["errors"].append(message)
+        for row in rows:
+            result["receipts"]["queries"].append(
+                {
+                    "name": row["name"][:120],
+                    "version": row["version"][:80],
+                    "ecosystem": row["ecosystem"][:40],
+                    "origin": row["origin"][:120],
+                    "queried": (row.get("source") or row["name"])[:120],
+                    "status": "error",
+                    "advisories": [],
+                    "error": message,
+                }
+            )
+    for row in skipped:
+        if row.get("status") == "upstream":
+            # Routine skip by design, not an error: the orchestrator maps
+            # these to its recency ledger instead of agent research.
+            result["receipts"]["queries"].append(
+                {
+                    "name": row["name"][:120],
+                    "version": row["version"][:80],
+                    "ecosystem": row["ecosystem"][:40],
+                    "origin": row["origin"][:120],
+                    "status": "upstream",
+                    "advisories": [],
+                    "note": row.get("note", "upstream build; distro receipt not applicable"),
+                }
+            )
+            continue
+        result["receipts"]["queries"].append(
+            {
+                "name": row["name"][:120],
+                "version": row["version"][:80],
+                "ecosystem": row["ecosystem"][:40],
+                "origin": row["origin"][:120],
+                "status": "error",
+                "advisories": [],
+                "error": row.get("error", "distro receipt unavailable"),
+            }
+        )
+    # Component-fair detail fetches: interleave each origin's advisory list so
+    # one component with many advisories cannot starve the others under
+    # RECEIPT_DETAIL_CAP. Deduplicate by first occurrence.
+    per_origin = {}
+    for receipt in result["receipts"]["queries"]:
+        for identifier in receipt["advisories"]:
+            per_origin.setdefault(receipt["origin"], []).append(identifier)
+    identifiers = []
+    for position in range(max((len(ids) for ids in per_origin.values()), default=0)):
+        for origin in per_origin:
+            if position < len(per_origin[origin]):
+                identifier = per_origin[origin][position]
+                if identifier not in identifiers:
+                    identifiers.append(identifier)
+    for identifier in identifiers[:RECEIPT_DETAIL_CAP]:
+        result["receipts"]["advisory_details"][identifier] = _advisory_detail(identifier)
+    for identifier in identifiers[RECEIPT_DETAIL_CAP:]:
+        result["receipts"]["advisory_details"][identifier] = {
+            "url": "https://osv.dev/vulnerability/" + identifier,
+            "fetched": False,
+        }
     try:
         feed = request_json(KEV, retry=True)
         cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).date().isoformat()
