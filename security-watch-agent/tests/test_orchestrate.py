@@ -1953,3 +1953,36 @@ def test_invalid_optional_enum_is_rejected() -> None:
     payload["findings"][0]["exploited"] = "maybe"
     with pytest.raises(ValidationError, match="exploited"):
         SecurityReport.model_validate(payload)
+
+
+def test_research_repair_message_includes_receipt_urls(tmp_path: Path) -> None:
+    research = tmp_path / "research.jsonl"
+    research.write_text(
+        json.dumps(
+            {
+                "type": "finding",
+                "component_id": "odroid-systemd",
+                "sources": ["https://security-tracker.debian.org/tracker/CVE-2026-15059"],
+            }
+        )
+        + "\n"
+    )
+    facts = {
+        "components": {
+            "odroid-systemd": {
+                "advisories": [
+                    {"url": "https://osv.dev/vulnerability/DEBIAN-CVE-2026-15059"},
+                    {"url": "https://osv.dev/vulnerability/DEBIAN-CVE-2026-16742"},
+                ]
+            }
+        }
+    }
+    error = orchestrate.OrchestrateError(
+        "Report validation failed: research line 1 cites URLs not present in its "
+        "cited evidence"
+    )
+    message = orchestrate._research_repair_message(error, research, facts)
+    assert "Line 1:" in message
+    assert "Receipt URLs for odroid-systemd" in message
+    assert "https://osv.dev/vulnerability/DEBIAN-CVE-2026-15059" in message
+    assert "copy verbatim" in message

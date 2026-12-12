@@ -20,7 +20,7 @@ const RESEARCH_PROMPT = (
 
 Write a finding record for each evidence-backed finding:
 {"type":"finding","component_id":"...","title":"...","severity":"critical|high|medium|low|info","status":"confirmed|possible|unverified","sources":["https://..."],"impact":"...","recommendation":"...","uncertainty":"...","advisory":"...","affected_versions":"...","fixed_version":"...","exploited":"yes|no|unknown","confidence":"high|medium|low"}
-The last five fields (advisory through confidence) are optional; omit unknown values rather than guessing. Keep text concise. Cite URLs you saw in searches or receipts.
+The last five fields (advisory through confidence) are optional; omit unknown values rather than guessing. Keep text concise. Cite only URLs copied verbatim from your search results or from the advisory receipt URLs in the facts file - never construct or guess a URL from an ID pattern; drop the source instead.
 
 Use coverage records for the instances you actually checked; multiple batches are allowed:
 {"type":"coverage","checked_component_ids":["..."]}

@@ -58,6 +58,34 @@
             }
           ]
         },
+        "qwen4-35b-compactor": {
+          "modelID": "qwen4-35b",
+          "name": "qwen4-35b-compactor",
+          "limit": {
+            "context": 262144,
+            "input": 229376,
+            "output": 32768
+          },
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "settings": {
+            "reasoningEffort": "off"
+          },
+          "variants": [
+            {
+              "id": "none",
+              "settings": {
+                "reasoningEffort": "off"
+              }
+            }
+          ]
+        },
         "qwen3.8-flash-next": {
           "name": "qwen3.8-flash-next",
           "limit": {
@@ -108,7 +136,7 @@
   },
   "agents": {
     "compaction": {
-      "model": "llama-cpp/qwen4-35b#none"
+      "model": "llama-cpp/qwen4-35b-compactor#none"
     },
     "security-watch": {
       "description": "Daily security review over the full instance inventory with deterministic advisory receipts. Search the web and submit structured research for the local report assembler.",

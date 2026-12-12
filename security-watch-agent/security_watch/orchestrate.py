@@ -1523,7 +1523,7 @@ def _copy_runner_artifacts(run_dir: Path, staging: Path) -> None:
             shutil.copy2(source, run_dir / name)
 
 
-def _research_repair_message(error: OrchestrateError, research_path: Path) -> str:
+def _research_repair_message(error: OrchestrateError, research_path: Path, facts: dict) -> str:
     detail = str(error).removeprefix("Report validation failed: ")
     message = (
         f"Your research submission was rejected: {detail}\n"
@@ -1536,6 +1536,7 @@ def _research_repair_message(error: OrchestrateError, research_path: Path) -> st
         return message
 
     lines = research_path.read_text(encoding="utf-8", errors="replace").split("\n")
+    receipts: dict[str, list[str]] = {}
     excerpts = []
     for number in line_numbers:
         index = int(number) - 1
@@ -1544,7 +1545,26 @@ def _research_repair_message(error: OrchestrateError, research_path: Path) -> st
             excerpt = json.dumps(line[:1200], ensure_ascii=False)
             suffix = " (truncated)" if len(line) > 1200 else ""
             excerpts.append(f"Line {number}: {excerpt}{suffix}")
-    return "\n".join([message, *excerpts])
+            try:
+                record = json.loads(line)
+            except ValueError:
+                record = None
+            component_id = record.get("component_id") if isinstance(record, dict) else None
+            if isinstance(component_id, str) and component_id not in receipts:
+                component = facts.get("components", {}).get(component_id) or {}
+                urls: list[str] = []
+                for advisory in component.get("advisories") or []:
+                    url = advisory.get("url") if isinstance(advisory, dict) else None
+                    if isinstance(url, str) and url not in urls:
+                        urls.append(url)
+                receipts[component_id] = urls[:6]
+    receipt_lines = [
+        f"Receipt URLs for {component_id} (copy verbatim, never construct URLs): "
+        f"{json.dumps(urls)}"
+        for component_id, urls in receipts.items()
+        if urls
+    ]
+    return "\n".join([message, *excerpts, *receipt_lines])
 
 
 def _archive(
@@ -2002,7 +2022,9 @@ def run(
                     if repairs >= MAX_REPAIR_ROUNDS:
                         raise
                     repairs += 1
-                    summary = session.repair(_research_repair_message(error, run_dir / RESEARCH_FILE))
+                    summary = session.repair(
+                        _research_repair_message(error, run_dir / RESEARCH_FILE, facts)
+                    )
         finally:
             session.close()
             _copy_runner_artifacts(run_dir, staging)
