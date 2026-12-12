@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 from .evidence import EvidenceLedger, normalize_url
@@ -91,7 +92,8 @@ def validate_report(
     disclosed_receipts = {
         component_id
         for component_id in accounted_scope - covered_components
-        if any(component_id in limitation for limitation in report.limitations)
+        if any(re.search(rf"(?<![a-z0-9._-]){re.escape(component_id)}(?![a-z0-9_-]|\.[a-z0-9])", limitation)
+               for limitation in report.limitations)
     }
     unaccounted_receipts = accounted_scope - covered_components - disclosed_receipts
     if unaccounted_receipts:
@@ -215,5 +217,5 @@ def validate_report(
     if errors:
         if finding_lines is not None:
             errors.sort(key=lambda message: not message.startswith("research line "))
-        raise ReportValidationError("; ".join(errors[:6]))
+        raise ReportValidationError("; ".join(errors))
     return report

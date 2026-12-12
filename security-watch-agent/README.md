@@ -17,13 +17,13 @@ simple goal (the report) and all information, validates the report's
 honesty, updates standing/alert state, and optionally delivers alerts. It
 does not use the Mistral API.
 
-## Why daily triage
+## Daily review
 
-A full 50-component research session in one local-model run failed four live
-attempts (compaction, non-convergence, truncated writes, citation drift). The
-approved pivot is news-driven triage: a mandated news scan selects the day's
-small scope, and standing findings are re-verified every day. A weekly full
-sweep is a later phase; chunking is not built here.
+One serial session receives the full inventory. The agent chooses what to
+research. It uses native tools to submit findings and coverage decisions
+throughout the session. Python validates each finding separately and saves
+accepted records in the private run archive. See [the runner guide](runner/README.md)
+for isolated evaluation and offline diagnosis.
 
 ## Live verification (manual, 2026-11-30)
 
@@ -39,12 +39,10 @@ prompt was tightened and later runs passed, including full `--notify` runs
 with alerts, standing findings, and dashboard-compatible publication. The
 07:00 cron now runs the successor.
 
-A rejected report is mechanical, not a judgment failure: the orchestrator
-sends the exact validation errors back over the runner's turn protocol (up
-to five repair rounds within the shared deadline), and the agent rewrites
-the report from its existing in-process research context. The gate stays
-binary — only a fully revalidated report publishes, and an exhausted repair
-chain fails closed exactly like a single rejection.
+The current runner checks the completed submission independently against
+the recorded search events and collector receipts. It can request up to five
+correction turns within the shared deadline. Interrupted runs keep their
+journal for diagnosis. Only a fully validated report can be published.
 
 ## Flow
 
@@ -108,8 +106,8 @@ chain fails closed exactly like a single rejection.
    `--events-log`, and `--standing`, under the configured deadline.
    `EXA_API_KEY` and `OPENCODE_ENABLE_EXA` are removed from the child
    environment, so websearch stays keyless. The agent chooses its searches
-   and submits findings, coverage decisions, and an overview as individual
-   records in `research.jsonl`.
+   and submits findings, coverage decisions and an overview through tools.
+   Python generates `research.jsonl` from the saved journal.
 5. **Validate** — calls `security_watch.runner_validate` programmatically.
    It rebuilds the evidence ledger from the runner events, records the
    facts' advisory receipts as a second evidence class, and assembles the
@@ -156,19 +154,14 @@ overlap on the same component, so a re-cited advisory with a drifted ID set
 (a CVE one day, its GHSA the next) updates the item under the new key instead
 of resolving the old one and re-alerting. A new item or a changed fingerprint
 alerts through `notified.json`. An open item is cleared
-only when its component is in the inventory, had a successful search in the
-run, and no matching finding was reported; it is appended to
+only after an explicit `fixed` or `not_affected` decision with the exact
+current version, a reason and a search result attributed to that component.
+A fix also requires a change from the recorded prior version.
+A known advisory identifier must match the
+evidence. Conflicting receipts and matching findings prevent resolution.
+Resolved items are appended to
 `resolved_findings` in `latest.json` with a resolution text and `resolved_at`,
 and the notification body lists it. Items without that evidence remain open.
-
-## News queries
-
-`news_queries` in `security_watch/orchestrate.json` is a list of required
-substrings for successful websearch queries. The runner prompt requires each
-substring verbatim (case-insensitive; the agent may extend the wording), and
-the validator rejects the report if any mandate is absent from the events log.
-The draft defaults cover recent advisories, ecosystem malware/supply-chain
-news, CISA KEV additions, and exploitation in the wild.
 
 ## Config
 
@@ -178,9 +171,9 @@ collection values are ported verbatim from
 `exposure`, `host_packages`, `host_package_prefixes`, `python_containers`),
 with run state and delivery keys of its own (`state_dir`, `retention_days`,
 `ntfy_url`, and `ntfy_token_file`). Runner settings are `deadline_seconds`
-(3600, passed to the runner), `max_components` (100; at most 200),
-`recency_days` (7) and `recency_cap` (8) for the verification ledger, and
-`news_queries`. The whole run also has an alarm-style bound of
+(3600, passed to the runner), `max_components` (200),
+`recency_days` (7) and `recency_cap` (8) for the verification ledger.
+The whole run also has an alarm-style bound of
 `deadline_seconds + 300`.
 
 The default state directory is `~/.local/state/security-watch`. The config is
@@ -216,36 +209,21 @@ validator by absolute path and fails closed if it is missing.
 
 Only running containers with a version other than `unknown` are mapped. A
 container's display name is its image's application leaf, or the container
-name when the image is local/private or the leaf is generic. Packages use the
-package name as the component ID, so the same package observed in several
-containers collapses to the first version; the deterministic OSV check still
-covers every collected package version. Host OS packages follow the curated
-`host_packages` order, with `host_package_prefixes` families after it. The
-running host kernel is one `OS` component.
+name when the image is local, private or generic. Each host or container
+has its own package instances. Receipt rows join by origin, name and version.
+The inventory cap applies to containers, runtime packages, the kernel and
+host packages in that order. The report discloses dropped items.
 
-The cap cannot hold every collected item. Priority is containers, then
-packages, then the kernel, then OS packages. Packages outrank OS packages
-because only packages feed the deterministic OSV checks; OS-package research
-is advisory-only. Everything dropped is listed in the report's limitations.
-
-The prompt-facing Inventory contains no hostnames, paths, users, SSH targets,
-or registry credentials. Remote aliases are removed from IDs, package owners,
-and limitations. `latest.json` intentionally carries the raw collected inventory
-for the dashboard, matching what it expects.
+The staged inventory contains instance IDs including host aliases. Search
+queries must use only public product information. The dashboard retains
+the collected inventory in latest.json.
 
 ## Runner
 
-`runner/README.md` documents the runner. It is an in-process OpenCode host
-with the `security-watch` agent: websearch-only, deny-all permissions with
-workspace-relative allows (model and step bound in `runner/opencode.json`). It
-writes `research.jsonl` and the JSONL event log, counts successful websearch
-calls fail-closed, and exits 0/2/3/4 for ok/input/contract/deadline.
-
-The runner grants read access to that run's staged inputs and research
-records, and write access only to its `research.jsonl` under
-`runner/.state/runs/<stamp>`. The orchestrator archives the raw submission
-and assembles `report.json` with installed versions and verified citations
-under `<state_dir>/runs/<stamp>/` after validation.
+The embedded OpenCode host grants the agent read access to three staged
+inputs, web search and four review tools. The agent has no file write
+permission. The runner records SDK events in the private archive. Python
+owns the journal, research records and final report.
 
 ## State and alerts
 
@@ -254,6 +232,7 @@ under `<state_dir>/runs/<stamp>/` after validation.
   latest.json / latest.md
   reports/<stamp>.json / .md
   runs/<stamp>/{inventory.json,facts.json,research.jsonl,report.json,events.jsonl,runner.log}
+  runs/<stamp>/{review.json,standing-input.json}
   standing.json
   inventory.json          # committed full-inventory snapshot
   notified.json

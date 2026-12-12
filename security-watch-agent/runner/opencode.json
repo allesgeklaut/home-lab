@@ -152,6 +152,26 @@
           "action": "websearch",
           "resource": "*",
           "effect": "allow"
+        },
+        {
+          "action": "submit_findings",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "record_review",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "review_status",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "finish_review",
+          "resource": "*",
+          "effect": "allow"
         }
       ],
       "steps": 60

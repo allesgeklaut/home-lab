@@ -13,7 +13,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -24,6 +23,7 @@ from pydantic import ValidationError
 from .identity import ADVISORY_TOKEN, advisory_ids, finding_key
 from .inventory import InventoryError, load_inventory
 from .models import MAX_COMPONENTS, Inventory, InventoryComponent, SecurityReport
+from .review import Journal, annotate, verify_references
 from .runner_validate import (
     RESEARCH_FILE,
     InputError,
@@ -35,6 +35,8 @@ from .runner_validate import (
     derive_evidence_ids,
     record_facts_receipts,
 )
+from .storage import atomic_json as _atomic_json
+from .storage import atomic_text as _atomic_text
 from .validation import ReportValidationError, validate_report
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -437,10 +439,8 @@ def _tail(path: Path) -> str:
 class RunnerSession:
     """One runner process driven by its turn protocol.
 
-    Each runner stdout line is a turn summary; each stdin line is a JSON
-    ``{"text": ...}`` repair message re-prompted to the same in-process agent
-    session. The orchestrator validates between turns and owns repair
-    policy; this class only moves bytes and enforces the process lifetime.
+    Dispatch serialized tool requests until the runner returns a turn
+    summary. Final validation and repair stay outside this loop.
     """
 
     def __init__(self, process, run_dir: Path, deadline: int, log) -> None:
@@ -451,21 +451,34 @@ class RunnerSession:
         self._started = time.time()
         self._closed = False
         self.summary: dict = {}
+        self.journal: Journal | None = None
+        self.archive = run_dir
 
     def _read_turn(self) -> dict:
-        line = self._process.stdout.readline()
-        if not line:
-            self._wait()
-            raise OrchestrateError(f"Runner exited before a turn completed: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
-        try:
-            summary = json.loads(line)
-        except ValueError:
-            raise OrchestrateError("Runner turn line is not valid JSON") from None
+        while True:
+            line = self._process.stdout.readline()
+            if not line:
+                self._wait()
+                raise OrchestrateError(f"Runner exited before a turn completed: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
+            try:
+                summary = json.loads(line)
+            except ValueError:
+                raise OrchestrateError("Runner turn line is not valid JSON") from None
+            if not isinstance(summary, dict) or "method" not in summary:
+                break
+            if self.journal is None:
+                self.journal = Journal(self._run_dir, self.archive, self._started + self._deadline)
+            result = self.journal.call(summary["method"], summary.get("input"))
+            self._process.stdin.write(json.dumps({"result": result}) + "\n")
+            self._process.stdin.flush()
         if not isinstance(summary, dict) or summary.get("ok") is not True:
             detail = summary.get("error") if isinstance(summary, dict) else "invalid turn line"
             raise OrchestrateError(f"Runner turn failed: {_clean(str(detail), 300)}")
         self.summary = summary
         return summary
+
+    def resolutions(self, events_path, inventory):
+        return self.journal.resolutions(events_path, inventory) if self.journal else {}
 
     def repair(self, message: str) -> dict:
         try:
@@ -564,9 +577,10 @@ def run_runner(
         log.close()
         raise OrchestrateError(f"Runner failed to start ({type(error).__name__})") from None
     session = RunnerSession(process, run_dir, deadline, log)
+    session.archive = events_log.parent
     try:
         session.summary = session._read_turn()
-    except OrchestrateError:
+    except Exception:
         try:
             session.close()
         except OrchestrateError:
@@ -586,6 +600,9 @@ def validate_run(
         inventory = load_inventory(inventory_path)
         events = _load_events(Path(events_path))
         reconstruction = _reconstruct(events, inventory)
+        journal_path = Path(events_path).parent / "review.json"
+        if journal_path.exists():
+            verify_references(_read_json(journal_path, {}), reconstruction.ledger, facts)
         if facts is not None:
             record_facts_receipts(reconstruction.ledger, facts)
         report, finding_lines = _load_candidate(Path(report_path), inventory)
@@ -1112,25 +1129,6 @@ def _load_issue_keys(path: Path) -> set[str]:
     return set(data)
 
 
-def _atomic_text(path: Path, text: str) -> None:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, delete=False
-        ) as output:
-            temporary = output.name
-            output.write(text)
-        os.replace(temporary, path)
-    finally:
-        if temporary and os.path.exists(temporary):
-            os.unlink(temporary)
-
-
-def _atomic_json(path: Path, data) -> None:
-    _atomic_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-
-
 def _finding_key(finding) -> str:
     return finding_key(finding.component_id, finding.title, finding.advisory)
 
@@ -1255,6 +1253,7 @@ def _reconcile_standing(
     checked_at: str,
     inventory_ids: set[str],
     searched_ids: set[str],
+    resolutions: dict[str, str],
 ) -> tuple[dict[str, dict], list[dict]]:
     next_items: dict[str, dict] = {}
     for index, finding in enumerate(findings):
@@ -1282,14 +1281,12 @@ def _reconcile_standing(
         if key in handled or key in next_items:
             continue
         component_id = item["component_id"]
-        if component_id in inventory_ids and component_id in searched_ids:
+        if (component_id in inventory_ids and component_id in searched_ids
+                and key in resolutions):
             resolved.append(
                 {
                     **item,
-                    "resolution": (
-                        f"Successful re-check of {component_id} reported no matching "
-                        "finding in this run."
-                    ),
+                    "resolution": resolutions[key],
                     "resolved_at": checked_at,
                 }
             )
@@ -1653,7 +1650,7 @@ def _archive(
         "assessment": report.assessment,
         "summary": report.summary,
         "checked_components": list(report.checked_component_ids),
-        "limitations": _unique(limitations),
+        "limitations": _unique([*limitations, *report.limitations]),
         "findings": [_archive_finding(finding, mapped) for finding in report.findings],
         "searches": searches,
         "usage": usage,
@@ -1777,7 +1774,7 @@ def _markdown(archive: dict) -> str:
                 "",
                 f"### {_md(finding['component'], 80)} — {_md(finding['title'], 200)}",
                 "",
-                "Resolution: " + _md(finding["resolution"], 500),
+                "Resolution: " + _md(finding["resolution"], 1000),
                 "",
                 "Resolved at: " + _md(finding["resolved_at"], 40),
             ]
@@ -1903,6 +1900,57 @@ def _stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
 
 
+def review_run(config, staging, run_dir, facts, standing, runner, validator):
+    """Run the same evidence checks in isolated evaluation and production."""
+    inventory = run_dir / "inventory.json"
+    events = run_dir / "events.jsonl"
+    staged_facts = json.loads(json.dumps(facts))
+    staged_standing = [dict(item) for item in standing]
+    annotate(staged_facts, staged_standing)
+    _atomic_json(staging / "facts.json", staged_facts)
+    _atomic_json(staging / "standing.json", staged_standing)
+    shutil.copyfile(inventory, staging / "inventory.json")
+    try:
+        session = runner(
+            config,
+            staging / "inventory.json",
+            staging,
+            events_log=events,
+            standing_path=staging / "standing.json",
+            facts_path=staging / "facts.json",
+        )
+        try:
+            summary = session.summary
+            for attempt in range(MAX_REPAIR_ROUNDS + 1):
+                _copy_runner_artifacts(run_dir, staging)
+                try:
+                    validated = validator(
+                        run_dir / RESEARCH_FILE, inventory, events, facts=facts
+                    )
+                    break
+                except OrchestrateError as error:
+                    if attempt == MAX_REPAIR_ROUNDS or not isinstance(
+                        error.__cause__, (ReportInputError, ReportValidationError)
+                    ):
+                        raise
+                    message = (
+                        f"Review rejected: {error}. Use review_status, correct records with tools and finish_review."
+                        if getattr(session, "journal", None)
+                        else _research_repair_message(error, run_dir / RESEARCH_FILE, facts)
+                    )
+                    summary = session.repair(message)
+        finally:
+            session.close()
+    finally:
+        _copy_runner_artifacts(run_dir, staging)
+    resolutions = (
+        session.resolutions(events, load_inventory(inventory))
+        if hasattr(session, "resolutions") else {}
+    )
+    _atomic_json(run_dir / "report.json", validated.report.model_dump(mode="json"))
+    return validated, summary, resolutions, attempt
+
+
 def run(
     config: dict,
     send_notifications: bool = False,
@@ -1977,59 +2025,12 @@ def run(
         # The events log stays in state for the orchestrator.
         staging = RUNNER_DIR / ".state" / "runs" / stamp
         staging.mkdir(mode=0o700, parents=True, exist_ok=True)
-        standing_input_path = staging / "standing.json"
-        _atomic_json(standing_input_path, list(stored_standing.values()))
-        staging_inventory_path = staging / "inventory.json"
-        _atomic_json(
-            staging_inventory_path, mapped.inventory.model_dump(mode="json")
-        )
-        staging_facts_path = staging / "facts.json"
-        _atomic_json(staging_facts_path, facts)
-        session = runner(
-            config,
-            staging_inventory_path,
-            staging,
-            # The events log is the orchestrator's audit trail and lives in
-            # the state run dir, outside the agent's file permissions: the
-            # agent must not be able to read or rewrite the evidence that
-            # validation reconstructs its searches from.
-            events_log=run_dir / "events.jsonl",
-            standing_path=standing_input_path,
-            facts_path=staging_facts_path,
-        )
         try:
-            summary = session.summary
-            repairs = 0
-            while True:
-                _copy_runner_artifacts(run_dir, staging)
-                try:
-                    validated = validator(
-                        run_dir / RESEARCH_FILE,
-                        inventory_path,
-                        run_dir / "events.jsonl",
-                        facts=facts,
-                    )
-                    break
-                except OrchestrateError as error:
-                    # A rejected report is mechanical: the runner session
-                    # holds the research context, so send the exact errors
-                    # back over the turn protocol instead of discarding the
-                    # run. Only report-content rejections are repairable;
-                    # plumbing failures re-raise immediately. The gate stays
-                    # binary - only a fully revalidated report publishes.
-                    if not isinstance(error.__cause__, (ReportInputError, ReportValidationError)):
-                        raise
-                    if repairs >= MAX_REPAIR_ROUNDS:
-                        raise
-                    repairs += 1
-                    summary = session.repair(
-                        _research_repair_message(error, run_dir / RESEARCH_FILE, facts)
-                    )
+            validated, summary, resolutions, repairs = review_run(
+                config, staging, run_dir, facts, stored_standing.values(), runner, validator
+            )
         finally:
-            session.close()
-            _copy_runner_artifacts(run_dir, staging)
             shutil.rmtree(staging, ignore_errors=True)
-        _atomic_json(run_dir / "report.json", validated.report.model_dump(mode="json"))
         checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         limitations = list(mapped.limitations)
         if not facts_notes["baseline"]:
@@ -2134,7 +2135,13 @@ def run(
             checked_at,
             set(mapped.inventory.component_ids()),
             set(validated.searched_component_ids),
+            resolutions,
         )
+        carried = set(stored_standing).intersection(standing_next) - set(matches.values())
+        if carried:
+            limitations.append(
+                f"{len(carried)} prior findings remain open without a verified disposition."
+            )
 
         delivered_path = state / "dependabot.json"
         delivered = _load_branches(delivered_path)

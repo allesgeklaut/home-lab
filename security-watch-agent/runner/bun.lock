@@ -5,6 +5,7 @@
     "": {
       "name": "security-watch-runner",
       "dependencies": {
+        "@opencode/plugin": "2.5.1",
         "@opencode/sdk": "^2.5.1",
       },
       "devDependencies": {

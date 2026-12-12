@@ -95,7 +95,7 @@ class ReportOverview(BaseModel):
     sources: list[HttpUrl] = Field(default_factory=list, max_length=400)
     limitations: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
         min_length=1,
-        max_length=10,
+        max_length=MAX_COMPONENTS + 10,
     )
     research_notes: str = Field(min_length=1, max_length=2000)
 

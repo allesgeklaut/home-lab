@@ -1,6 +1,5 @@
-import { constants } from "node:fs";
-import { access, appendFile, lstat, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
-import { createInterface } from "node:readline/promises";
+import { Channel, reviewPlugin } from "./review";
+import { appendFile, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpenCode } from "@opencode/sdk";
@@ -10,36 +9,12 @@ const AGENT_ID = "security-watch";
 const RESEARCH_FILE = "research.jsonl";
 const DEFAULT_DEADLINE_SECONDS = 1800;
 
-const RESEARCH_PROMPT = (
-  researchPath: string,
-  inventoryPath: string,
-  factsPath: string,
-  standingPath: string,
-): string =>
-  `You are the daily security reviewer for this homelab. Submit your research at ${researchPath} as JSON Lines: one compact JSON object per physical line, no code fences.
-
-Write a finding record for each evidence-backed finding:
-{"type":"finding","component_id":"...","title":"...","severity":"critical|high|medium|low|info","status":"confirmed|possible|unverified","sources":["https://..."],"impact":"...","recommendation":"...","uncertainty":"...","advisory":"...","affected_versions":"...","fixed_version":"...","exploited":"yes|no|unknown","confidence":"high|medium|low"}
-The last five fields (advisory through confidence) are optional; omit unknown values rather than guessing. Keep text concise. Cite only URLs copied verbatim from your search results or from the advisory receipt URLs in the facts file - never construct or guess a URL from an ID pattern; drop the source instead.
-
-Use coverage records for the instances you actually checked; multiple batches are allowed:
-{"type":"coverage","checked_component_ids":["..."]}
-
-Write exactly one overview record:
-{"type":"overview","assessment":"actionable_findings|no_actionable_findings|inconclusive","summary":"...","limitations":["..."],"research_notes":"..."}
-The overview may also contain "sources" for evidence that does not belong to a finding. Explicitly name any receipt-affected or receipt-error instances not accounted for by a finding in the limitations. Do not mark unknown coverage as checked.
-
-Write records in small batches as you go, without repeatedly reading back or rewriting finished records. Python assembles report.json, fills installed versions and evidence IDs, and merges citations. Do not output those derived fields.
-
-Receipt facts are deterministic collector results: receipt_status "affected" = affected, "clean" = not affected, "unchecked" = no advisory database covers it, "error" = our lookup failed.
-
-You may read the files listed below, read and edit the research file, and search the web. Search only for public advisory information such as software names, versions, and advisory IDs. Do not send instance IDs, local paths, private URLs, or inventory excerpts in queries.
-
-Full inventory (one entry per real instance - a host's package, a container, or a package inside a container): ${inventoryPath}
-
-Advisory receipt facts (per instance: receipt_status, advisories with id/url/summary/versions, kev, new/changed/due flags; plus the attention list): ${factsPath}
-
-Standing items from previous runs: ${standingPath}`;
+const RESEARCH_PROMPT = (inventory: string, facts: string, standing: string) =>
+  `Review this homelab for actionable security updates. Save findings as you go with submit_findings, including still-affected standing items. Cite only R references from facts or S references returned by websearch. Use record_review for actual checks, explicit disclosures of affected/error instances without findings, and standing decisions. Call finish_review with your assessment and stop once accepted. review_status recalls saved progress and references.
+Only the input files are readable. Search only for public product names, versions and advisory information. Never send local paths, private URLs, instance IDs or inventory excerpts in queries.
+Inventory: ${inventory}
+Receipt facts (affected, clean, unchecked or lookup error) and attention list: ${facts}
+Standing findings: ${standing}`;
 
 const USAGE = `Usage:
   bun run run.ts --inventory <path> [--facts <path>] [--standing <path>]
@@ -57,16 +32,13 @@ Options:
   --dry-run             validate inputs and agent resolution; no model call
   --help                show this help
 
-Turn protocol: after each agent turn the runner prints one JSON summary
-line (ok, searches, research, session, elapsed_ms) and then reads stdin.
-Each stdin line is a JSON {"text": "..."} repair message re-prompted to the
-same session; EOF ends the run cleanly. The orchestrator owns validation
-and repair policy; this process only holds the session.
+Real sessions require the Python orchestrator. Tool requests and turn
+summaries use stdout. Tool results and repairs use stdin.
 
 Exit codes:
   0 success
   2 usage or input error
-  3 agent turn failure (execution failed or unreadable research file)
+  3 agent turn or protocol failure
   4 deadline exceeded`;
 
 type Cli = {
@@ -238,16 +210,6 @@ async function loadStanding(cli: Cli): Promise<unknown> {
   return value;
 }
 
-// Python owns content validation and must see malformed but readable files.
-async function researchReadError(researchPath: string): Promise<string | undefined> {
-  try {
-    await access(researchPath, constants.R_OK);
-    return undefined;
-  } catch (error) {
-    return `cannot read research file ${researchPath}: ${describe(error)}`;
-  }
-}
-
 async function dryRun(cli: Cli): Promise<void> {
   const runDir = path.resolve(cli.runDir ?? defaultRunDir());
   if (cli.inventory !== undefined) {
@@ -300,17 +262,6 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
     fail(2, `error: cannot create run directory ${runDir}: ${describe(error)}`);
   }
   const researchPath = path.join(runDir, RESEARCH_FILE);
-  const researchResource = fileResource(researchPath);
-  const existingResearch = await lstat(researchPath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") fail(2, `error: cannot inspect research path: ${describe(error)}`);
-  });
-  if (existingResearch !== undefined && !existingResearch.isFile()) {
-    fail(2, `error: research path is not a regular file: ${researchPath}`);
-  }
-
-  // A rejected report is mechanical, and sessions are process-bound in the
-  // embedded host: repair rounds must happen inside this one invocation,
-  // where the session and its research context are alive.
   const inventoryArg = cli.inventory;
   if (inventoryArg === undefined) usageError("--inventory is required");
 
@@ -327,13 +278,13 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
     .filter((file) => file !== undefined)
     .map(fileResource);
   const prompt = RESEARCH_PROMPT(
-    researchPath,
     inventoryPath,
     factsPath ?? "",
     standingPath ?? "",
   );
 
   const abort = new AbortController();
+  const channel = new Channel();
   let expired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
@@ -347,6 +298,7 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
   try {
     await using opencode = await Promise.race([
       OpenCode.create({
+        plugins: [reviewPlugin(channel, startedAt + cli.deadlineSeconds * 1000)],
         // Isolation: project-config discovery is off and only the runner's
         // own opencode.json loads explicitly. Discovery would otherwise walk
         // up to the repo root and load the host's /opt/stacks/opencode.json -
@@ -460,8 +412,6 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
         location: { directory: RUNNER_DIR },
         permissions: [
           ...readResources.map((resource) => ({ action: "read", resource, effect: "allow" as const })),
-          { action: "read", resource: researchResource, effect: "allow" },
-          { action: "edit", resource: researchResource, effect: "allow" },
         ],
       }),
       deadline,
@@ -484,15 +434,6 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
       return 3;
     }
 
-    // The ledger-based search check lives in the orchestrator's validator
-    // (it re-derives every call from the events log); a no-search report is
-    // rejected there and becomes repairable, not a hard process failure.
-    const problem = await researchReadError(researchPath);
-    if (problem !== undefined) {
-      process.stderr.write(`${problem}\n`);
-      return 3;
-    }
-
     const printTurn = () => {
       process.stdout.write(
         `${JSON.stringify({
@@ -506,26 +447,11 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
     };
     printTurn();
 
-    // A manual invocation has no orchestrator driving repairs over stdin:
-    // exit after the first turn. Piped stdin (the orchestrator) speaks the
-    // repair protocol below.
-    if (process.stdin.isTTY) return 0;
-
-    // Turn protocol: each stdin line is a JSON repair message re-prompted to
-    // the same session; EOF ends the run cleanly. The orchestrator validates
-    // between turns and owns repair policy.
-    const lines = createInterface({ input: process.stdin });
-    try {
-      for await (const line of lines) {
-        const text = line.trim();
-        if (!text) continue;
-        let message: unknown;
-        try {
-          message = (JSON.parse(text) as { text?: unknown }).text;
-        } catch {
-          message = undefined;
-        }
-        if (typeof message !== "string" || message === "") continue;
+    while (true) {
+        const request = await Promise.race([channel.receive(), deadline]);
+        if (!request) break;
+        const message = request.text;
+        if (typeof message !== "string" || !message) throw Error("invalid repair request");
         // Arm the completion resolver before prompting: a turn that ends
         // before the prompt call resolves must still settle this promise.
         const repairedFinish = nextFinish();
@@ -541,15 +467,7 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
           process.stderr.write(`agent turn did not complete (${repaired.status})${detail}\n`);
           return 3;
         }
-        const repairedProblem = await researchReadError(researchPath);
-        if (repairedProblem !== undefined) {
-          process.stderr.write(`${repairedProblem}\n`);
-          return 3;
-        }
         printTurn();
-      }
-    } finally {
-      lines.close();
     }
     return 0;
   } catch (error) {
@@ -557,6 +475,7 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
     process.stderr.write(`agent run failed: ${describe(error)}\n`);
     return 3;
   } finally {
+    channel.close();
     if (timer !== undefined) clearTimeout(timer);
   }
 }
@@ -570,4 +489,5 @@ if (cli.dryRun) {
   await dryRun(cli);
   process.exit(0);
 }
+if (process.stdin.isTTY) usageError("Use python -m security_watch.orchestrate for a live review");
 process.exit(await run(cli, Date.now()));

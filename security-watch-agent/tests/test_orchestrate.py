@@ -219,10 +219,17 @@ def run_once(
     degraded: list | None = None,
     failures: list | None = None,
     notifier=None,
+    resolutions=None,
 ):
     cfg = config(tmp_path)
     collector, state = fake_collector(inventory, checks, dependabot, gap)
-    runner = fake_runner()
+    base_runner = fake_runner()
+
+    def runner(*args, **kwargs):
+        session = base_runner(*args, **kwargs)
+        session.resolutions = lambda *_: resolutions or {}
+        return session
+
     validator = fake_validator(value, degraded, failures=failures)
     code = orchestrate.run(
         cfg,
@@ -702,6 +709,7 @@ def test_partial_run_exits_2_and_sanitizes_source_errors(tmp_path: Path) -> None
     serialized = json.dumps(archive)
     assert "SSH inventory failed" in serialized
     assert "stale-host" not in json.dumps(archive["limitations"])
+    assert "Synthetic test evidence." in archive["limitations"]
     assert any("SSH inventory failed" in item for item in archive["limitations"])
 
 
@@ -1821,6 +1829,11 @@ def test_standing_lifecycle_alert_and_resolution(tmp_path: Path) -> None:
     )
     code, cfg, state = run_once(tmp_path, notify=True, value=clear)
     assert code == 0
+    assert key in json.loads((state_dir / "standing.json").read_text())
+    assert state["notify"] == []
+    code, cfg, state = run_once(tmp_path, notify=True, value=clear,
+                                resolutions={key: "Verified fixed release"})
+    assert code == 0
     assert len(state["notify"]) == 1
     assert "1 resolved" in state["notify"][0]["body"]
     assert "Resolved" in state["notify"][0]["body"]
@@ -1857,7 +1870,7 @@ def test_manual_run_does_not_mutate_standing_or_snapshot(tmp_path: Path) -> None
     assert (state_dir / "standing.json").read_text() == standing_before
     assert (state_dir / "inventory.json").read_text() == snapshot_before
     assert (state_dir / "notified.json").read_text() == notified_before
-    assert json.loads((state_dir / "latest.json").read_text())["resolved_findings"]
+    assert "resolved_findings" not in json.loads((state_dir / "latest.json").read_text())
 
 
 def test_manual_run_creates_no_state_files(tmp_path: Path) -> None:

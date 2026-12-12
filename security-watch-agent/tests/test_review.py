@@ -1,0 +1,204 @@
+import json
+import time
+
+import pytest
+
+from security_watch import orchestrate
+from security_watch.identity import finding_key
+from security_watch.review import Journal, annotate, reference
+from security_watch.runner_validate import ReportInputError, _load_research
+
+from .helpers import INVENTORY, URL1, URL2, agent_payload, inventory
+from .test_runner_validate import _search
+
+
+@pytest.fixture
+def journal(tmp_path):
+    for name, value in {
+        "inventory": INVENTORY,
+        "standing": [{"component_id": "web-app", "title": "CVE-2025-1234"}],
+        "facts": {
+            "components": {
+                "api-service": {
+                    "receipt_status": "affected",
+                    "advisories": [{"id": "CVE-2025-9876", "url": URL2}],
+                }
+            }
+        },
+    }.items():
+        (tmp_path / f"{name}.json").write_text(json.dumps(value))
+    return Journal(tmp_path, tmp_path, time.time() + 60)
+
+
+def finding(ref):
+    item = agent_payload()["findings"][0]
+    del item["sources"]
+    return dict(item, evidence_refs=[ref])
+
+
+def overview():
+    return {
+        k: v
+        for k, v in agent_payload().items()
+        if k in {"assessment", "summary", "limitations", "research_notes"}
+    }
+
+
+def search(journal, tmp_path):
+    events = _search("a", "Acme Web App updates", [("CVE-2025-1234", URL1)])
+    path = tmp_path / "events.jsonl"
+    path.write_text("".join(json.dumps(e) + "\n" for e in events))
+    return next(iter(journal.call("search_index", events[-1]["data"])))
+
+
+def test_search_refs_and_disclosures(journal, tmp_path):
+    ref = search(journal, tmp_path)
+    assert ref == reference("S", URL1)
+    result = journal.call("submit_findings", {"findings": [finding(ref)]})
+    assert result["unchecked"] == ["web-app"]
+    assert "error" in journal.call("finish_review", overview())
+    journal.call(
+        "record_review",
+        {
+            "checked_component_ids": ["web-app"],
+            "disclosures": {"api-service": "Unresolved"},
+        },
+    )
+    assert journal.call("finish_review", overview())["finished"]
+
+    def validate():
+        return orchestrate.validate_run(
+            journal.output,
+            tmp_path / "inventory.json",
+            tmp_path / "events.jsonl",
+            facts=json.loads((tmp_path / "facts.json").read_text()),
+        )
+
+    assert validate().report.findings[0].evidence_ids == ["E1"]
+    (tmp_path / "events.jsonl").write_text("")
+    with pytest.raises(orchestrate.OrchestrateError):
+        validate()
+
+
+def test_batch_retry_restart_and_correction(journal, tmp_path):
+    ref = next(iter(journal.receipts))
+    correct = dict(finding(ref), component_id="api-service")
+    invalid = dict(correct, advisory="CVE-2025-1234")
+    result = journal.call(
+        "submit_findings",
+        {
+            "findings": [
+                finding(ref),
+                correct,
+                invalid,
+                finding("Sunknown"),
+                dict(correct, impact="x" * 1001),
+            ]
+        },
+    )
+    assert ["error" in r for r in result["items"]] == [True, False, True, True, True]
+    resumed = Journal(tmp_path, tmp_path, time.time() + 10)
+    search(resumed, tmp_path)
+    assert resumed.submit(correct) == "F1"
+    assert resumed.call("finish_review", overview())["finished"]
+    assert resumed.submit(dict(correct, replace_id="F1", impact="Corrected")) == "F1"
+    with pytest.raises(ReportInputError, match="overview"):
+        _load_research(resumed.output, inventory())
+    resumed.call("finish_review", overview())
+    report, lines = _load_research(resumed.output, inventory())
+    assert lines == [1]
+    assert report.findings[0].impact == "Corrected"
+
+
+def test_grouped_update_names_secondary_advisory_in_impact(journal):
+    item = finding(next(iter(journal.receipts)))
+    item.update(
+        component_id="api-service",
+        title="Update covering CVE-2025-1234 and related fixes",
+        impact="The release also fixes CVE-2025-9876.",
+    )
+    assert journal.submit(item) == "F1"
+    with pytest.raises(ValueError, match="does not match"):
+        journal.submit(dict(item, impact="Only CVE-2025-1234."))
+
+
+def test_grouped_ghsa_requires_complete_suffix(journal):
+    journal.receipts["Rtest"] = ("web-app", "GHSA-aaaa-bbbb-cccc", URL1)
+    item = finding("Rtest")
+    item.update(title="GHSA-1111-2222-3333", impact="Other GHSA IDs: aaaa-bbbb-cccc")
+    assert journal.submit(item) == "F1"
+    with pytest.raises(ValueError, match="does not match"):
+        journal.submit(dict(item, impact="Other GHSA IDs: aaaa-bbbb-cccc1"))
+
+
+def test_same_url_different_instances():
+    facts = {
+        "components": {
+            k: {"advisories": [{"id": "A", "url": URL1}]}
+            for k in ("web-app", "api-service")
+        }
+    }
+    annotate(facts, [])
+    assert len({c["advisories"][0]["ref"] for c in facts["components"].values()}) == 2
+
+
+def test_only_primary_links_are_eligible(journal):
+    text = f"## [primary]({URL1})\nSee [other]({URL2})"
+    assert journal.call("search_index", {"content": text}) == {
+        reference("S", URL1): "primary"
+    }
+    assert journal.call("review_status", {"source_filter": "web-app"})["sources"] == {
+        reference("S", URL1): URL1
+    }
+    assert set(
+        journal.call("review_status", {"source_filter": "api-service"})["sources"]
+    ) == set(journal.receipts)
+
+
+def test_resolution_needs_explicit_matching_evidence(journal, tmp_path):
+    ref = search(journal, tmp_path)
+    path = tmp_path / "events.jsonl"
+    decision = {
+        "standing_id": "W1",
+        "disposition": "not_affected",
+        "verified_version": "2.4.1",
+        "reason": "Verified fix",
+    }
+    assert "error" in journal.call("record_review", decision)
+    assert journal.resolutions(path, inventory()) == {}
+    journal.call("record_review", dict(decision, evidence_refs=[ref]))
+    key = finding_key("web-app", "CVE-2025-1234")
+    assert journal.resolutions(path, inventory()) == {key: "Verified fix"}
+    journal.standing["W1"]["title"] = "CVE-2025-9999"
+    assert journal.resolutions(path, inventory()) == {}
+    journal.standing["W1"]["component_id"] = "api-service"
+    assert journal.resolutions(path, inventory()) == {}
+
+
+def test_standing_recheck_does_not_imply_remediation(journal, tmp_path):
+    ref = search(journal, tmp_path)
+    journal.standing["W1"]["installed_version"] = "2.4.1"
+    decision = {
+        "standing_id": "W1", "reason": "Rechecked", "evidence_refs": [ref],
+        "verified_version": "2.4.1",
+    }
+    for outcome in ("resolved", "fixed"):
+        assert "error" in journal.call("record_review", dict(decision, disposition=outcome))
+    journal.record(dict(decision, disposition="still_affected"))
+    assert journal.missing_standing() == ["W1"]
+    assert "W1" in journal.call("finish_review", overview())["error"]
+    journal.submit(dict(finding(ref), advisory="CVE-2025-1234"))
+    assert journal.missing_standing() == []
+    assert not journal.resolutions(tmp_path/"events.jsonl", inventory())
+    journal.standing["W1"]["installed_version"] = "2.4.0"
+    journal.record(dict(decision, disposition="fixed"))
+    assert journal.resolutions(tmp_path/"events.jsonl", inventory())
+
+
+def test_collect_all_record_errors(tmp_path):
+    path = tmp_path / "research.jsonl"
+    path.write_text('broken\n{"type":"finding"}\n{"type":"coverage"}\n')
+    with pytest.raises(ReportInputError) as caught:
+        _load_research(path, inventory())
+    for line in (1, 2, 3):
+        assert f"research line {line}" in str(caught.value)

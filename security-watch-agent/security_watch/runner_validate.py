@@ -65,6 +65,7 @@ class Reconstruction:
     unattributed: int = 0
     no_result_urls: int = 0
     successful_queries: list[str] = field(default_factory=list)
+    embedded: set[str] = field(default_factory=set)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -87,7 +88,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def _validation_summary(error: ValidationError) -> str:
     parts: list[str] = []
-    for item in error.errors()[:5]:
+    for item in error.errors():
         location = ".".join(str(part) for part in item.get("loc", ())) or "<root>"
         parts.append(f"{location}: {item.get('msg', 'invalid value')}")
     return "; ".join(parts)
@@ -134,15 +135,18 @@ def _load_research(path: Path, inventory: Inventory) -> tuple[SecurityReport, li
     findings: list[Finding] = []
     finding_lines: list[int] = []
     checked: dict[str, None] = {}
+    errors = []
     for line, text_line in enumerate(text.split("\n"), 1):
         if not text_line.strip():
             continue
         try:
             record = json.loads(text_line)
         except ValueError as error:
-            raise ReportInputError(f"research line {line}: invalid JSON ({error})") from None
+            errors.append(f"research line {line}: invalid JSON ({error})")
+            continue
         if not isinstance(record, dict):
-            raise ReportInputError(f"research line {line}: expected a JSON object")
+            errors.append(f"research line {line}: expected a JSON object")
+            continue
 
         kind = record.pop("type", None)
         try:
@@ -179,10 +183,15 @@ def _load_research(path: Path, inventory: Inventory) -> tuple[SecurityReport, li
             else:
                 raise ReportInputError(f"research line {line}: expected finding, coverage, or overview")
         except ValidationError as error:
-            raise ReportInputError(f"research line {line}: {_validation_summary(error)}") from None
+            errors.append(f"research line {line}: {_validation_summary(error)}")
+        except ReportInputError as error:
+            errors.append(str(error))
 
     if overview is None:
-        raise ReportInputError("research is missing an overview record")
+        errors.append("research is missing an overview record")
+    if errors:
+        raise ReportInputError("; ".join(errors))
+    assert overview is not None
     report = overview.model_dump()
     report["sources"] = list(dict.fromkeys(
         overview.sources + [url for finding in findings for url in finding.sources]
@@ -244,6 +253,8 @@ def _text_content(content: object) -> str:
 
 
 def _results(text: str) -> list[SearchResult]:
+    # When headings delineate primary results, links in snippets are only
+    # research leads. Preserve the legacy unheaded provider format.
     matches = _HEADING_LINK.findall(text) or _MARKDOWN_LINK.findall(text)
     results: list[SearchResult] = []
     seen: set[str] = set()
@@ -386,7 +397,13 @@ def _reconstruct(
         reconstruction.successful += 1
         query = queries.get(call_id, "")
         reconstruction.successful_queries.append(query)
-        results = _results(_text_content(data.get("content")))
+        text = _text_content(data.get("content"))
+        results = _results(text)
+        if _HEADING_LINK.search(text):
+            reconstruction.embedded.update(
+                url for _, raw in _MARKDOWN_LINK.findall(text)
+                if (url := normalize_url(raw)) is not None
+            )
         if not results:
             reconstruction.no_result_urls += 1
         reconstruction.ledger.record_success(
@@ -553,7 +570,7 @@ def _errors(error: ReportValidationError) -> list[str]:
         part
         for part in re.split(r"; (?!missing: |use inconclusive\b)", str(error))
         if part
-    ][:6]
+    ]
 
 
 def _input_error(error: object) -> int:
