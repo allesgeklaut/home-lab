@@ -241,42 +241,18 @@ def _reconstruct(
     events: list[dict[str, object]],
     inventory: Inventory,
 ) -> Reconstruction:
-    created = [
-        data
-        for event in events
-        if event.get("type") == "session.created"
-        and isinstance(data := event.get("data"), dict)
-        and isinstance(data.get("sessionID"), str)
-    ]
-    roots = {
-        data["sessionID"]
-        for data in created
-        if data.get("agent") == "security-watch" and data.get("parentID") is None
-    }
-    sessions = roots | {
-        data["sessionID"]
-        for data in created
-        if data.get("agent") == "advisory-researcher"
-        and isinstance(parent := data.get("parentID"), str)
-        and parent in roots
-    }
-    # Older audit logs can lack session creation events. Still distinguish
-    # calls by session whenever the event includes one.
-    calls = []
+    started: dict[str, str] = {}
+    queries: dict[str, str] = {}
+
     for event in events:
+        kind = event.get("type")
         data = event.get("data")
-        if not isinstance(data, dict) or not isinstance(data.get("id"), str):
+        if not isinstance(data, dict):
             continue
-        session_id = data.get("sessionID")
-        session_id = session_id if isinstance(session_id, str) else None
-        if sessions and session_id not in sessions:
+        call_id = data.get("id")
+        if not isinstance(call_id, str):
             continue
-        calls.append((event.get("type"), (session_id, data["id"]), data))
 
-    started: dict[tuple[str | None, str], str] = {}
-    queries: dict[tuple[str | None, str], str] = {}
-
-    for kind, call_id, data in calls:
         if kind == "session.tool.input.started":
             name = data.get("name")
             if isinstance(name, str):
@@ -304,11 +280,15 @@ def _reconstruct(
     )
 
     # Evidence IDs follow result order, which is the order the agent observed.
-    recorded: set[tuple[str | None, str]] = set()
-    for kind, call_id, data in calls:
-        if kind != "session.tool.success":
+    recorded: set[str] = set()
+    for event in events:
+        if event.get("type") != "session.tool.success":
             continue
-        if call_id in recorded:
+        data = event.get("data")
+        if not isinstance(data, dict):
+            continue
+        call_id = data.get("id")
+        if not isinstance(call_id, str) or call_id in recorded:
             continue
         if call_id not in components:
             continue

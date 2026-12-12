@@ -1,17 +1,15 @@
 # Runner (OpenCode SDK)
 
 Headless security-watch daily review runner: an in-process OpenCode host with
-a locked-down coordinator and three public-advisory researchers on
-`qwen4-35b-worker`. The coordinator launches them through OpenCode and is
-the only report writer. Researchers receive public software details in their
-prompts and use keyless websearch (`provider: "random"`); they have no file
-access. Background compaction stays enabled and summaries use `#none`.
-
-The user message gives the coordinator the report schema, the staged inputs
-(inventory, advisory receipts, and standing items), and the three-way
-research workflow. The coordinator chooses the batches and merges the
-results. The orchestrator validates the report against the evidence ledger
-and deterministic receipts.
+a locked-down agent that uses only the keyless built-in websearch
+(`provider: "random"`) and the local model route named in `opencode.json`.
+The agent runs on the default OpenCode system prompt — no custom contract,
+no step lists, no mandated queries. The user message carries one goal
+(today's `report.json` with the exact JSON schema), all the information
+(the full instance inventory, per-instance advisory receipts, KEV
+candidates, standing items), and the report's honesty rules. How the agent
+works is its own judgment; only the report is validated Python-side after
+the runner exits (`SecurityReport` + evidence ledger + receipts), not here.
 
 The host Node is EOL v18; the runner uses bun, installed user-level at
 `~/.bun/bin/bun` (`curl -fsSL https://bun.sh/install | bash`). The
@@ -37,8 +35,8 @@ the agent resolves: it starts the embedded host with the production config
 and binds a session to the configured agent without sending any prompt, so
 a broken `opencode.json` fails in seconds instead of in a live run.
 For a real manual invocation, put the input files and output directory
-under `runner/.state/`. The coordinator can read the staged inputs and report
-and can write only the current run's `report.json`.
+under `runner/.state/`. Each session can read its own inputs and report
+and can write only its own `report.json`.
 
 Real runs are launched without `EXA_API_KEY`/`OPENCODE_ENABLE_EXA` in the
 environment so the built-in websearch stays keyless. `--events-log` records
@@ -93,8 +91,9 @@ not run.
 
 - `run.ts` — runner CLI and turn-protocol session holder; counts websearch
   executions for the turn summaries.
-- `opencode.json` — coordinator, researcher, and compaction models and
-  permissions. `run.ts` adds exact file grants to the coordinator only.
+- `opencode.json` — the `security-watch` agent: deny-all permissions with
+  websearch allowed. `run.ts` adds each session's file permissions.
+  The model route and step bound live in this file.
 - `.state/runs/<stamp>/` — per-run staging artifacts (gitignored):
   `standing.json`, `report.json`, `runner.log`; the full events log lives at
   `<state>/runs/<stamp>/events.jsonl` (written by the orchestrator via

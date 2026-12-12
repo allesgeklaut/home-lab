@@ -13,8 +13,8 @@
         "apiKey": "{file:/opt/secrets/litellm.key}"
       },
       "models": {
-        "qwen4-35b-worker": {
-          "name": "qwen4-35b-worker",
+        "qwen4-35b": {
+          "name": "qwen4-35b",
           "limit": {
             "context": 262144,
             "input": 253952,
@@ -108,30 +108,12 @@
   },
   "agents": {
     "compaction": {
-      "model": "llama-cpp/qwen4-35b-worker#none"
-    },
-    "advisory-researcher": {
-      "description": "Research public security advisories for the assigned software batch and return findings with source URLs. Do not send instance IDs, local paths, private URLs, or inventory excerpts in searches.",
-      "mode": "subagent",
-      "model": "llama-cpp/qwen4-35b-worker#xhigh",
-      "permissions": [
-        {
-          "action": "*",
-          "resource": "*",
-          "effect": "deny"
-        },
-        {
-          "action": "websearch",
-          "resource": "*",
-          "effect": "allow"
-        }
-      ],
-      "steps": 60
+      "model": "llama-cpp/qwen4-35b#none"
     },
     "security-watch": {
-      "description": "Daily security review over the full instance inventory and deterministic advisory receipts. Coordinate three parallel advisory researchers and write the final report.",
+      "description": "Daily security review over the full instance inventory with deterministic advisory receipts; websearch allowed, writes only the report file. The goal, data, and report schema arrive in the user message; the workflow is the agent's own judgment, only the report is validated.",
       "mode": "primary",
-      "model": "llama-cpp/qwen4-35b-worker#xhigh",
+      "model": "llama-cpp/qwen4-35b#xhigh",
       "permissions": [
         {
           "action": "*",
@@ -141,11 +123,6 @@
         {
           "action": "websearch",
           "resource": "*",
-          "effect": "allow"
-        },
-        {
-          "action": "subagent",
-          "resource": "advisory-researcher",
           "effect": "allow"
         }
       ],

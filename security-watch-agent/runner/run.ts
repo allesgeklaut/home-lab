@@ -6,7 +6,6 @@ import { OpenCode } from "@opencode/sdk";
 
 const RUNNER_DIR = path.dirname(fileURLToPath(import.meta.url));
 const AGENT_ID = "security-watch";
-const RESEARCHER_ID = "advisory-researcher";
 const REPORT_FILE = "report.json";
 const DEFAULT_DEADLINE_SECONDS = 1800;
 
@@ -23,8 +22,6 @@ const RESEARCH_PROMPT = (
 Receipt facts are deterministic collector results: receipt_status "affected" = affected, "clean" = not affected, "unchecked" = no advisory database covers it, "error" = our lookup failed.
 
 You may read the files listed below, read and edit the report, and search the web. Search only for public advisory information such as software names, versions, and advisory IDs. Do not send instance IDs, local paths, private URLs, or inventory excerpts in queries.
-
-After reading the inputs, split the public advisory research into three non-overlapping batches, grouping instances of the same software together. Launch exactly three ${RESEARCHER_ID} subagents before waiting for any results. Give each worker its batch's public software names, versions, and any relevant public advisory IDs in its prompt; workers cannot read files. Ask for checked software and versions, findings, source URLs, and gaps. Wait for all three background results before writing the report. Map results back to the full inventory yourself and use the deterministic receipts. If a batch fails, cover it yourself or mark that coverage incomplete; do not treat it as clean. You alone write the report.
 
 Full inventory (one entry per real instance - a host's package, a container, or a package inside a container): ${inventoryPath}
 
@@ -325,11 +322,6 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
   const readResources = [inventoryPath, factsPath, standingPath]
     .filter((file) => file !== undefined)
     .map(fileResource);
-  const filePermissions = [
-    ...readResources.map((resource) => ({ action: "read", resource, effect: "allow" })),
-    { action: "read", resource: reportResource, effect: "allow" },
-    { action: "edit", resource: reportResource, effect: "allow" },
-  ];
   const prompt = RESEARCH_PROMPT(
     reportPath,
     inventoryPath,
@@ -360,9 +352,6 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
         config: {
           project: false,
           file: path.join(RUNNER_DIR, "opencode.json"),
-          // Session permissions are inherited by child sessions. Attach the
-          // exact file grants to the coordinator agent instead.
-          content: JSON.stringify({ agents: { [AGENT_ID]: { permissions: filePermissions } } }),
         },
       }),
       deadline,
@@ -370,9 +359,6 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
 
     let sessionID: string | undefined;
     let searches = 0;
-    const researchers = new Set<string>();
-    const pendingResearchers = new Set<string>();
-    const deliveries = new Map<string, string>();
     // Tool success events carry no tool name, so match the call id against the
     // name from the input-start event.
     const toolNames = new Map<string, string>();
@@ -398,12 +384,8 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
       eventsLogPath === undefined
         ? {
             types: [
-              "session.created",
-              "session.inbox.enqueued",
-              "session.inbox.delivered",
               "session.tool.input.started",
               "session.tool.success",
-              "session.execution.started",
               "session.execution.succeeded",
               "session.execution.failed",
               "session.execution.interrupted",
@@ -425,52 +407,17 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
           }
           if (sessionID === undefined) continue;
           switch (event.type) {
-            case "session.created":
-              if (event.data.parentID === sessionID && event.data.agent === RESEARCHER_ID) {
-                researchers.add(event.data.sessionID);
-                pendingResearchers.add(event.data.sessionID);
-              }
-              break;
-            case "session.inbox.enqueued": {
-              const { item } = event.data;
-              if (event.data.sessionID !== sessionID || item.type !== "synthetic") break;
-              const metadata = item.payload.metadata;
-              if (metadata?.source === "subagent" && metadata.state !== "running" &&
-                  typeof metadata.childID === "string") {
-                deliveries.set(event.data.inboxID, metadata.childID);
-              }
-              break;
-            }
-            case "session.inbox.delivered": {
-              const childID = deliveries.get(event.data.inboxID);
-              if (event.data.sessionID === sessionID && childID !== undefined) {
-                pendingResearchers.delete(childID);
-                deliveries.delete(event.data.inboxID);
-              }
-              break;
-            }
             case "session.tool.input.started":
-              if (event.data.sessionID === sessionID || researchers.has(event.data.sessionID)) {
-                toolNames.set(`${event.data.sessionID}:${event.data.id}`, event.data.name);
-              }
+              if (event.data.sessionID === sessionID) toolNames.set(event.data.id, event.data.name);
               break;
             case "session.tool.success":
               // A denied or failed call is not evidence; count completed searches.
-              if (toolNames.get(`${event.data.sessionID}:${event.data.id}`) === "websearch") {
+              if (event.data.sessionID === sessionID && toolNames.get(event.data.id) === "websearch") {
                 searches += 1;
               }
               break;
-            case "session.execution.started":
-              if (researchers.has(event.data.sessionID)) {
-                pendingResearchers.add(event.data.sessionID);
-              }
-              break;
             case "session.execution.succeeded":
-              // The coordinator can go idle successfully between background
-              // results. Accept its terminal event only after delivery.
-              if (event.data.sessionID === sessionID && pendingResearchers.size === 0) {
-                resolveFinished?.({ status: "succeeded" });
-              }
+              if (event.data.sessionID === sessionID) resolveFinished?.({ status: "succeeded" });
               break;
             case "session.execution.failed":
               if (event.data.sessionID === sessionID) {
@@ -507,6 +454,11 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
       opencode.sessions.create({
         agent: AGENT_ID,
         location: { directory: RUNNER_DIR },
+        permissions: [
+          ...readResources.map((resource) => ({ action: "read", resource, effect: "allow" as const })),
+          { action: "read", resource: reportResource, effect: "allow" },
+          { action: "edit", resource: reportResource, effect: "allow" },
+        ],
       }),
       deadline,
     ]);
