@@ -142,13 +142,13 @@ def fake_runner(calls: list | None = None, summary: dict | None = None):
     def runner(cfg, inventory_path: Path, run_dir: Path, **kwargs):
         calls.append((inventory_path, run_dir, kwargs))
         run_dir.mkdir(parents=True, exist_ok=True)
-        (run_dir / "report.json").write_text("{}")
-        (run_dir / "events.jsonl").write_text("")
+        (run_dir / orchestrate.RESEARCH_FILE).write_text("{}\n")
+        kwargs["events_log"].write_text("")
         return FakeRunnerSession(
             summary or {
                 "ok": True,
                 "searches": 2,
-                "report": str(run_dir / "report.json"),
+                "research": str(run_dir / orchestrate.RESEARCH_FILE),
                 "session": "ses_test",
                 "elapsed_ms": 10,
             },
@@ -498,26 +498,70 @@ def test_repair_round_fixes_a_rejected_report(tmp_path: Path) -> None:
     assert code == 0
     assert len(runner.messages) == 1
     message = runner.messages[0]
-    assert message.startswith("Your report was rejected:")
+    assert message.startswith("Your research submission was rejected:")
     assert "not-in-ledger" in message
-    assert "edit report.json in place with small targeted edits" in message
+    assert "Correct only the affected records in research.jsonl" in message
     assert (Path(cfg["state_dir"]) / "latest.json").exists()
 
 
-def test_report_schema_error_enters_repair_loop(tmp_path: Path) -> None:
+def test_research_repairs_target_bad_records_and_publish_only_assembled_report(tmp_path: Path) -> None:
     cfg = config(tmp_path)
     collector, _ = fake_collector()
-    runner = fake_runner()
-    accept_repaired_report = fake_validator()
+    messages = []
 
-    def validator(*args, **kwargs):
-        if not runner.messages:
-            return orchestrate.validate_run(*args, **kwargs)
-        return accept_repaired_report(*args, **kwargs)
+    def runner(_cfg, inventory_path, run_dir, *, events_log, **_kwargs):
+        mapped = Inventory.model_validate_json(inventory_path.read_text())
+        component = next(item for item in mapped.components if item.version == "2.4.1")
+        events_log.write_text("".join(json.dumps(event) + "\n" for event in _events()))
+        path = run_dir / orchestrate.RESEARCH_FILE
 
-    assert orchestrate.run(cfg, False, collector=collector, runner=runner, validator=validator) == 0
-    assert len(runner.messages) == 1
-    assert "report does not match SecurityReport" in runner.messages[0]
+        payload = report_payload()
+        finding = payload["findings"][0]
+        finding.pop("evidence_ids")
+        finding.update(type="finding", component_id=component.id, sources=[URL1, URL1])
+        overview = {
+            "type": "overview",
+            "assessment": payload["assessment"],
+            "summary": payload["summary"],
+            "limitations": [
+                f"No receipt for {item.id}." for item in mapped.components if item.id != component.id
+            ],
+            "research_notes": payload["research_notes"],
+        }
+        coverage = {"type": "coverage", "checked_component_ids": [component.id, component.id]}
+        valid_line = json.dumps(finding)
+        unsupported_line = valid_line.replace(URL1, URL2)
+
+        def submit(line):
+            path.write_text(f"{json.dumps(overview)}\n{line}\n{json.dumps(coverage)}\n")
+
+        submit(unsupported_line)
+
+        class RepairSession(FakeRunnerSession):
+            def repair(self, message: str) -> dict:
+                assert not (events_log.parent / "report.json").exists()
+                summary = super().repair(message)
+                if len(messages) == 1:
+                    submit(valid_line.replace("Synthetic impact.", "Synthetic\timpact."))
+                else:
+                    submit(valid_line)
+                return summary
+
+        return RepairSession({"ok": True, "searches": 1}, messages)
+
+    assert orchestrate.run(cfg, False, collector=collector, runner=runner) == 0
+    assert len(messages) == 2
+    assert "research line 2 cites URLs not present" in messages[0]
+    assert "research line 2: invalid JSON" in messages[1]
+    assert all("\nLine 2:" in message and "\nLine 1:" not in message for message in messages)
+    archive = next((Path(cfg["state_dir"]) / "runs").iterdir())
+    report_data = json.loads((archive / "report.json").read_text())
+    assert (archive / orchestrate.RESEARCH_FILE).exists()
+    assert report_data["sources"] == [URL1]
+    assert report_data["evidence_ids"] == ["E1"]
+    assert report_data["findings"][0]["installed_version"] == "2.4.1"
+    assert report_data["findings"][0]["evidence_ids"] == ["E1"]
+    assert report_data["checked_component_ids"] == [report_data["findings"][0]["component_id"]]
 
 
 def test_repair_rounds_are_bounded_at_five(tmp_path: Path) -> None:

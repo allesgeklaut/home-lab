@@ -25,11 +25,12 @@ from .identity import ADVISORY_TOKEN, advisory_ids, finding_key
 from .inventory import InventoryError, load_inventory
 from .models import MAX_COMPONENTS, Inventory, InventoryComponent, SecurityReport
 from .runner_validate import (
+    RESEARCH_FILE,
     InputError,
     ReportInputError,
     _degraded,
+    _load_candidate,
     _load_events,
-    _load_report,
     _reconstruct,
     derive_evidence_ids,
     record_facts_receipts,
@@ -583,13 +584,13 @@ def validate_run(
 ) -> Validated:
     try:
         inventory = load_inventory(inventory_path)
-        report = _load_report(Path(report_path))
         events = _load_events(Path(events_path))
         reconstruction = _reconstruct(events, inventory)
         if facts is not None:
             record_facts_receipts(reconstruction.ledger, facts)
+        report, finding_lines = _load_candidate(Path(report_path), inventory)
         derived = derive_evidence_ids(report, reconstruction.ledger)
-        validate_report(report, inventory, reconstruction.ledger)
+        validate_report(report, inventory, reconstruction.ledger, finding_lines=finding_lines)
     except (InventoryError, InputError, KeyError, TypeError, ReportValidationError) as error:
         raise OrchestrateError(f"Report validation failed: {error}") from error
     return Validated(
@@ -1516,10 +1517,34 @@ def _copy_runner_artifacts(run_dir: Path, staging: Path) -> None:
     run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     # events.jsonl is written straight into the state run dir by the runner
     # (--events-log); copying it onto itself would raise SameFileError.
-    for name in ("report.json", "runner.log"):
+    for name in (RESEARCH_FILE, "runner.log"):
         source = staging / name
         if source.exists():
             shutil.copy2(source, run_dir / name)
+
+
+def _research_repair_message(error: OrchestrateError, research_path: Path) -> str:
+    detail = str(error).removeprefix("Report validation failed: ")
+    message = (
+        f"Your research submission was rejected: {detail}\n"
+        f"Correct only the affected records in {RESEARCH_FILE}. "
+        "Read only the cited lines if needed, or add records for missing coverage. "
+        "Preserve the other lines and keep one JSON object per line."
+    )
+    line_numbers = list(dict.fromkeys(re.findall(r"\bresearch line (\d+)\b", detail)))[:3]
+    if not line_numbers:
+        return message
+
+    lines = research_path.read_text(encoding="utf-8", errors="replace").split("\n")
+    excerpts = []
+    for number in line_numbers:
+        index = int(number) - 1
+        if 0 <= index < len(lines):
+            line = lines[index]
+            excerpt = json.dumps(line[:1200], ensure_ascii=False)
+            suffix = " (truncated)" if len(line) > 1200 else ""
+            excerpts.append(f"Line {number}: {excerpt}{suffix}")
+    return "\n".join([message, *excerpts])
 
 
 def _archive(
@@ -1959,7 +1984,7 @@ def run(
                 _copy_runner_artifacts(run_dir, staging)
                 try:
                     validated = validator(
-                        run_dir / "report.json",
+                        run_dir / RESEARCH_FILE,
                         inventory_path,
                         run_dir / "events.jsonl",
                         facts=facts,
@@ -1977,17 +2002,12 @@ def run(
                     if repairs >= MAX_REPAIR_ROUNDS:
                         raise
                     repairs += 1
-                    summary = session.repair(
-                        "Your report was rejected: "
-                        + str(error).removeprefix("Report validation failed: ")
-                        + " Correct it from your search and edit report.json"
-                        " in place with small targeted edits; never rewrite the"
-                        " whole file in one call."
-                    )
+                    summary = session.repair(_research_repair_message(error, run_dir / RESEARCH_FILE))
         finally:
             session.close()
             _copy_runner_artifacts(run_dir, staging)
             shutil.rmtree(staging, ignore_errors=True)
+        _atomic_json(run_dir / "report.json", validated.report.model_dump(mode="json"))
         checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         limitations = list(mapped.limitations)
         if not facts_notes["baseline"]:

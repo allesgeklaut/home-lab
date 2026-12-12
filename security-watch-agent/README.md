@@ -107,25 +107,22 @@ chain fails closed exactly like a single rejection.
    inventory (`--inventory`), the facts (`--facts`), a per-run `--run-dir`,
    `--events-log`, and `--standing`, under the configured deadline.
    `EXA_API_KEY` and `OPENCODE_ENABLE_EXA` are removed from the child
-   environment, so websearch stays keyless. The agent uses the default
-   OpenCode system prompt — no step lists, no mandated queries, no
-   process rules. The user message carries the goal (today's report at a
-   path, with the exact JSON schema), all the information (inventory,
-   receipt facts, KEV candidates, standing items), and the honesty rules
-   for the report. How it works — searches, order, coverage — is its own
-   judgment.
+   environment, so websearch stays keyless. The agent chooses its searches
+   and submits findings, coverage decisions, and an overview as individual
+   records in `research.jsonl`.
 5. **Validate** — calls `security_watch.runner_validate` programmatically.
    It rebuilds the evidence ledger from the runner events, records the
-   facts' advisory receipts as a second evidence class, rebinds evidence
-   IDs by cited URL, and judges the report, never the workflow: findings
+   facts' advisory receipts as a second evidence class, and assembles the
+   final report with inventory versions, deduplicated citations, and
+   evidence IDs derived by cited URL. Findings
    must name real instances; every cited URL must be a recorded search
    result or a receipt URL; every receipt-affected instance must be
    accounted for — a finding naming it or an explicit disclosure in the
    limitations, with no finding cap to defer behind;
    an all-clear requires at least one successful search and no
-   receipt-affected instance. A rejected report is sent back verbatim over
-   the turn protocol for up to five repair rounds; degraded provenance
-   checks are recorded, not hidden.
+   receipt-affected instance. A rejected submission gets up to five repair
+   rounds with the errors and the affected records when identifiable.
+   Degraded provenance checks are recorded.
 6. **Report** — writes `reports/<stamp>.json` and `.md`, plus `latest.json`
    and `latest.md`. `latest.json` is dashboard-compatible (see below).
 7. **State** — with `--notify`, reconciles standing findings, sends new/changed
@@ -241,13 +238,14 @@ for the dashboard, matching what it expects.
 `runner/README.md` documents the runner. It is an in-process OpenCode host
 with the `security-watch` agent: websearch-only, deny-all permissions with
 workspace-relative allows (model and step bound in `runner/opencode.json`). It
-writes `report.json` and the JSONL event log, counts successful websearch
+writes `research.jsonl` and the JSONL event log, counts successful websearch
 calls fail-closed, and exits 0/2/3/4 for ok/input/contract/deadline.
 
-The runner grants read access to that run's staged inputs and report, and
-write access only to its `report.json` under `runner/.state/runs/<stamp>`.
-The orchestrator copies the report to `<state_dir>/runs/<stamp>/`, which
-also holds the full mapped inventory, facts, and events log.
+The runner grants read access to that run's staged inputs and research
+records, and write access only to its `research.jsonl` under
+`runner/.state/runs/<stamp>`. The orchestrator archives the raw submission
+and assembles `report.json` with installed versions and verified citations
+under `<state_dir>/runs/<stamp>/` after validation.
 
 ## State and alerts
 
@@ -255,7 +253,7 @@ also holds the full mapped inventory, facts, and events log.
 ~/.local/state/security-watch/
   latest.json / latest.md
   reports/<stamp>.json / .md
-  runs/<stamp>/{inventory.json,facts.json,report.json,events.jsonl,runner.log}
+  runs/<stamp>/{inventory.json,facts.json,research.jsonl,report.json,events.jsonl,runner.log}
   standing.json
   inventory.json          # committed full-inventory snapshot
   notified.json

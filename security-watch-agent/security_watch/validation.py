@@ -40,6 +40,8 @@ def validate_report(
     report: SecurityReport,
     inventory: Inventory,
     ledger: EvidenceLedger,
+    *,
+    finding_lines: list[int] | None = None,
 ) -> SecurityReport:
     """Judge the report's honesty, never the agent's workflow.
 
@@ -135,46 +137,48 @@ def validate_report(
     seen_findings: set[str] = set()
     seen_titles: set[tuple[str, str]] = set()
     for index, finding in enumerate(report.findings, start=1):
+        label = f"finding {index}"
+        if finding_lines is not None:
+            label = f"research line {finding_lines[index - 1]}"
         if finding.component_id not in inventory_ids:
-            errors.append(f"finding {index} uses unknown component ID: {finding.component_id}")
+            errors.append(f"{label} uses unknown component ID: {finding.component_id}")
         if (
             finding.component_id not in checked_set
             and finding.component_id not in receipt_components
             and finding.component_id not in receipt_error_components
         ):
             errors.append(
-                f"finding {index} component is neither checked nor receipt-covered: "
+                f"{label} component is neither checked nor receipt-covered: "
                 f"{finding.component_id}"
             )
 
         finding_evidence = set(finding.evidence_ids)
         if len(finding.evidence_ids) != len(finding_evidence):
-            errors.append(f"finding {index} evidence_ids contains duplicates")
+            errors.append(f"{label} evidence_ids contains duplicates")
         unknown_finding_evidence = finding_evidence - top_evidence_set
         if unknown_finding_evidence:
             errors.append(
-                f"finding {index} cites evidence IDs not listed at the report level: "
+                f"{label} cites evidence IDs not listed at the report level: "
                 f"{_brief(unknown_finding_evidence)}"
             )
 
         finding_sources, invalid_finding_sources = _canonical_sources(finding.sources)
         if invalid_finding_sources:
             errors.append(
-                f"finding {index} cites a URL that is not a canonical http(s) URL: "
+                f"{label} cites a URL that is not a canonical http(s) URL: "
                 f"{_brief(invalid_finding_sources)}"
             )
         allowed_finding_urls = ledger.urls_for(finding_evidence)
         unsupported_finding = finding_sources - allowed_finding_urls
         if unsupported_finding:
             errors.append(
-                "finding "
-                f"{index} cites URLs not present in its cited evidence: "
+                f"{label} cites URLs not present in its cited evidence: "
                 f"{_brief(unsupported_finding)}"
             )
         missing_top_sources = finding_sources - top_sources
         if missing_top_sources:
             errors.append(
-                f"finding {index} sources are missing from the report-level sources: "
+                f"{label} sources are missing from the report-level sources: "
                 f"{_brief(missing_top_sources)}"
             )
 
@@ -182,7 +186,7 @@ def validate_report(
         normalized_title = (finding.component_id, finding.title.strip().lower())
         duplicate = identity in seen_findings or normalized_title in seen_titles
         if duplicate:
-            errors.append(f"finding {index} duplicates an earlier finding")
+            errors.append(f"{label} duplicates an earlier finding")
         seen_findings.add(identity)
         seen_titles.add(normalized_title)
 
@@ -194,20 +198,22 @@ def validate_report(
         ):
             value = getattr(finding, field)
             if value is not None and not value.strip():
-                errors.append(f"finding {index} has a blank {field}")
+                errors.append(f"{label} has a blank {field}")
         if finding.exploited is not None and finding.exploited not in {
             "yes",
             "no",
             "unknown",
         }:
-            errors.append(f"finding {index} has an invalid exploited value")
+            errors.append(f"{label} has an invalid exploited value")
         if finding.confidence is not None and finding.confidence not in {
             "high",
             "medium",
             "low",
         }:
-            errors.append(f"finding {index} has an invalid confidence value")
+            errors.append(f"{label} has an invalid confidence value")
 
     if errors:
+        if finding_lines is not None:
+            errors.sort(key=lambda message: not message.startswith("research line "))
         raise ReportValidationError("; ".join(errors[:6]))
     return report

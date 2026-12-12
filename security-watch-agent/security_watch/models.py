@@ -81,8 +81,8 @@ class Finding(BaseModel):
     confidence: Literal["high", "medium", "low"] | None = None
 
 
-class SecurityReport(BaseModel):
-    """The only model output the local runner will accept as a report."""
+class ReportOverview(BaseModel):
+    """Run-level judgments submitted by the research agent."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -92,6 +92,17 @@ class SecurityReport(BaseModel):
         "inconclusive",
     ]
     summary: str = Field(min_length=1, max_length=2000)
+    sources: list[HttpUrl] = Field(default_factory=list, max_length=400)
+    limitations: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        min_length=1,
+        max_length=10,
+    )
+    research_notes: str = Field(min_length=1, max_length=2000)
+
+
+class SecurityReport(ReportOverview):
+    """Final report assembled from the submitted research and evidence."""
+
     # Findings are gated by honesty, not a count: each names a real
     # instance and duplicates are rejected, so the inventory ceiling is
     # the structural bound.
@@ -104,9 +115,3 @@ class SecurityReport(BaseModel):
     # Sized to hold the deduplicated union of per-finding citations for an
     # uncapped findings list; the per-finding lists stay tight (8 each).
     evidence_ids: list[EvidenceId] = Field(default_factory=list, max_length=400)
-    sources: list[HttpUrl] = Field(default_factory=list, max_length=400)
-    limitations: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
-        min_length=1,
-        max_length=10,
-    )
-    research_notes: str = Field(min_length=1, max_length=2000)

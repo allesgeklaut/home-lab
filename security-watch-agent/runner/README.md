@@ -3,13 +3,11 @@
 Headless security-watch daily review runner: an in-process OpenCode host with
 a locked-down agent that uses only the keyless built-in websearch
 (`provider: "random"`) and the local model route named in `opencode.json`.
-The agent runs on the default OpenCode system prompt — no custom contract,
-no step lists, no mandated queries. The user message carries one goal
-(today's `report.json` with the exact JSON schema), all the information
-(the full instance inventory, per-instance advisory receipts, KEV
-candidates, standing items), and the report's honesty rules. How the agent
-works is its own judgment; only the report is validated Python-side after
-the runner exits (`SecurityReport` + evidence ledger + receipts), not here.
+The agent submits findings, checked component IDs, and a run overview as
+separate JSON lines in `research.jsonl`. Python assembles the final
+`report.json`, filling installed versions from the inventory, merging
+citations, and deriving evidence IDs. It validates the assembled report
+against the evidence ledger and receipts before publishing.
 
 The host Node is EOL v18; the runner uses bun, installed user-level at
 `~/.bun/bin/bun` (`curl -fsSL https://bun.sh/install | bash`). The
@@ -35,22 +33,23 @@ the agent resolves: it starts the embedded host with the production config
 and binds a session to the configured agent without sending any prompt, so
 a broken `opencode.json` fails in seconds instead of in a live run.
 For a real manual invocation, put the input files and output directory
-under `runner/.state/`. Each session can read its own inputs and report
-and can write only its own `report.json`.
+under `runner/.state/`. Each session can read its own inputs and can write
+only its own `research.jsonl`. A direct runner invocation produces that
+submission; the Python orchestrator writes the assembled report.
 
 Real runs are launched without `EXA_API_KEY`/`OPENCODE_ENABLE_EXA` in the
 environment so the built-in websearch stays keyless. `--events-log` records
 every SDK event as JSONL; it is also the input for offline re-validation.
 
 The runner speaks a turn protocol: after each agent turn it prints one
-JSON summary line (`ok`, `searches`, `report`, `session`, `elapsed_ms`)
+JSON summary line (`ok`, `searches`, `research`, `session`, `elapsed_ms`)
 and then reads stdin. Each stdin line is a JSON `{"text": "..."}` repair
 message re-prompted to the same in-process session; EOF ends the run
 cleanly, and a manual run (TTY stdin) exits after the first turn. Sessions
 are process-bound in the embedded host, so repair rounds must happen this
-way: the orchestrator validates between turns and sends the exact errors
-back (up to five rounds within the shared deadline). This process holds the
-session and owns no repair policy.
+way: the orchestrator validates between turns and sends errors with the
+affected line numbers when available (up to five rounds within the shared
+deadline). A readable submission with malformed JSON still reaches Python.
 
 The orchestrator launches the runner with `XDG_CONFIG_HOME`,
 `XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME` under
@@ -65,7 +64,7 @@ instructions.
 | --- | --- |
 | 0 | ok |
 | 2 | usage or input error |
-| 3 | turn failure: agent execution failed, or `report.json` missing/invalid |
+| 3 | turn failure: agent execution failed, or `research.jsonl` couldn’t be read |
 | 4 | deadline exceeded |
 
 ## Validate a run offline
@@ -73,10 +72,10 @@ instructions.
 ```bash
 cd /opt/stacks/security-watch-agent
 .venv/bin/python -m security_watch.runner_validate \
-  --report runner/.state/runs/<run>/report.json \
+  --report <path to research.jsonl or report.json> \
   --inventory <the run's full inventory file> \
   --facts <the run's facts.json> \
-  --events runner/.state/runs/<run>/events.jsonl
+  --events <path to events.jsonl>
 ```
 
 Reconstructs the evidence ledger from the event log and judges the report:
@@ -95,7 +94,8 @@ not run.
   websearch allowed. `run.ts` adds each session's file permissions.
   The model route and step bound live in this file.
 - `.state/runs/<stamp>/` — per-run staging artifacts (gitignored):
-  `standing.json`, `report.json`, `runner.log`; the full events log lives at
+  `standing.json`, `research.jsonl`, `runner.log`; the full events log lives at
   `<state>/runs/<stamp>/events.jsonl` (written by the orchestrator via
   `--events-log`), and the run archive at `<state>/runs/<stamp>/` holds
-  `facts.json`, `inventory.json`, and the copied `report.json`.
+  `facts.json`, `inventory.json`, the raw `research.jsonl`, and the validated
+  `report.json` if the run succeeded.

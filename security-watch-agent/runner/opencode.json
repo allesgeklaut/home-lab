@@ -111,7 +111,7 @@
       "model": "llama-cpp/qwen4-35b#none"
     },
     "security-watch": {
-      "description": "Daily security review over the full instance inventory with deterministic advisory receipts; websearch allowed, writes only the report file. The goal, data, and report schema arrive in the user message; the workflow is the agent's own judgment, only the report is validated.",
+      "description": "Daily security review over the full instance inventory with deterministic advisory receipts. Search the web and submit structured research for the local report assembler.",
       "mode": "primary",
       "model": "llama-cpp/qwen4-35b#xhigh",
       "permissions": [

@@ -19,8 +19,10 @@ from pydantic import ValidationError
 
 from .evidence import EvidenceLedger, SearchResult, normalize_url
 from .inventory import InventoryError, load_inventory
-from .models import Inventory, SecurityReport
+from .models import Finding, Inventory, ReportOverview, SecurityReport
 from .validation import ReportValidationError, validate_report
+
+RESEARCH_FILE = "research.jsonl"
 
 _GENERIC_TERMS = frozenset(
     {
@@ -69,11 +71,11 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m security_watch.runner_validate",
         description=(
-            "Validate a runner report.json against its inventory, rebuilding "
+            "Validate runner research.jsonl or a final report.json against its inventory, rebuilding "
             "the evidence ledger from the runner's events log."
         ),
     )
-    parser.add_argument("--report", required=True, help="report.json path")
+    parser.add_argument("--report", required=True, help="research.jsonl or report.json path")
     parser.add_argument("--inventory", required=True, help="sanitized inventory JSON path")
     parser.add_argument("--events", help="runner events JSONL path (optional)")
     parser.add_argument(
@@ -110,6 +112,93 @@ def _load_report(path: Path) -> SecurityReport:
         raise ReportInputError(
             f"report does not match SecurityReport: {_validation_summary(error)}"
         ) from None
+
+
+def _deduplicate_sources(record: dict) -> None:
+    sources = record.get("sources")
+    if isinstance(sources, list) and all(isinstance(url, str) for url in sources):
+        record["sources"] = list(dict.fromkeys(normalize_url(url) or url for url in sources))
+
+
+def _load_research(path: Path, inventory: Inventory) -> tuple[SecurityReport, list[int]]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise InputError(f"cannot read research file: {error.strerror or error}") from None
+    except UnicodeDecodeError as error:
+        line = error.object[:error.start].count(b"\n") + 1
+        raise ReportInputError(f"research line {line}: invalid UTF-8") from None
+
+    versions = {component.id: component.version for component in inventory.components}
+    overview = None
+    findings: list[Finding] = []
+    finding_lines: list[int] = []
+    checked: dict[str, None] = {}
+    for line, text_line in enumerate(text.split("\n"), 1):
+        if not text_line.strip():
+            continue
+        try:
+            record = json.loads(text_line)
+        except ValueError as error:
+            raise ReportInputError(f"research line {line}: invalid JSON ({error})") from None
+        if not isinstance(record, dict):
+            raise ReportInputError(f"research line {line}: expected a JSON object")
+
+        kind = record.pop("type", None)
+        try:
+            if kind == "overview":
+                if overview is not None:
+                    raise ReportInputError(f"research line {line}: duplicate overview")
+                _deduplicate_sources(record)
+                overview = ReportOverview.model_validate(record)
+            elif kind == "finding":
+                if {"installed_version", "evidence_ids"} & record.keys():
+                    raise ReportInputError(
+                        f"research line {line}: omit installed_version and evidence_ids; "
+                        "Python fills them"
+                    )
+                _deduplicate_sources(record)
+                finding = Finding.model_validate(record)
+                if finding.component_id not in versions:
+                    raise ReportInputError(
+                        f"research line {line}: unknown component ID {finding.component_id}"
+                    )
+                finding.installed_version = versions[finding.component_id]
+                findings.append(finding)
+                finding_lines.append(line)
+            elif kind == "coverage":
+                ids = record.get("checked_component_ids")
+                if record.keys() != {"checked_component_ids"} or not isinstance(ids, list):
+                    raise ReportInputError(
+                        f"research line {line}: coverage requires a checked_component_ids list"
+                    )
+                for component_id in ids:
+                    if not isinstance(component_id, str) or component_id not in versions:
+                        raise ReportInputError(f"research line {line}: unknown checked component ID")
+                    checked[component_id] = None
+            else:
+                raise ReportInputError(f"research line {line}: expected finding, coverage, or overview")
+        except ValidationError as error:
+            raise ReportInputError(f"research line {line}: {_validation_summary(error)}") from None
+
+    if overview is None:
+        raise ReportInputError("research is missing an overview record")
+    report = overview.model_dump()
+    report["sources"] = list(dict.fromkeys(
+        overview.sources + [url for finding in findings for url in finding.sources]
+    ))
+    report["findings"] = findings
+    report["checked_component_ids"] = list(checked)
+    try:
+        return SecurityReport.model_validate(report), finding_lines
+    except ValidationError as error:
+        raise ReportInputError(f"assembled report: {_validation_summary(error)}") from None
+
+
+def _load_candidate(path: Path, inventory: Inventory) -> tuple[SecurityReport, list[int] | None]:
+    if path.suffix == ".jsonl":
+        return _load_research(path, inventory)
+    return _load_report(path), None
 
 
 def _load_events(path: Path) -> list[dict[str, object]]:
@@ -481,7 +570,7 @@ def main(argv: list[str] | None = None) -> int:
         return _input_error(error)
 
     try:
-        report = _load_report(Path(args.report))
+        report, finding_lines = _load_candidate(Path(args.report), inventory)
         events = None if args.events is None else _load_events(Path(args.events))
     except InputError as error:
         return _input_error(error)
@@ -503,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
             return _input_error(error)
     derived = derive_evidence_ids(report, reconstruction.ledger)
     try:
-        validate_report(report, inventory, reconstruction.ledger)
+        validate_report(report, inventory, reconstruction.ledger, finding_lines=finding_lines)
         errors: list[str] = []
     except ReportValidationError as error:
         errors = _errors(error)
