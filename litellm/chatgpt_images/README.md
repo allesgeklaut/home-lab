@@ -73,24 +73,28 @@ docker compose -f /opt/stacks/litellm/compose.yml up -d --build --no-deps chatgp
 python3 /opt/stacks/litellm/chatgpt_images/configure_webui.py
 ```
 
-The configuration helper updates only the Open WebUI image-generation and
-image-edit settings in the current per-key SQLite config (14 keys): it points
-both OpenAI image engines to `http://chatgpt-images:8180/v1`, selects
-`chatgpt-image`, sets generation quality high with PNG output, and saves the
-gateway key in WebUI's private config DB, like its other provider credentials.
+The configuration helper updates only the Open WebUI image settings in the
+current per-key SQLite config (3 keys): Open WebUI v0.13+ serves images
+through the connections framework — `/images/generations` and `/images/edit`
+resolve `image_generation.default_model` / `images.edit.default_model`
+(`{connection_id}:{model_id}`) against the `images.connections` list, and the
+legacy single-engine keys (`image_generation.engine` etc.) are inert once
+connections exist. The helper adds (or refreshes) an openai-type
+`ChatGPT Images` connection at `http://chatgpt-images:8180/v1` with the
+LiteLLM gateway key and model_ids `["chatgpt-image"]` (quality high, PNG),
+points both default-model keys at it, and disables comfyui-type connections
+so ComfyUI stays reachable only through its MCP — the ComfyUI connection is
+kept in place for rollback.
 **That DB and any backups are secrets; never commit them.** If the gateway key
 rotates, rerun the helper and restart the adapter to reload it.
 
-Chat settings are preserved. This **replaces local ComfyUI for both generation
-and editing** while enabled; the ComfyUI workflows and settings remain on disk
-and are restorable. (This was the active configuration 2026-10-18 → 2026-10-26;
-ComfyUI is active again now — run the steps above, then this helper, to
-re-enable the shim.) The
-running WebUI reads these settings per request, so no restart is
-needed — reload the browser to refresh its settings. The helper prints a private
-rollback file path (`0700` directory, `0600` file), never its credential contents.
+Chat settings are preserved. The running WebUI reads these settings per
+request, so no restart is needed — reload the browser to refresh its
+settings. The helper prints a private rollback file path (`0700` directory,
+`0600` file), never its credential contents. This is the active
+configuration since 2026-12-12.
 
-To restore the previous image settings (both engines):
+To restore the previous image configuration:
 
 ```sh
 python3 /opt/stacks/litellm/chatgpt_images/configure_webui.py --restore /path/printed/by/helper/previous.json
