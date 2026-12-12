@@ -13,6 +13,34 @@
         "apiKey": "{file:/opt/secrets/litellm.key}"
       },
       "models": {
+        "qwen3.8-flash-next-compactor": {
+          "modelID": "qwen3.8-flash-next",
+          "name": "qwen3.8-flash-next-compactor",
+          "limit": {
+            "context": 196608,
+            "input": 180224,
+            "output": 16384
+          },
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "settings": {
+            "reasoningEffort": "off"
+          },
+          "variants": [
+            {
+              "id": "none",
+              "settings": {
+                "reasoningEffort": "none"
+              }
+            }
+          ]
+        },
         "qwen4-35b": {
           "name": "qwen4-35b",
           "limit": {
@@ -90,7 +118,8 @@
           "name": "qwen3.8-flash-next",
           "limit": {
             "context": 196608,
-            "output": 16384
+            "input": 188416,
+            "output": 8192
           },
           "modalities": {
             "input": [
@@ -136,12 +165,12 @@
   },
   "agents": {
     "compaction": {
-      "model": "llama-cpp/qwen4-35b-compactor#none"
+      "model": "llama-cpp/qwen3.8-flash-next-compactor#none"
     },
     "security-watch": {
       "description": "Daily security review over the full instance inventory with deterministic advisory receipts. Search the web and submit structured research for the local report assembler.",
       "mode": "primary",
-      "model": "llama-cpp/qwen4-35b#xhigh",
+      "model": "llama-cpp/qwen3.8-flash-next#medium",
       "permissions": [
         {
           "action": "*",
