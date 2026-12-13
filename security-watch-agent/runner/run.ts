@@ -434,13 +434,15 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
       }
     }
 
+    const date = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Vienna" }).format(startedAt);
+    const dateLine = `Today's date is ${date} (Europe/Vienna).\n\n`;
     const location = { directory: RUNNER_DIR };
     const discovery = await Promise.race([
       opencode.sessions.create({ agent: "security-news", location }),
       deadline,
     ]);
     sessionID = discovery.id;
-    await promptSession(discovery.id, NEWS_PROMPT, initialFinish);
+    await promptSession(discovery.id, dateLine + NEWS_PROMPT, initialFinish);
     if (!searches || !newsText.trim()) throw Error("News discovery needs a search and a digest");
     const news = await Promise.race([
       channel.call("save_news", { digest: newsText.trim() }),
@@ -457,7 +459,7 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
     ]);
     sessionID = session.id;
     const prompt = RESEARCH_PROMPT(inventoryPath, factsPath ?? "", standingPath ?? "", JSON.stringify(news));
-    await promptSession(session.id, prompt, nextFinish());
+    await promptSession(session.id, dateLine + prompt, nextFinish());
 
     const printTurn = () => {
       process.stdout.write(
