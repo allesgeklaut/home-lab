@@ -9,7 +9,9 @@ const AGENT_ID = "security-watch";
 const RESEARCH_FILE = "research.jsonl";
 const DEFAULT_DEADLINE_SECONDS = 1800;
 
-const NEWS_PROMPT = `Search today's cybersecurity news and newly published security advisories. Focus on actively exploited vulnerabilities, critical security issues and important security updates. Return a concise digest in English with affected products, versions, CVE identifiers and the S references from websearch for each item.`;
+const NEWS_PROMPT = `Search today's cybersecurity news and newly published security advisories. Focus on Linux, Docker, self-hosted applications, open-source infrastructure and software dependencies. Prioritize actively exploited vulnerabilities, critical security issues and important security updates.
+
+Return a concise digest in English with affected products, versions, CVE identifiers and the S references from websearch for each item.`;
 
 const RESEARCH_PROMPT = (inventory: string, facts: string, standing: string, news: string) =>
   `Review today's news digest and advisory facts against the installed software in this homelab. Report what requires action. Write your report in English.
