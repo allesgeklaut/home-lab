@@ -10,10 +10,14 @@ const RESEARCH_FILE = "research.jsonl";
 const DEFAULT_DEADLINE_SECONDS = 1800;
 
 const RESEARCH_PROMPT = (inventory: string, facts: string, standing: string) =>
-  `Review this homelab for actionable security updates. Save findings as you go with submit_findings, including still-affected standing items. Cite only R references from facts or S references returned by websearch. Use record_review for actual checks, explicit disclosures of affected/error instances without findings, and standing decisions. Call finish_review with your assessment and stop once accepted. review_status recalls saved progress and references.
-Only the input files are readable. Search only for public product names, versions and advisory information. Never send local paths, private URLs, instance IDs or inventory excerpts in queries.
+  `Check today's security news and advisories for vulnerabilities that affect this homelab. Review the installed software and report what requires action.
+
+Save findings as you go with submit_findings, including still-affected standing items. Cite only R references from facts or S references returned by websearch. Use record_review for actual checks, explicit disclosures of affected/error instances without findings, and standing decisions. Call finish_review with your assessment and stop once accepted. review_status recalls saved progress and references.
+
+Only the input files are readable. Never send local paths, private URLs, instance IDs or inventory excerpts in queries.
+
 Inventory: ${inventory}
-Receipt facts (affected, clean, unchecked or lookup error) and attention list: ${facts}
+Receipt facts and attention list: ${facts}
 Standing findings: ${standing}`;
 
 const USAGE = `Usage:
