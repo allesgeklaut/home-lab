@@ -10,7 +10,7 @@ const RESEARCH_FILE = "research.jsonl";
 const DEFAULT_DEADLINE_SECONDS = 1800;
 
 const RESEARCH_PROMPT = (inventory: string, facts: string, standing: string) =>
-  `Check today's security news and advisories for vulnerabilities that affect this homelab. Review the installed software and report what requires action.
+  `First, search today's security news for newly disclosed vulnerabilities affecting this homelab. Then review the supplied advisory facts. Write your report in English.
 
 Save findings as you go with submit_findings, including still-affected standing items. Cite only R references from facts or S references returned by websearch. Use record_review for actual checks, explicit disclosures of affected/error instances without findings, and standing decisions. Call finish_review with your assessment and stop once accepted. review_status recalls saved progress and references.
 
