@@ -39,10 +39,20 @@ export function reviewPlugin(channel: Pick<Channel, "call">, deadline: number): 
           });
         }
       });
+      // Normalize case and alternate IP spellings before SDK permission matching.
+      await ctx.tool.hook("execute.before", event => {
+        if (event.tool === "webfetch") {
+          const input = event.input as { url: string };
+          input.url = new URL(input.url).href;
+        }
+      });
       await ctx.tool.hook("execute.after", async event => {
-        if (event.tool !== "websearch" || event.status !== "completed") return;
+        if (event.status !== "completed") return;
+        if (event.tool !== "websearch" && event.tool !== "webfetch") return;
         const { content } = event.result;
-        const index = await channel.call("search_index", { content });
+        const index = event.tool === "webfetch"
+          ? await channel.call("fetch_index", event.input)
+          : await channel.call("search_index", { content });
         const seconds = Math.max(0, Math.floor((deadline - Date.now()) / 1000));
         const text = "\nEligible primary results (reference to title): " + JSON.stringify(index)
           + "\nReview time remaining in seconds: " + seconds

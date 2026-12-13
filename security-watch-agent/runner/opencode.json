@@ -173,7 +173,8 @@
       "model": "llama-cpp/qwen3.8-flash-next#medium",
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
-        { "action": "websearch", "resource": "*", "effect": "allow" }
+        { "action": "websearch", "resource": "*", "effect": "allow" },
+        { "action": "webfetch", "resource": "*", "effect": "allow" }
       ],
       "steps": 10
     },
@@ -189,6 +190,11 @@
         },
         {
           "action": "websearch",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "webfetch",
           "resource": "*",
           "effect": "allow"
         },

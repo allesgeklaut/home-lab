@@ -19,7 +19,7 @@ does not use the Mistral API.
 
 ## Daily review
 
-Two sessions share one deadline. The first uses only web search and produces
+Two sessions share one deadline. The first searches and reads public sources to produce
 a public news digest, archived with its source URLs in `news.json`. The
 second receives the digest and access to inventory, receipts and standing
 findings. It uses native tools to submit findings and coverage decisions

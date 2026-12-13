@@ -277,21 +277,29 @@ class EvidenceLedger:
 
         with self._lock:
             self._receipt_advisories.setdefault(advisory_id, set()).add(component_id)
-            canonical = normalize_url(url)
-            if canonical is None:
-                return
-            if canonical in self._by_url:
-                return
-            evidence_id = f"E{len(self._evidence) + 1}"
-            item = EvidenceItem(
-                evidence_id=evidence_id,
-                query=f"collector receipt: {clean_text(advisory_id, 150)}",
-                title=clean_text(advisory_id, MAX_TITLE_CHARS) or urlsplit(canonical).hostname or canonical,
-                url=canonical,
-                snippet=clean_text(summary, MAX_SNIPPET_CHARS),
-            )
-            self._evidence[evidence_id] = item
-            self._by_url[canonical] = evidence_id
+            self._record_source(url, f"collector receipt: {clean_text(advisory_id, 150)}", advisory_id, summary)
+
+    def record_fetch(self, url: str) -> None:
+        """A fetched page is citable without counting it as another search."""
+        with self._lock:
+            self._record_source(url, "webfetch", "", "")
+
+    def _record_source(self, url: str, query: str, title: str, summary: str) -> None:
+        canonical = normalize_url(url)
+        if canonical is None:
+            return
+        if canonical in self._by_url:
+            return
+        evidence_id = f"E{len(self._evidence) + 1}"
+        item = EvidenceItem(
+            evidence_id=evidence_id,
+            query=query,
+            title=clean_text(title, MAX_TITLE_CHARS) or urlsplit(canonical).hostname or canonical,
+            url=canonical,
+            snippet=clean_text(summary, MAX_SNIPPET_CHARS),
+        )
+        self._evidence[evidence_id] = item
+        self._by_url[canonical] = evidence_id
 
     @property
     def receipt_component_ids(self) -> set[str]:

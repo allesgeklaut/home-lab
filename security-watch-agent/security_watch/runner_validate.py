@@ -342,6 +342,7 @@ def _reconstruct(
     inventory: Inventory,
 ) -> Reconstruction:
     started: dict[str, str] = {}
+    fetched_urls = {}
     queries: dict[str, str] = {}
 
     for event in events:
@@ -358,6 +359,10 @@ def _reconstruct(
             if isinstance(name, str):
                 started[call_id] = name
 
+        if kind == "session.tool.called" and started.get(call_id) == "webfetch":
+            inputs = data.get("input")
+            if isinstance(inputs, dict) and (url := normalize_url(inputs.get("url"))):
+                fetched_urls[call_id] = url
         query = _query_from_input(data)
         if query is None and kind == "session.tool.input.ended":
             query = _query_from_text(data)
@@ -389,6 +394,9 @@ def _reconstruct(
             continue
         call_id = data.get("id")
         if not isinstance(call_id, str) or call_id in recorded:
+            continue
+        if call_id in fetched_urls:
+            reconstruction.ledger.record_fetch(fetched_urls[call_id])
             continue
         if call_id not in components:
             continue

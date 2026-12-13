@@ -325,6 +325,14 @@ class Journal:
             news = {"digest": data["digest"], "sources": s["searches"]}
             atomic_json(self.path.with_name("news.json"), news)
             return news
+        if method == "fetch_index":
+            url = normalize_url(data.get("url"))
+            if not url:
+                return {}
+            ref = reference("S", url)
+            s["searches"][ref] = url
+            self.save()
+            return {ref: url}
         if method == "search_index":
             results = _results(_text_content(data["content"]))
             refs = {reference("S", r.url): r.url for r in results}

@@ -9,6 +9,13 @@ const AGENT_ID = "security-watch";
 const RESEARCH_FILE = "research.jsonl";
 const DEFAULT_DEADLINE_SECONDS = 1800;
 
+// Native URL rules apply to both requests and redirects. They do not resolve DNS.
+const localFetchDenials = [
+  "localhost*", "0.*", "127.*", "10.*", "192.168.*", "169.254.*",
+  ...Array.from({ length: 16 }, (_, i) => `172.${16 + i}.*`),
+  "[::]*", "[::1]*", "[::ffff:*", "[fc*", "[fd*", "[fe8*", "[fe9*", "[fea*", "[feb*",
+].map(host => ({ action: "webfetch", resource: `*://${host}`, effect: "deny" as const }));
+
 const NEWS_PROMPT = `Search today's cybersecurity news and newly published security advisories. Focus on Linux, Docker, self-hosted applications, open-source infrastructure and software dependencies. Prioritize actively exploited vulnerabilities, critical security issues and important security updates.
 
 Return a concise digest in English with affected products, versions, CVE identifiers and the S references from websearch for each item.`;
@@ -438,7 +445,7 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
     const dateLine = `Today's date is ${date} (Europe/Vienna).\n\n`;
     const location = { directory: RUNNER_DIR };
     const discovery = await Promise.race([
-      opencode.sessions.create({ agent: "security-news", location }),
+      opencode.sessions.create({ agent: "security-news", location, permissions: localFetchDenials }),
       deadline,
     ]);
     sessionID = discovery.id;
@@ -453,7 +460,10 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
       opencode.sessions.create({
         agent: AGENT_ID,
         location,
-        permissions: readResources.map(resource => ({ action: "read", resource, effect: "allow" as const })),
+        permissions: [
+          ...localFetchDenials,
+          ...readResources.map(resource => ({ action: "read", resource, effect: "allow" as const })),
+        ],
       }),
       deadline,
     ]);
