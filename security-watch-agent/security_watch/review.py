@@ -85,7 +85,7 @@ class Review(BaseModel):
         ):
             return "No verified version change since the prior finding"
         if not self.reason.strip() or not self.evidence_refs:
-            return "Closing an item requires a reason and search references"
+            return "Closing an item requires a reason and search or fetch references"
         return None
 
 
@@ -121,7 +121,7 @@ def schemas():
         {
             "name": "record_review",
             "input": Review.model_json_schema(),
-            "description": "Record checked_component_ids for instances actually checked, including standing reviews. Disclosures and findings alone do not advance verification. For still_affected also submit a finding. Only fixed (installed update) or not_affected (advisory does not apply) can close an item. Both require verified_version, reason and search refs. Unreviewed items stay open.",
+            "description": "Record checked_component_ids for instances actually checked, including standing reviews. Disclosures and findings alone do not advance verification. For still_affected also submit a finding. Only fixed (installed update) or not_affected (advisory does not apply) can close an item. Both require verified_version, reason and search or fetch refs. Unreviewed items stay open.",
         },
         {
             "name": "review_status",
@@ -288,7 +288,7 @@ class Journal:
                     raise ValueError(error)
                 unknown = set(review.evidence_refs) - self.state["searches"].keys()
                 if unknown:
-                    raise ValueError(f"Unknown search references {sorted(unknown)}. Look up sources with review_status.")
+                    raise ValueError(f"Unknown search or fetch references {sorted(unknown)}. Look up sources with review_status.")
             self.state["decisions"][review.standing_id] = review.model_dump()
         self.state["checked"] = sorted(
             set(self.state["checked"]) | set(review.checked_component_ids)
@@ -433,7 +433,8 @@ class Journal:
     def resolutions(self, events_path, inventory):
         from .runner_validate import _load_events, _reconstruct
 
-        ledger = _reconstruct(_load_events(events_path), inventory).ledger
+        reconstruction = _reconstruct(_load_events(events_path), inventory)
+        ledger = reconstruction.ledger
         sources = {reference("S", item.url): item for item in ledger.evidence}
         attributed = {
             (attempt.component_id, eid)
@@ -457,14 +458,16 @@ class Journal:
                 for owner, advisory, _ in self.receipts.values()
             ):
                 continue
-            if not any(
-                (cid, sources[r].evidence_id) in attributed
-                and (
-                    not ids
-                    or ids.intersection(advisory_ids(sources[r].url, sources[r].title))
-                )
-                for r in refs
-            ):
+            for ref in refs:
+                item = sources[ref]
+                fetched = reconstruction.fetched_advisories.get((cid, item.url))
+                if fetched is not None and (not ids or ids.intersection(fetched)):
+                    break
+                if (cid, item.evidence_id) in attributed and (
+                    not ids or ids.intersection(advisory_ids(item.url, item.title))
+                ):
+                    break
+            else:
                 continue
             key = finding_key(cid, prior["title"], prior.get("advisory"))
             resolved[key] = decision["reason"]

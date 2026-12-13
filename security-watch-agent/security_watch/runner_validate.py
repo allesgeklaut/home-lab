@@ -14,10 +14,12 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
 from .evidence import EvidenceLedger, SearchResult, normalize_url
+from .identity import advisory_ids
 from .inventory import InventoryError, load_inventory
 from .models import Finding, Inventory, ReportOverview, SecurityReport
 from .validation import ReportValidationError, validate_report
@@ -66,6 +68,7 @@ class Reconstruction:
     no_result_urls: int = 0
     successful_queries: list[str] = field(default_factory=list)
     embedded: set[str] = field(default_factory=set)
+    fetched_advisories: dict[tuple[str, str], set[str]] = field(default_factory=dict)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -396,7 +399,15 @@ def _reconstruct(
         if not isinstance(call_id, str) or call_id in recorded:
             continue
         if call_id in fetched_urls:
-            reconstruction.ledger.record_fetch(fetched_urls[call_id])
+            url = fetched_urls[call_id]
+            reconstruction.ledger.record_fetch(url)
+            # Ignore caller-supplied query strings, fragments and the SDK citation footer.
+            page = _text_content(data.get("content")).partition("\nEligible primary results (")[0]
+            target = urlsplit(url)
+            source = f"{target.hostname} {target.path}"
+            owner = _attribute(source, inventory, terms) or _attribute(page, inventory, terms)
+            if owner:
+                reconstruction.fetched_advisories[owner, url] = advisory_ids(source, page)
             continue
         if call_id not in components:
             continue

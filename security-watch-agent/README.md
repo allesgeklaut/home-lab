@@ -157,7 +157,8 @@ overlap on the same component, so a re-cited advisory with a drifted ID set
 of resolving the old one and re-alerting. A new item or a changed fingerprint
 alerts through `notified.json`. An open item is cleared
 only after an explicit `fixed` or `not_affected` decision with the exact
-current version, a reason and a search result attributed to that component.
+current version, a reason and a search result or successfully fetched page
+attributed to that component.
 A fix also requires a change from the recorded prior version.
 A known advisory identifier must match the
 evidence. Conflicting receipts and matching findings prevent resolution.

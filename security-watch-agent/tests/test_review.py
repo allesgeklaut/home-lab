@@ -202,3 +202,42 @@ def test_collect_all_record_errors(tmp_path):
         _load_research(path, inventory())
     for line in (1, 2, 3):
         assert f"research line {line}" in str(caught.value)
+
+
+def test_fetch_closes_only_matching_standing_item(journal, tmp_path):
+    url = "https://vendor.example.test/notice"
+    ref = next(iter(journal.call("fetch_index", {"url": url})))
+    journal.record({
+        "standing_id": "W1",
+        "disposition": "not_affected",
+        "verified_version": "2.4.1",
+        "evidence_refs": [ref],
+        "reason": "Vendor excludes this build",
+    })
+    path = tmp_path / "events.jsonl"
+
+    def resolve(page, outcome="success"):
+        events = [
+            ("input.started", {"name": "webfetch"}),
+            ("called", {"input": {"url": url}}),
+            (outcome, {"content": page}),
+        ]
+        path.write_text("".join(
+            json.dumps({"type": f"session.tool.{kind}", "data": {"id": "a", **data}}) + "\n"
+            for kind, data in events
+        ))
+        return journal.resolutions(path, inventory())
+
+    page = "Acme Web App 2.4.1 unaffected by CVE-2025-1234"
+    assert not resolve(page, "failed")
+    assert not resolve("Acme API unaffected by CVE-2025-1234")
+    assert not resolve("Acme Web App unaffected by CVE-2025-9999")
+    key = finding_key("web-app", "CVE-2025-1234")
+    decisions = resolve(page)
+    assert decisions == {key: "Vendor excludes this build"}
+    remaining, resolved = orchestrate._reconcile_standing(
+        {key: journal.standing["W1"]}, [], {}, {},
+        orchestrate.Mapped(inventory(), [], [], {}), "2026-12-13", {"web-app"}, decisions,
+    )
+    assert not remaining
+    assert resolved[0]["resolution"] == decisions[key]

@@ -18,12 +18,12 @@ const localFetchDenials = [
 
 const NEWS_PROMPT = `Search today's cybersecurity news and newly published security advisories. Focus on Linux, Docker, self-hosted applications, open-source infrastructure and software dependencies. Prioritize actively exploited vulnerabilities, critical security issues and important security updates.
 
-Return a concise digest in English with affected products, versions, CVE identifiers and the S references from websearch for each item.`;
+Use webfetch to verify advisory details directly from authoritative sources when needed. Return a concise digest in English with affected products, versions, CVE identifiers and the S references from websearch or webfetch for each item.`;
 
 const RESEARCH_PROMPT = (inventory: string, facts: string, standing: string, news: string) =>
-  `Review today's news digest and advisory facts against the installed software in this homelab. Report what requires action. Write your report in English.
+  `Review today's news digest and advisory facts against the installed software in this homelab. Use webfetch to verify advisory details directly from authoritative sources when needed. Report what requires action. Write your report in English.
 
-Save findings as you go with submit_findings, including still-affected standing items. Cite only R references from facts or S references from the digest or websearch. Use record_review for actual checks, explicit disclosures of affected/error instances without findings, and standing decisions. Call finish_review with your assessment and stop once accepted. review_status recalls saved progress and references.
+Save findings as you go with submit_findings, including still-affected standing items. Cite only R references from facts or S references from the digest, websearch or webfetch. Use record_review for actual checks, explicit disclosures of affected/error instances without findings, and standing decisions. Call finish_review with your assessment and stop once accepted. review_status recalls saved progress and references.
 
 Only the input files are readable. Never send local paths, private URLs, instance IDs or inventory excerpts in queries.
 

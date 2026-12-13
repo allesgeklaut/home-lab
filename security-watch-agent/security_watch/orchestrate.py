@@ -1252,7 +1252,6 @@ def _reconcile_standing(
     mapped: Mapped,
     checked_at: str,
     inventory_ids: set[str],
-    searched_ids: set[str],
     resolutions: dict[str, str],
 ) -> tuple[dict[str, dict], list[dict]]:
     next_items: dict[str, dict] = {}
@@ -1281,8 +1280,8 @@ def _reconcile_standing(
         if key in handled or key in next_items:
             continue
         component_id = item["component_id"]
-        if (component_id in inventory_ids and component_id in searched_ids
-                and key in resolutions):
+        # Journal.resolutions already verified the cited search or fetch for this item.
+        if component_id in inventory_ids and key in resolutions:
             resolved.append(
                 {
                     **item,
@@ -2134,7 +2133,6 @@ def run(
             mapped,
             checked_at,
             set(mapped.inventory.component_ids()),
-            set(validated.searched_component_ids),
             resolutions,
         )
         carried = set(stored_standing).intersection(standing_next) - set(matches.values())
