@@ -167,6 +167,16 @@
     "compaction": {
       "model": "llama-cpp/qwen3.8-flash-next-compactor#none"
     },
+    "security-news": {
+      "description": "Research today's public cybersecurity news and advisories.",
+      "mode": "primary",
+      "model": "llama-cpp/qwen3.8-flash-next#medium",
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "websearch", "resource": "*", "effect": "allow" }
+      ],
+      "steps": 10
+    },
     "security-watch": {
       "description": "Daily security review over the full instance inventory with deterministic advisory receipts. Search the web and submit structured research for the local report assembler.",
       "mode": "primary",

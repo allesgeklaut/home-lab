@@ -23,7 +23,8 @@ def test_native_tools(tmp_path, monkeypatch):
     seen = []
     ref = reference("S", URL1)
     calls = [
-        ("websearch", {"query": "Acme Web App updates"}),
+        ("websearch", {"query": "today security news"}),
+        None,  # End the discovery session with a digest.
         ("submit_findings", {"findings": [finding("Sbad"), finding(ref)]}),
         ("record_review", {"checked_component_ids": ["web-app"]}),
         ("finish_review", overview()),
@@ -40,7 +41,9 @@ def test_native_tools(tmp_path, monkeypatch):
             if body.get("tools"):
                 index = len(seen)
                 seen.append(body)
-                if index < len(calls):
+                if index == 1:
+                    choice["delta"]["content"] = f"Acme update [{ref}]"
+                elif index < len(calls):
                     name, args = calls[index]
                     choice.update(
                         finish_reason="tool_calls",
@@ -133,8 +136,16 @@ def test_native_tools(tmp_path, monkeypatch):
         finally:
             server.shutdown()
             thread.join()
-    assert len(seen) >= 5
-    names = {tool["function"]["name"] for tool in seen[0]["tools"]}
+    assert len(seen) >= 6
+    assert {tool["function"]["name"] for tool in seen[0]["tools"]} == {"websearch"}
+    discovery = json.dumps(seen[0]["messages"])
+    assert "inventory.json" not in discovery and "facts.json" not in discovery
+    news = json.loads((archive / "news.json").read_text())
+    assert news == {"digest": f"Acme update [{ref}]", "sources": {ref: URL1}}
+    assessment = json.dumps(seen[2]["messages"])
+    assert "Acme update" in assessment and ref in assessment
+    assert "inventory.json" in assessment and "today security news" not in assessment
+    names = {tool["function"]["name"] for tool in seen[2]["tools"]}
     assert {
         "websearch",
         "submit_findings",
@@ -144,7 +155,7 @@ def test_native_tools(tmp_path, monkeypatch):
     } <= names
     assert not names.intersection({"edit", "write", "bash"})
     assert ref in json.dumps(seen[1]["messages"])
-    assert "F1" in json.dumps(seen[2]["messages"])
+    assert "F1" in json.dumps(seen[3]["messages"])
     assert not resolutions and repairs == 0
     diagnostic = diagnose(archive)
     assert diagnostic["metrics"]["submission_errors"] == 1

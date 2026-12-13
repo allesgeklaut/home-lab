@@ -1,9 +1,10 @@
 # Security Watch runner
 
-The embedded OpenCode host runs one serial review. Bun loads the pinned SDK
+The embedded OpenCode host runs two sessions in sequence. Bun loads the pinned SDK
 plugin and local configuration with project discovery disabled. Python runs
 the process with private XDG directories and removes EXA credentials.
-The model can read three staged inputs, search public sources and use the
+The news session has only web search and up to ten steps. The assessment
+receives the digest, can read three staged inputs, search public sources and use the
 four review tools. It has no shell or file editing permissions.
 
 ## Setup and tests

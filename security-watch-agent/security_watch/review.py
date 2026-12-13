@@ -320,6 +320,11 @@ class Journal:
             self.save()
             return schemas()
         s = self.state
+        if method == "save_news":
+            # Runner-only handoff. URLs come from the search index, never model text.
+            news = {"digest": data["digest"], "sources": s["searches"]}
+            atomic_json(self.path.with_name("news.json"), news)
+            return news
         if method == "search_index":
             results = _results(_text_content(data["content"]))
             refs = {reference("S", r.url): r.url for r in results}

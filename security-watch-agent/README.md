@@ -19,8 +19,10 @@ does not use the Mistral API.
 
 ## Daily review
 
-One serial session receives the full inventory. The agent chooses what to
-research. It uses native tools to submit findings and coverage decisions
+Two sessions share one deadline. The first uses only web search and produces
+a public news digest, archived with its source URLs in `news.json`. The
+second receives the digest and access to inventory, receipts and standing
+findings. It uses native tools to submit findings and coverage decisions
 throughout the session. Python validates each finding separately and saves
 accepted records in the private run archive. See [the runner guide](runner/README.md)
 for isolated evaluation and offline diagnosis.
