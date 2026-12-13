@@ -3,11 +3,7 @@
 The embedded OpenCode host runs two sessions in sequence. Bun loads the pinned SDK
 plugin and local configuration with project discovery disabled. Python runs
 the process with private XDG directories and removes EXA credentials.
-Both sessions can search the web and use native `webfetch` for public
-sources. URL rules deny localhost and common local IP literals, including
-redirects. Hostnames can still resolve to private addresses. Successful
-fetches receive S references.
-The news session has up to ten steps. The assessment
+The news session has only web search and up to ten steps. The assessment
 receives the digest, can read three staged inputs, search public sources and use the
 four review tools. It has no shell or file editing permissions.
 
