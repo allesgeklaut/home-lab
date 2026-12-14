@@ -23,7 +23,9 @@ Return a concise digest in English with affected products, versions, CVE identif
 const RESEARCH_PROMPT = (inventory: string, facts: string, standing: string, news: string) =>
   `Review today's news digest and advisory facts against the installed software in this homelab. Report what requires action. Write your report in English.
 
-Save findings as you go with submit_findings, including still-affected standing items. Cite only R references from facts or S references from the digest or websearch. Use record_review for actual checks, explicit disclosures of affected/error instances without findings, and standing decisions. Call finish_review with your assessment and stop once accepted. review_status recalls saved progress and references.
+Items marked carried stay open automatically. Check today's news against the entire inventory, including those items. Report only new issues for them.
+
+Save findings as you go with submit_findings, including still-affected standing items. Cite only R references from facts or S references from the digest or websearch. Use record_review with checked_component_ids for each component you check, including every finding from news. Also record standing decisions and disclose affected/error instances without findings. Call finish_review with your assessment and stop once accepted. review_status recalls saved progress and references.
 
 Only the input files are readable. Never send local paths, private URLs, instance IDs or inventory excerpts in queries.
 

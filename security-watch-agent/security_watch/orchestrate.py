@@ -1159,6 +1159,87 @@ def _installed_version(mapped: Mapped, component_id: str) -> str:
     return _clean(component.version, 120) or "not stated"
 
 
+def _review_signatures(inventory: Inventory, facts: dict) -> dict[str, str]:
+    """Compare actual evidence, excluding scheduling flags and receipt order."""
+    signatures = {}
+    for component in inventory.components:
+        entry = facts["components"][component.id]
+        if entry["receipt_status"] not in {"affected", "unchecked", "clean"}:
+            continue
+        evidence = [
+            component.model_dump(),
+            entry["receipt_status"],
+            entry.get("image"),
+            entry.get("upstream"),
+        ]
+        for field in ("advisories", "kev"):
+            evidence.append(
+                sorted(json.dumps(row, sort_keys=True) for row in entry[field])
+            )
+        signatures[component.id] = hashlib.sha256(
+            json.dumps(evidence, sort_keys=True).encode()
+        ).hexdigest()
+    return signatures
+
+
+def _restore_signatures(state: Path, standing: dict) -> None:
+    """Bootstrap old snapshots only from the report that actually checked them."""
+    pending = {}
+    for item in standing.values():
+        if "review_signature" not in item:
+            pending.setdefault(item["last_checked"], []).append(item)
+    if not pending:
+        return
+    for path in sorted((state / "reports").glob("*.json"), reverse=True):
+        if not REPORT_STAMP.fullmatch(path.name):
+            continue
+        try:
+            checked = _read_json(path, {})["checked_at"]
+            if checked not in pending:
+                continue
+            root = state / "runs" / path.stem
+            signatures = _review_signatures(
+                load_inventory(root / "inventory.json"),
+                _read_json(root / "facts.json", {}),
+            )
+        except (InventoryError, OrchestrateError, KeyError, TypeError, AttributeError):
+            continue  # Missing history means a fresh review.
+        for item in pending.pop(checked):
+            item["review_signature"] = signatures.get(item["component_id"])
+        if not pending:
+            break
+
+
+def _review_scope(inventory: Inventory, facts: dict, standing: dict, signatures: dict):
+    """Only skip an instance when all its open findings have unchanged evidence."""
+    skip = {item["component_id"] for item in standing.values()}
+    for item in standing.values():
+        cid = item["component_id"]
+        entry = facts["components"].get(cid)
+        if (
+            not entry
+            or entry["new"]
+            or entry["changed"]
+            or entry["due"]
+            or not signatures.get(cid)
+            or item.get("review_signature") != signatures[cid]
+            or item["installed_version"] in {"unknown", "not stated"}
+            or inventory.get_component(cid).version != item["installed_version"]
+        ):
+            skip.discard(cid)
+    components = dict(facts["components"])
+    for cid in skip:
+        components[cid] = dict(
+            components[cid], receipt_status="carried", advisories=[], kev=[]
+        )
+    scoped = dict(
+        facts,
+        components=components,
+        attention=[cid for cid in facts["attention"] if cid not in skip],
+    )
+    return scoped, skip
+
+
 def _standing_snapshot(
     finding,
     mapped: Mapped,
@@ -1373,25 +1454,28 @@ def _archive_finding(finding, mapped: Mapped) -> dict:
     )
 
 
+def _archive_standing(item: dict) -> dict:
+    return _dashboard_finding(
+        component_id=item["component_id"],
+        title=item["title"],
+        severity=item["severity"],
+        status=item["status"],
+        impact=item.get("impact") or "Previously reported finding.",
+        recommendation=item.get("recommendation")
+        or "Verify remediation independently.",
+        sources=item.get("sources", []),
+        advisory=item.get("advisory"),
+        installed_version=item.get("installed_version"),
+        affected_versions=item.get("affected_versions"),
+        fixed_version=item.get("fixed_version"),
+        exploited=item.get("exploited"),
+        confidence=item.get("confidence"),
+    )
+
+
 def _archive_resolved(item: dict) -> dict:
     return {
-        **_dashboard_finding(
-            component_id=item["component_id"],
-            title=item["title"],
-            severity=item["severity"],
-            status=item["status"],
-            impact=item.get("impact")
-            or "Previously reported finding; the successful re-check found no match.",
-            recommendation=item.get("recommendation")
-            or "No action from this run; verify remediation independently.",
-            sources=item.get("sources", []),
-            advisory=item.get("advisory"),
-            installed_version=item.get("installed_version"),
-            affected_versions=item.get("affected_versions"),
-            fixed_version=item.get("fixed_version"),
-            exploited=item.get("exploited"),
-            confidence=item.get("confidence"),
-        ),
+        **_archive_standing(item),
         "resolution": item["resolution"],
         "resolved_at": item["resolved_at"],
     }
@@ -1905,6 +1989,8 @@ def review_run(config, staging, run_dir, facts, standing, runner, validator):
     events = run_dir / "events.jsonl"
     staged_facts = json.loads(json.dumps(facts))
     staged_standing = [dict(item) for item in standing]
+    for item in staged_standing:
+        item.pop("review_signature", None)
     annotate(staged_facts, staged_standing)
     _atomic_json(staging / "facts.json", staged_facts)
     _atomic_json(staging / "standing.json", staged_standing)
@@ -2002,8 +2088,15 @@ def run(
             epoch_reset,
             config,
         )
-        facts_path = run_dir / "facts.json"
-        _atomic_json(facts_path, facts)
+        _restore_signatures(state, stored_standing)
+        signatures = _review_signatures(mapped.inventory, facts)
+        scoped, skipped = _review_scope(mapped.inventory, facts, stored_standing, signatures)
+        pending = [
+            item for item in stored_standing.values() if item["component_id"] not in skipped
+        ]
+        if skipped:
+            _atomic_json(run_dir / "collected-facts.json", facts)
+        _atomic_json(run_dir / "facts.json", scoped)
         if epoch_reset and send_notifications:
             # Seed the ledger at the new epoch before the runner starts: a
             # failed live run must not re-reset with a later date and lose
@@ -2026,7 +2119,7 @@ def run(
         staging.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             validated, summary, resolutions, repairs = review_run(
-                config, staging, run_dir, facts, stored_standing.values(), runner, validator
+                config, staging, run_dir, scoped, pending, runner, validator
             )
         finally:
             shutil.rmtree(staging, ignore_errors=True)
@@ -2136,9 +2229,17 @@ def run(
             resolutions,
         )
         carried = set(stored_standing).intersection(standing_next) - set(matches.values())
-        if carried:
+        for finding in validated.report.findings:
+            standing_next[_finding_key(finding)]["review_signature"] = signatures.get(finding.component_id)
+        unchanged = [
+            stored_standing[key]
+            for key in sorted(carried)
+            if stored_standing[key]["component_id"] in skipped
+        ]
+        unresolved = len(carried) - len(unchanged)
+        if unresolved:
             limitations.append(
-                f"{len(carried)} prior findings remain open without a verified disposition."
+                f"{unresolved} prior findings remain open without a verified disposition."
             )
 
         delivered_path = state / "dependabot.json"
@@ -2170,7 +2271,7 @@ def run(
         coverage = {
             "receipt_components": facts_notes["receipt_components"],
             "unchecked_components": facts_notes["unchecked_count"],
-            "attention": list(facts["attention"]),
+            "attention": list(scoped["attention"]),
             "due_components": facts_notes["due"],
             "receipt_status": {
                 component_id: entry["receipt_status"]
@@ -2191,6 +2292,18 @@ def run(
             notification,
             limitations,
         )
+        if unchanged:
+            archive["summary"] = (
+                f"Previously reported findings still open: {len(unchanged)}. "
+                f"Today's review: {archive['summary']}"
+            )
+            if archive["assessment"] == "no_actionable_findings":
+                archive["assessment"] = "actionable_findings"
+            for item in unchanged:
+                prior = _archive_standing(item)
+                prior["last_checked"] = item["last_checked"]
+                prior["reason"] = f"Carried forward from {item['last_checked']}. " + prior["reason"]
+                archive["findings"].append(prior)
         reports = state / "reports"
         reports.mkdir(mode=0o700, parents=True, exist_ok=True)
         _atomic_json(reports / (stamp + ".json"), archive)
@@ -2224,6 +2337,9 @@ def run(
                 _finding_key(finding): _fingerprint(finding)
                 for finding in validated.report.findings
             }
+            for key in carried:
+                if key in stored_notified:
+                    delivered_notified[key] = stored_notified[key]
             _atomic_json(notified_path, delivered_notified)
             _atomic_json(
                 delivered_path,
@@ -2282,10 +2398,10 @@ def run(
         )
         print(f"Report: {reports / (stamp + '.md')}")
         print(
-            f"Findings: {len(validated.report.findings)}; "
+            f"Findings: {len(archive['findings'])}; carried: {len(unchanged)}; "
             f"standing: {len(standing_next)}; resolved: {len(resolved)}; "
             f"new/changed alerts: {len(alerts)}; "
-            f"research: {len(facts['attention'])}; "
+            f"research: {len(scoped['attention'])}; "
             f"receipts: {facts_notes['receipt_components']}/{len(mapped.inventory.components)}; "
             f"source errors: {len(collected.checks.get('errors', []))}; "
             f"Dependabot new: {len(new_branches)}; "
