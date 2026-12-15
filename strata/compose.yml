@@ -18,7 +18,7 @@ services:
   strata:
     # Pinned to a release tag, not :latest-<flavor>, so an unattended pull
     # cannot change the engine under a loaded model. Bump deliberately.
-    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.29-rocm-gfx120x}
+    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.31-rocm-gfx120x}
     container_name: strata
     restart: "no"
 
@@ -92,7 +92,7 @@ services:
     # and loads tens of GB. A limit would make it OOM instead of fitting.
 
   # Tier-0 worker tenant: the SAME Qwen4-35B-A3B build as strata-qwen4
-  # (GSQ-RCO-IQ3_S from .env-qwen4-worker — the proven profile), under its
+  # (UkisAI-GSQ-RCO-IQ3_S from .env-qwen4-worker), under its
   # own launch preset. It exists to try worker-specific serving profiles
   # (PARALLEL, CONTEXT) without touching the main tenant: both share one
   # data volume and the same downloaded/prepared files, so the worker never
@@ -103,7 +103,7 @@ services:
   # strata-qwen4. Same GPU rules: never run two Strata tenants at once;
   # litellm's idle manager is what switches between them.
   strata-worker:
-    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.29-rocm-gfx120x}
+    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.31-rocm-gfx120x}
     container_name: strata-worker
     restart: "no"
 
@@ -140,9 +140,9 @@ services:
 
   # Separate Strata tenant: Qwen4-35B-A3B, on the strata-q4-lite shape engine
   # (downloaded on first start). The build comes from MODEL in .env-qwen4 —
-  # GSQ-RCO-IQ3_S: a two-part GGUF (16.6 GB weights + the shared unsloth
-  # PLE table in part 2, 39.3 GB) the engine prepares itself, plus the
-  # 0.9 GB picture reader; ~40.2 GB on the first start, which is why this
+  # UkisAI-GSQ-RCO-IQ3_S: a two-part GGUF (16.6 GB weights + the shared unsloth
+  # PLE table in part 2, 38.4 GB) the engine prepares itself, plus the
+  # 0.9 GB picture reader; ~39.3 GB on the first start, which is why this
   # tenant's boot_timeout in litellm is 1800. Below a build's recommended
   # card it still runs: what does not fit in VRAM is read from pinned RAM,
   # same answers, slower.
@@ -153,7 +153,7 @@ services:
   # time (runtime dir and preset are shared), so never start both services by
   # hand — litellm's mutual exclusion is what keeps them apart.
   strata-qwen4:
-    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.29-rocm-gfx120x}
+    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.31-rocm-gfx120x}
     container_name: strata-qwen4
     restart: "no"
 
