@@ -12,9 +12,9 @@ model_list:
     model_info:
       mode: responses
 
-  - model_name: chatgpt-gpt-6-astra
+  - model_name: chatgpt-gpt-6.3-astra
     litellm_params:
-      model: chatgpt/gpt-6-astra
+      model: chatgpt/gpt-6.3-astra
     model_info:
       mode: responses
 
