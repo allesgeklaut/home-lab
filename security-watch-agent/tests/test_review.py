@@ -241,3 +241,87 @@ def test_fetch_closes_only_matching_standing_item(journal, tmp_path):
     )
     assert not remaining
     assert resolved[0]["resolution"] == decisions[key]
+
+
+@pytest.mark.parametrize(
+    "snippet, receipt, accepted",
+    [
+        ("Fixed in 2.4.1.", None, True),
+        ("Fixed in 2.4.1.", "CVE-2025-9999", True),
+        ("Fixed in 2.4.1.", "UBUNTU-CVE-2025-1234", False),
+        ("Fixed in 2.4.1.", "error", False),
+        ("Not fixed in 2.4.1.", None, False),
+        ("Fixed in 2.4.10.", None, False),
+        ("x" * 583 + ". Fixed in 2.4.10.", None, False),
+        ("Fixed in 2.4.1+rpt1.", None, False),
+        ("See below.\n## [Other result](https://other.example/)\nFixed in 2.4.1.", None, False),
+    ],
+)
+def test_shared_os_fix_needs_exact_evidence(journal, tmp_path, snippet, receipt, accepted):
+    inv = inventory()
+    inv.get_component("web-app").ecosystem = "OS"
+    journal.standing["W1"].update(installed_version="2.4.0", fixed_version="2.4.1")
+    if receipt == "error":
+        journal.receipt_errors.add("web-app")
+    elif receipt:
+        journal.receipts["Rtest"] = ("web-app", receipt, URL2)
+    events = _search("a", "CVE-2025-1234 fixed in 2.4.1", [("CVE-2025-1234", URL1)])
+    events[-1]["data"]["content"][0]["text"] += "\n" + snippet
+    path = tmp_path / "events.jsonl"
+    path.write_text("".join(json.dumps(event) + "\n" for event in events))
+    ref = next(iter(journal.call("search_index", events[-1]["data"])))
+    journal.record({
+        "standing_id": "W1", "verified_version": "2.4.1", "disposition": "fixed",
+        "reason": "Upgraded", "evidence_refs": [ref],
+    })
+    assert bool(journal.resolutions(path, inv)) is accepted
+    events[1]["data"]["input"]["query"] = "Acme API"
+    path.write_text("".join(json.dumps(event) + "\n" for event in events))
+    assert not journal.resolutions(path, inv)
+    events[1]["data"]["input"]["query"] = "CVE-2025-1234"
+    path.write_text("".join(json.dumps(event) + "\n" for event in events))
+    journal.standing["W1"]["title"] = "CVE-2025-9876"
+    assert not journal.resolutions(path, inv)
+
+
+def test_ubuntu_notice_requires_matching_security_upload(journal, tmp_path):
+    inv = inventory()
+    inv.get_component("web-app").ecosystem = "OS"
+    prior = journal.standing["W1"]
+    prior.update(
+        title="Library update", advisory="USN-1234-1",
+        sources=["https://osv.dev/vulnerability/USN-1234-1"],
+        impact="From the openssl package", installed_version="2.4.0", fixed_version="2.4.1",
+    )
+    journal.receipts["Rtest"] = ("web-app", "UBUNTU-CVE-2025-9999", URL2)
+    events = _search("a", "openssl security", [("Package openssl", URL1)])
+    path = tmp_path / "events.jsonl"
+    ref = next(iter(journal.call("search_index", events[-1]["data"])))
+    journal.record({
+        "standing_id": "W1", "verified_version": "2.4.1", "disposition": "fixed",
+        "reason": "Upgraded", "evidence_refs": [ref],
+    })
+
+    def resolve(upload):
+        events[-1]["data"]["content"][0]["text"] = f"## [Package openssl]({URL1})\n{upload}"
+        path.write_text("".join(json.dumps(event) + "\n" for event in events))
+        return journal.resolutions(path, inv)
+
+    upload = "openssl (2.4.1) noble-security;"
+    assert not resolve(upload)  # Free text mentioning openssl is insufficient.
+    source = inv.get_component("api-service")
+    source.ecosystem = "OS"
+    source.name = "openssl"
+    source.version = "2.4.1"
+    journal.standing["W2"] = dict(prior, component_id=source.id)
+    assert not resolve(upload)  # Query attributed solely to a different instance.
+    inv.get_component("edge-proxy").name = "openssl"  # Shared query across hosts.
+    assert resolve(upload)
+    assert not resolve("openssl (2.4.0) noble-security;")
+    assert not resolve("other (2.4.1) noble-security;")
+    assert not resolve("openssl (2.4.1) noble-proposed;")
+    prior["fixed_version"] = "2.4.2"
+    assert not resolve(upload)
+    prior["fixed_version"] = "2.4.1"
+    journal.receipts["Rnotice"] = ("web-app", "USN-1234-1", URL2)
+    assert not resolve(upload)

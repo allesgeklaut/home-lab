@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
-from .evidence import EvidenceLedger, SearchResult, normalize_url
+from .evidence import MAX_SNIPPET_CHARS, EvidenceLedger, SearchResult, normalize_url
 from .identity import advisory_ids
 from .inventory import InventoryError, load_inventory
 from .models import Finding, Inventory, ReportOverview, SecurityReport
@@ -258,15 +258,26 @@ def _text_content(content: object) -> str:
 def _results(text: str) -> list[SearchResult]:
     # When headings delineate primary results, links in snippets are only
     # research leads. Preserve the legacy unheaded provider format.
-    matches = _HEADING_LINK.findall(text) or _MARKDOWN_LINK.findall(text)
+    headings = list(_HEADING_LINK.finditer(text))
+    matches = headings or list(_MARKDOWN_LINK.finditer(text))
     results: list[SearchResult] = []
     seen: set[str] = set()
-    for title, raw_url in matches:
+    for match in matches:
+        title, raw_url = match.groups()
         url = normalize_url(raw_url)
         if url is None or url in seen:
             continue
         seen.add(url)
-        results.append(SearchResult(title=title.strip(), url=url))
+        # Keep each primary result's own excerpt for offline fix verification.
+        snippet = ""
+        if headings:
+            end = match.end() + MAX_SNIPPET_CHARS
+            excerpt = text[match.end() : end]
+            if end < len(text) and not text[end].isspace():
+                # Do not let a truncated version look like a shorter fixed build.
+                excerpt = re.sub(r"\S+$", "", excerpt)
+            snippet = re.split(r"^##\s", excerpt, maxsplit=1, flags=re.MULTILINE)[0].strip()
+        results.append(SearchResult(title=title.strip(), url=url, snippet=snippet))
     return results
 
 

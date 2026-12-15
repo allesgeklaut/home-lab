@@ -145,6 +145,51 @@ def schemas():
     ]
 
 
+def _package_fix(prior, inventory, ids, results, receipts, standing):
+    """An OS search shared across hosts can prove an exact, previously recorded fix."""
+    component = inventory.get_component(prior["component_id"])
+    version = component.version
+    if component.ecosystem != "OS" or not version or version != prior.get("fixed_version"):
+        return False
+    build = re.escape(version)
+    if ids:
+        # A query or the model's rationale alone is never fix evidence.
+        return any(
+            ids <= advisory_ids(item.title, item.url)
+            and re.search(
+                rf"(?:^|[.!?] )fixed in {build}(?=\.?($|\s))", item.snippet, re.IGNORECASE
+            )
+            for item in results
+        )
+
+    # Ubuntu notices group fixes by source package. Other CVEs for that
+    # package can remain open after the notice itself leaves the receipts.
+    notice = prior.get("advisory") or ""
+    if not re.fullmatch(r"USN-\d+-\d+", notice):
+        return False
+    urls = prior.get("sources", [])
+    if not any(url.endswith("/" + notice) for url in urls):
+        return False
+    if any(not advisory_ids(row) for row in receipts):
+        return False
+    if advisory_ids(*urls) & advisory_ids(*receipts):
+        return False
+    # A binary library and its source package may share the same notice.
+    # Require the same installed build and fix target, never a prose mention.
+    packages = {
+        other.name
+        for entry in standing
+        if entry.get("advisory") == notice and entry.get("fixed_version") == version
+        if (other := inventory.get_component(entry["component_id"])) is not None
+        and other.ecosystem == "OS" and other.version == version
+    }
+    for item in results:
+        upload = re.search(rf"([a-z0-9.+-]+) \({build}\) [a-z]+-security;", item.snippet)
+        if upload and upload.group(1) in packages:
+            return True
+    return False
+
+
 class Journal:
     def __init__(self, staging: Path, archive: Path, end: float):
         self.path = archive / "review.json"
@@ -158,7 +203,10 @@ class Journal:
         self.standing = {s["standing_id"]: s for s in standing}
         self.required = set()
         self.receipts = {}
+        self.receipt_errors = set()
         for cid, entry in facts["components"].items():
+            if entry.get("receipt_status") == "error":
+                self.receipt_errors.add(cid)
             if entry.get("receipt_status") in ("affected", "error"):
                 self.required.add(cid)
             for item in entry.get("advisories") or []:
@@ -453,22 +501,30 @@ class Journal:
             refs = decision["evidence_refs"]
             if not refs or not all(r in sources for r in refs):
                 continue
-            if any(
-                owner == cid and (not ids or ids.intersection(advisory_ids(advisory)))
-                for owner, advisory, _ in self.receipts.values()
-            ):
+            receipts = {a for owner, a, _ in self.receipts.values() if owner == cid}
+            if cid in self.receipt_errors or ids & advisory_ids(*receipts):
                 continue
-            for ref in refs:
-                item = sources[ref]
-                fetched = reconstruction.fetched_advisories.get((cid, item.url))
-                if fetched is not None and (not ids or ids.intersection(fetched)):
-                    break
-                if (cid, item.evidence_id) in attributed and (
-                    not ids or ids.intersection(advisory_ids(item.url, item.title))
-                ):
-                    break
-            else:
-                continue
+            results = [sources[ref] for ref in refs]
+            shared = [
+                item for item in results
+                if (None, item.evidence_id) in attributed or (cid, item.evidence_id) in attributed
+            ]
+            exact_fix = decision["disposition"] == "fixed" and _package_fix(
+                prior, inventory, ids, shared, receipts, self.standing.values()
+            )
+            if not exact_fix:
+                if receipts and not ids:
+                    continue
+                for item in results:
+                    fetched = reconstruction.fetched_advisories.get((cid, item.url))
+                    if fetched is not None and (not ids or ids.intersection(fetched)):
+                        break
+                    if (cid, item.evidence_id) in attributed and (
+                        not ids or ids.intersection(advisory_ids(item.url, item.title))
+                    ):
+                        break
+                else:
+                    continue
             key = finding_key(cid, prior["title"], prior.get("advisory"))
             resolved[key] = decision["reason"]
         return resolved
