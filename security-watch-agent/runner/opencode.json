@@ -165,12 +165,12 @@
   },
   "agents": {
     "compaction": {
-      "model": "llama-cpp/qwen3.8-flash-next-compactor#none"
+      "model": "llama-cpp/qwen4-35b-compactor#none"
     },
     "security-news": {
       "description": "Research today's public cybersecurity news and advisories.",
       "mode": "primary",
-      "model": "llama-cpp/qwen3.8-flash-next#medium",
+      "model": "llama-cpp/qwen4-35b#xhigh",
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
         { "action": "websearch", "resource": "*", "effect": "allow" }
@@ -180,7 +180,7 @@
     "security-watch": {
       "description": "Daily security review over the full instance inventory with deterministic advisory receipts. Search the web and submit structured research for the local report assembler.",
       "mode": "primary",
-      "model": "llama-cpp/qwen3.8-flash-next#medium",
+      "model": "llama-cpp/qwen4-35b#xhigh",
       "permissions": [
         {
           "action": "*",
