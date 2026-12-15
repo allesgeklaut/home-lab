@@ -325,3 +325,136 @@ def test_ubuntu_notice_requires_matching_security_upload(journal, tmp_path):
     prior["fixed_version"] = "2.4.1"
     journal.receipts["Rnotice"] = ("web-app", "USN-1234-1", URL2)
     assert not resolve(upload)
+
+
+def _resolve_package(
+    journal, tmp_path, name, installed, fixed, title, url, excerpt, query="updates"
+):
+    inv = journal.inventory
+    component = inv.get_component("web-app")
+    component.name = name
+    component.ecosystem = "OS"
+    component.version = installed
+    journal.standing["W1"].update(installed_version="old", fixed_version=fixed)
+    events = _search("first", query, [(title, url)])
+    events[-1]["data"]["content"][0]["text"] += "\n" + excerpt
+    path = tmp_path / "events.jsonl"
+    path.write_text("".join(json.dumps(event) + "\n" for event in events))
+    ref = next(iter(journal.call("search_index", events[-1]["data"])))
+    journal.record(
+        {
+            "standing_id": "W1",
+            "verified_version": installed,
+            "disposition": "fixed",
+            "reason": "Upgraded",
+            "evidence_refs": [ref],
+        }
+    )
+    return journal.resolutions(path, inv)
+
+
+@pytest.mark.parametrize(
+    "version,accepted",
+    [
+        ("5:29.10.2-1~debian.13~trixie", True),
+        ("5:29.10.10-1~ubuntu.24.04~noble", True),
+        ("5:29.10.1-1~debian.13~trixie", True),
+        ("5:29.10.0-1~debian.13~trixie", False),
+        ("5:29.10.1~rc1", False),
+        ("5:29.11.2", False),
+        ("4:29.10.2", False),
+    ],
+)
+def test_docker_fixed_threshold(journal, tmp_path, version, accepted):
+    decision = _resolve_package(
+        journal,
+        tmp_path,
+        "docker-ce",
+        version,
+        "5:29.10.1",
+        "CVE-2025-1234",
+        URL1,
+        "| **Affected versions** | **Docker Engine before 29.10.1** and Moby ...",
+    )
+    assert bool(decision) is accepted
+
+
+def test_wrong_docker_threshold_and_attributed_older_build(journal, tmp_path):
+    for query, version, target in [
+        ("updates", "5:29.10.2", "29.10.10"),
+        ("docker-ce", "5:29.10.2", "29.10.10"),
+        ("docker-ce", "5:29.10.0", "29.10.1"),
+    ]:
+        assert not _resolve_package(
+            journal,
+            tmp_path,
+            "docker-ce",
+            version,
+            "5:29.10.1",
+            "CVE-2025-1234",
+            URL1,
+            f"Affected versions: Docker Engine before {target}",
+            query,
+        )
+
+
+@pytest.mark.parametrize(
+    "installed,accepted",
+    [
+        ("2.39-0ubuntu8.13", True),
+        ("2.39-0ubuntu8.14", True),
+        ("2.39-0ubuntu8.9", False),
+        ("2.39-0ubuntu9.14", False),
+        ("2.39-0ubuntu8.13~rc1", False),
+        ("2.39-0ubuntu8.13+rpt1", False),
+    ],
+)
+def test_long_ubuntu_notice(journal, tmp_path, installed, accepted):
+    url = "https://ubuntu.com/security/notices/USN-1234-1"
+    text = (
+        "intro " * 400
+        + "CVE-2025-1234\n"
+        + (
+            r"|24\.04 LTS noble |[libc6](https://example.test/) – [2\.39-0ubuntu8.13](url) |"
+        )
+    )
+
+    def resolve(excerpt):
+        return _resolve_package(
+            journal,
+            tmp_path,
+            "libc6",
+            installed,
+            "2.39-0ubuntu8.13",
+            "Ubuntu notice",
+            url,
+            excerpt,
+        )
+
+    assert bool(resolve(text)) is accepted
+    assert not resolve(text.replace("libc6", "other"))
+    assert not resolve(text.replace("CVE-2025-1234", "CVE-2025-9999"))
+    assert not resolve(
+        text.replace("|24", "## [Other result](https://example.test/)\n|24")
+    )
+
+
+def test_repeated_url_does_not_transfer_evidence_between_hosts(journal, tmp_path):
+    inv = journal.inventory
+    inv.get_component("web-app").ecosystem = "OS"
+    journal.standing["W1"].update(installed_version="2.4.0", fixed_version="2.4.1")
+    first = _search("first", "CVE-2025-1234", [("CVE-2025-1234", URL1)])
+    other = _search("other", "Acme API", [("CVE-2025-1234", URL1)])
+    other[-1]["data"]["content"][0]["text"] += "\nFixed in 2.4.1."
+    ref = next(iter(journal.call("search_index", first[-1]["data"])))
+    journal.record({
+        "standing_id": "W1", "verified_version": "2.4.1", "disposition": "fixed",
+        "reason": "Upgraded", "evidence_refs": [ref],
+    })
+    path = tmp_path / "events.jsonl"
+    for events in [first + other, other + first]:
+        path.write_text("".join(json.dumps(event) + "\n" for event in events))
+        assert not journal.resolutions(path, inv)
+    other[1]["data"]["input"]["query"] = "CVE-2025-1234"
+    path.write_text("".join(json.dumps(event) + "\n" for event in first + other))
+    assert journal.resolutions(path, inv)

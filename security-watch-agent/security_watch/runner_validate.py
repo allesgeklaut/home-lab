@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
-from .evidence import MAX_SNIPPET_CHARS, EvidenceLedger, SearchResult, normalize_url
+from .evidence import EvidenceLedger, SearchResult, normalize_url
 from .identity import advisory_ids
 from .inventory import InventoryError, load_inventory
 from .models import Finding, Inventory, ReportOverview, SecurityReport
@@ -68,6 +68,8 @@ class Reconstruction:
     no_result_urls: int = 0
     successful_queries: list[str] = field(default_factory=list)
     embedded: set[str] = field(default_factory=set)
+    # Retain separate occurrences of the same URL with their original attribution.
+    search_results: dict[str, list[tuple[str | None, SearchResult]]] = field(default_factory=dict)
     fetched_advisories: dict[tuple[str, str], set[str]] = field(default_factory=dict)
 
 
@@ -262,7 +264,7 @@ def _results(text: str) -> list[SearchResult]:
     matches = headings or list(_MARKDOWN_LINK.finditer(text))
     results: list[SearchResult] = []
     seen: set[str] = set()
-    for match in matches:
+    for index, match in enumerate(matches):
         title, raw_url = match.groups()
         url = normalize_url(raw_url)
         if url is None or url in seen:
@@ -271,12 +273,8 @@ def _results(text: str) -> list[SearchResult]:
         # Keep each primary result's own excerpt for offline fix verification.
         snippet = ""
         if headings:
-            end = match.end() + MAX_SNIPPET_CHARS
-            excerpt = text[match.end() : end]
-            if end < len(text) and not text[end].isspace():
-                # Do not let a truncated version look like a shorter fixed build.
-                excerpt = re.sub(r"\S+$", "", excerpt)
-            snippet = re.split(r"^##\s", excerpt, maxsplit=1, flags=re.MULTILINE)[0].strip()
+            end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
+            snippet = text[match.end() : end].strip()
         results.append(SearchResult(title=title.strip(), url=url, snippet=snippet))
     return results
 
@@ -429,6 +427,10 @@ def _reconstruct(
         reconstruction.successful_queries.append(query)
         text = _text_content(data.get("content"))
         results = _results(text)
+        for result in results:
+            reconstruction.search_results.setdefault(result.url, []).append(
+                (components[call_id], result)
+            )
         if _HEADING_LINK.search(text):
             reconstruction.embedded.update(
                 url for _, raw in _MARKDOWN_LINK.findall(text)

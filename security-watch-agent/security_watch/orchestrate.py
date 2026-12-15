@@ -1800,6 +1800,31 @@ def _md_url(value: object) -> str:
     return ""
 
 
+def _standing_summary(archive: dict, open_count: int, unresolved: int) -> str:
+    """Publish reconciled outcomes. The original model summary stays in run/report.json."""
+    resolved = archive.get("resolved_findings", [])
+    alerts = archive["alerts"]
+    parts = [
+        f"{len(alerts)} new or changed, {len(resolved)} resolved, {open_count} still open."
+    ]
+    if unresolved:
+        parts.append(f"Open findings awaiting verification: {unresolved}.")
+    if resolved:
+        labels = [
+            f"{item['component']} ({_md(item['advisory'], 80)})"
+            for item in resolved[:5]
+        ]
+        parts.append("Verified fixes or exclusions for " + ", ".join(labels) + ".")
+    priorities = ("act_now", "update_soon", "monitor")
+    ranked = sorted(
+        alerts,
+        key=lambda a: priorities.index(_dashboard_priority(a["severity"], a["status"])),
+    )
+    for alert in ranked[:3]:
+        parts.append(f"{alert['component_id']} — {_md(alert['title'], 180)}")
+    return "\n".join(parts)
+
+
 def _markdown(archive: dict) -> str:
     findings = archive["findings"]
     ordered = sorted(
@@ -1824,7 +1849,7 @@ def _markdown(archive: dict) -> str:
         f"## Findings ({len(findings)})",
     ]
     if not ordered:
-        lines.append("No actionable findings reported; this is not an all-clear.")
+        lines.append("No new actionable findings reported. See limitations for outstanding checks.")
     for finding in ordered:
         sources = [_md_url(url) for url in finding["sources"]]
         lines += [
@@ -2292,11 +2317,11 @@ def run(
             notification,
             limitations,
         )
+        if stored_standing:
+            archive["summary"] = _standing_summary(archive, len(standing_next), unresolved)
+            if unresolved and archive["assessment"] == "no_actionable_findings" and not unchanged:
+                archive["assessment"] = "inconclusive"
         if unchanged:
-            archive["summary"] = (
-                f"Previously reported findings still open: {len(unchanged)}. "
-                f"Today's review: {archive['summary']}"
-            )
             if archive["assessment"] == "no_actionable_findings":
                 archive["assessment"] = "actionable_findings"
             for item in unchanged:

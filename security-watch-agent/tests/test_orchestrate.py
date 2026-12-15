@@ -1999,3 +1999,45 @@ def test_research_repair_message_includes_receipt_urls(tmp_path: Path) -> None:
     assert "Receipt URLs for odroid-systemd" in message
     assert "https://osv.dev/vulnerability/DEBIAN-CVE-2026-15059" in message
     assert "copy verbatim" in message
+
+
+def test_published_summary_only_reports_verified_resolutions(tmp_path):
+    first = finding_report()
+    _, cfg, _ = run_once(tmp_path, notify=True, value=first)
+    state_dir = Path(cfg["state_dir"])
+    key = orchestrate._finding_key(first.findings[0])
+    clear = SecurityReport.model_validate(
+        report_payload(
+            assessment="no_actionable_findings",
+            findings=[],
+            summary="Closed: all seven old issues",
+        )
+    )
+    changed = json.loads(json.dumps(CLEAN_INVENTORY))
+    changed["components"][0]["version"] = "2.4.2"
+    for verified in (False, True):
+        _, _, calls = run_once(
+            tmp_path,
+            notify=True,
+            value=clear,
+            inventory=changed,
+            resolutions={key: "Verified update"} if verified else {},
+        )
+        latest = json.loads((state_dir / "latest.json").read_text())
+        rendered = (state_dir / "latest.md").read_text()
+        assert "all seven" not in latest["summary"] and "all seven" not in rendered
+        assert (
+            latest["notification"]["resolved"]
+            == len(latest.get("resolved_findings", []))
+            == int(verified)
+        )
+        assert f"{int(verified)} resolved" in latest["summary"]
+        assert latest["summary"] in rendered
+        assert len(calls["notify"]) == int(verified)
+        assert latest["assessment"] == (
+            "no_actionable_findings" if verified else "inconclusive"
+        )
+        if not verified:
+            assert "awaiting verification: 1" in latest["summary"]
+        dashboard_module()._validate_report(latest)
+        dashboard_module()._validate_transport_safe(latest)

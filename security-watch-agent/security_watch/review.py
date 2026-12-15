@@ -145,22 +145,67 @@ def schemas():
     ]
 
 
+def _fixed_build(component, target):
+    """Compare only stable patch releases on the same packaging branch."""
+    installed = component.version
+    if not target or target in {"unknown", "not stated"}:
+        return False
+    if installed == target:
+        return True
+    # Debian Docker CE packages add an epoch and a distribution revision.
+    if component.name == "docker-ce":
+        pattern = r"(\d+:\d+\.\d+\.)(\d+)"
+        current = re.fullmatch(
+            pattern + r"(?:-\d+~(?:debian|ubuntu)\.\d+(?:\.\d+)?~[a-z]+)?", installed
+        )
+    else:
+        # Keep upstream, distro and revision prefix identical for Ubuntu updates.
+        pattern = r"([\d.:+~-]+ubuntu\d+\.)(\d+)"
+        current = re.fullmatch(pattern, installed)
+    fixed = re.fullmatch(pattern, target)
+    return bool(
+        current
+        and fixed
+        and current[1] == fixed[1]
+        and int(current[2]) >= int(fixed[2])
+    )
+
+
 def _package_fix(prior, inventory, ids, results, receipts, standing):
-    """An OS search shared across hosts can prove an exact, previously recorded fix."""
+    """Match the cited fix threshold to the recorded target and installed package."""
     component = inventory.get_component(prior["component_id"])
-    version = component.version
-    if component.ecosystem != "OS" or not version or version != prior.get("fixed_version"):
+    version = prior.get("fixed_version")
+    if not version or version == "not stated":
         return False
     build = re.escape(version)
     if ids:
-        # A query or the model's rationale alone is never fix evidence.
-        return any(
-            ids <= advisory_ids(item.title, item.url)
-            and re.search(
-                rf"(?:^|[.!?] )fixed in {build}(?=\.?($|\s))", item.snippet, re.IGNORECASE
-            )
-            for item in results
-        )
+        for item in results:
+            text = item.snippet.replace(r"\.", ".")
+            if ids <= advisory_ids(item.title, item.url):
+                if re.search(
+                    rf"(?:^|[.!?]\s+)(?i:fixed in)\s+{build}(?=\.?(?:$|\s))", text
+                ):
+                    return True
+                if component.name == "docker-ce":
+                    release = re.escape(version.split(":")[-1])
+                    if re.search(
+                        rf"(?i:affected versions)\W+Docker Engine before {release}(?![\w+~:-]|\.\w)",
+                        text,
+                    ):
+                        return True
+            # Ubuntu notices list several releases. Bind the package and
+            # version to the same table row in this cited notice.
+            if item.url.startswith(
+                "https://ubuntu.com/security/notices/USN-"
+            ) and ids <= advisory_ids(text):
+                name = re.escape(component.name)
+                if re.search(
+                    rf"^\|[^|\n]+\|\[{name}\]\([^)\n]+\)\s+[–-]\s+\[{build}\]",
+                    text,
+                    re.MULTILINE,
+                ):
+                    return True
+        return False
 
     # Ubuntu notices group fixes by source package. Other CVEs for that
     # package can remain open after the notice itself leaves the receipts.
@@ -181,10 +226,13 @@ def _package_fix(prior, inventory, ids, results, receipts, standing):
         for entry in standing
         if entry.get("advisory") == notice and entry.get("fixed_version") == version
         if (other := inventory.get_component(entry["component_id"])) is not None
-        and other.ecosystem == "OS" and other.version == version
+        and other.ecosystem == "OS"
+        and _fixed_build(other, version)
     }
     for item in results:
-        upload = re.search(rf"([a-z0-9.+-]+) \({build}\) [a-z]+-security;", item.snippet)
+        upload = re.search(
+            rf"([a-z0-9.+-]+) \({build}\) [a-z]+-security;", item.snippet
+        )
         if upload and upload.group(1) in packages:
             return True
     return False
@@ -484,11 +532,6 @@ class Journal:
         reconstruction = _reconstruct(_load_events(events_path), inventory)
         ledger = reconstruction.ledger
         sources = {reference("S", item.url): item for item in ledger.evidence}
-        attributed = {
-            (attempt.component_id, eid)
-            for attempt in ledger.attempts
-            for eid in attempt.evidence_ids
-        }
         resolved = {}
         for sid, decision in self.state["decisions"].items():
             if decision["disposition"] not in {"fixed", "not_affected"}:
@@ -504,26 +547,45 @@ class Journal:
             receipts = {a for owner, a, _ in self.receipts.values() if owner == cid}
             if cid in self.receipt_errors or ids & advisory_ids(*receipts):
                 continue
-            results = [sources[ref] for ref in refs]
-            shared = [
-                item for item in results
-                if (None, item.evidence_id) in attributed or (cid, item.evidence_id) in attributed
+            urls = {sources[ref].url for ref in refs}
+            searches = [
+                (owner, result)
+                for url in urls
+                for owner, result in reconstruction.search_results.get(url, [])
+                if owner is None or owner == cid
             ]
-            exact_fix = decision["disposition"] == "fixed" and _package_fix(
-                prior, inventory, ids, shared, receipts, self.standing.values()
-            )
-            if not exact_fix:
+            component = inventory.get_component(cid)
+            target = prior.get("fixed_version")
+            if (
+                decision["disposition"] == "fixed"
+                and component.ecosystem == "OS"
+                and target
+                and target != "not stated"
+            ):
+                # A matching search query cannot substitute for evidence of the fix.
+                if not _fixed_build(component, target) or not _package_fix(
+                    prior,
+                    inventory,
+                    ids,
+                    [item for _, item in searches],
+                    receipts,
+                    self.standing.values(),
+                ):
+                    continue
+            else:
                 if receipts and not ids:
                     continue
-                for item in results:
-                    fetched = reconstruction.fetched_advisories.get((cid, item.url))
-                    if fetched is not None and (not ids or ids.intersection(fetched)):
-                        break
-                    if (cid, item.evidence_id) in attributed and (
-                        not ids or ids.intersection(advisory_ids(item.url, item.title))
-                    ):
-                        break
-                else:
+                searched = any(
+                    owner == cid
+                    and (not ids or ids <= advisory_ids(item.url, item.title))
+                    for owner, item in searches
+                )
+                fetched = any(
+                    (cid, url) in reconstruction.fetched_advisories
+                    and ids <= reconstruction.fetched_advisories[cid, url]
+                    for url in urls
+                )
+                if not searched and not fetched:
                     continue
             key = finding_key(cid, prior["title"], prior.get("advisory"))
             resolved[key] = decision["reason"]
