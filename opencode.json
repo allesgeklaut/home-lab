@@ -369,7 +369,21 @@
     },
     "playwright": {
       "type": "local",
-      "command": ["docker", "run", "--rm", "-i", "--network", "host", "-v", "/opt/stacks:/opt/stacks:ro", "-v", "/opt/stacks/.playwright-out:/opt/stacks/.playwright-out", "mcr.microsoft.com/playwright/mcp:latest", "--headless", "--browser", "chromium", "--output-dir", "/opt/stacks/.playwright-out"],
+      "command": [
+        "docker", "run", "--rm", "-i", "--init",
+        "--label", "opencode.playwright=1",
+        "--network", "host",
+        "--cpus", "2", "--memory", "2g", "--shm-size", "1g", "--pids-limit", "512",
+        "-v", "/opt/stacks:/opt/stacks:ro",
+        "-v", "/opt/stacks/.playwright-out:/opt/stacks/.playwright-out",
+        "mcr.microsoft.com/playwright/mcp:latest",
+        "--headless", "--browser", "chromium",
+        "--isolated",
+        "--viewport-size", "1280x720",
+        "--idle-timeout", "300000",
+        "--timeout-action", "15000",
+        "--output-dir", "/opt/stacks/.playwright-out"
+      ],
       "timeout": 30000
     },
     "comfyui": {
