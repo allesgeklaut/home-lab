@@ -91,9 +91,10 @@ services:
     # No memory limit on purpose: Strata plans from the whole computer's RAM
     # and loads tens of GB. A limit would make it OOM instead of fitting.
 
-  # Tier-0 worker uses Swift IQ3_S with PRESET=qwen4-worker. It shares
-  # /data with the main Q4 tenant but prepares its own weights and
-  # launch settings. It must NOT inherit .env (the Qwen tenant's
+  # Tier-0 worker uses the same UD-Q4_K_XL build as strata-qwen4 with
+  # PRESET=qwen4-worker. It shares /data with the main Q4 tenant — including
+  # the downloaded/prepared UD-Q4_K_XL files — but keeps its own launch state
+  # and serving profile. It must NOT inherit .env (the Qwen tenant's
   # KV=k8v4, MODEL_PATH and conversation-cache STRATA_SET do not apply to
   # this engine) — hence a full service, not `extends`, mirroring
   # strata-qwen4. Same GPU rules: never run two Strata tenants at once;
@@ -131,8 +132,8 @@ services:
 
     volumes:
       - /opt/stacks/strata/data:/data
-    # No /models mount: MODEL_PATH is unset here, so the worker uses the pack
-    # Strata prepares for Swift in the shared volume.
+    # No /models mount: MODEL_PATH is unset here, so the worker uses the
+    # UD-Q4_K_XL pack Strata prepares in the shared volume.
 
   # Separate Strata tenant: Qwen4-35B-A3B, on the strata-q4-lite shape engine
   # (downloaded on first start). The build comes from MODEL in .env-qwen4 —

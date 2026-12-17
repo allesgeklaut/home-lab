@@ -38,7 +38,7 @@ Wiring, all in `litellm/`:
 | Shared service key | `/opt/secrets/strata.env` (`API_KEY`), loaded by all tenants |
 
 `strata-worker` (port 8092, LiteLLM `qwen4-35b-worker`) is the tier‑0
-profile: Swift Qwen4-35B-A3B (`UkisAI-GSQ-RCO-IQ3_S`),
+profile: Qwen4-35B-A3B (`UD-Q4_K_XL`), the same build as the main tenant,
 served from its own `.env-qwen4-worker` (gitignored; `.env-qwen4-worker.example`
 is the committed mirror) under a separate `qwen4-worker` launch preset —
 deliberately not the old QFN preset name `worker`, whose persisted choices
@@ -89,9 +89,8 @@ Set `MODEL` in `.env-qwen4` for the main tenant and
 Compact, Balanced and Ultra tiers and GGUF builds from Unsloth,
 ISTA-DASLab and UkisAI.
 
-The main tenant uses **UD-Q4_K_XL** and the worker uses
-**UkisAI-GSQ-RCO-IQ3_S** (Swift). Keep both the UD-Q4_K_XL and
-UD-Q6_K_XL second shards. The worker needs the latter for its lookup table.
+Both the main tenant and the worker use **UD-Q4_K_XL**. Keep the
+UD-Q4_K_XL second shard (11.52 GB IQ4_NL lookup table).
 
 Historical Swift measurements on 2026-12-15 through LiteLLM, reasoning off, two
 runs per profile with 3,153 uncached input tokens and 450 output tokens:
@@ -120,10 +119,9 @@ Beside the weights the engine reads the **PLE n-gram lookup table** — the
 same mechanism as the main tenant's 28.8 GB shard 2: `per_layer_token_embd`,
 ~160M rows, no VRAM cost. The `.strata` tiers read the separate
 `PLE-Q8_0.gguf` (21.76 GB; `PLE=q8` pins it, q4 would be 11.52 GB); the
-GGUF builds use shard 2 (11.52 GB IQ4_NL for UD-Q4_K_XL,
-21.76 GB Q8_0 for Swift IQ3_S) and ignore
-`PLE=`. Total first download for this build: ~37.1 GB (36.2 GB two-part
-model + 0.9 GB picture reader; the MTP sidecar converts locally).
+UD-Q4_K_XL build uses shard 2 (11.52 GB IQ4_NL) and ignores `PLE=`. Total first
+download for this build: ~37.1 GB (36.2 GB two-part model + 0.9 GB picture
+reader; the MTP sidecar converts locally).
 
 Deliberate settings:
 

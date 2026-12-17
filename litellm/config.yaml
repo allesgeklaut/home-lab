@@ -125,9 +125,9 @@ model_list:
       allowed_openai_params:
         - reasoning_effort
 
-  # Dedicated tier-0 worker route. The worker serves Swift IQ3_S. The
-  # client-facing alias selects the container (strata-worker, its own preset
-  # and serving profile) before forwarding.
+  # Dedicated tier-0 worker route. The worker serves UD-Q4_K_XL (same build
+  # as the main tenant). The client-facing alias selects the container
+  # (strata-worker, its own preset and serving profile) before forwarding.
   - model_name: qwen4-35b-worker
     litellm_params:
       model: openai/qwen4-35b-a3b
