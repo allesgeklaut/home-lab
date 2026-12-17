@@ -38,7 +38,7 @@ Wiring, all in `litellm/`:
 | Shared service key | `/opt/secrets/strata.env` (`API_KEY`), loaded by all tenants |
 
 `strata-worker` (port 8092, LiteLLM `qwen4-35b-worker`) is the tier‑0
-profile: the same Swift Qwen4-35B-A3B UkisAI-GSQ-RCO-IQ3_S build as the qwen4 tenant,
+profile: Swift Qwen4-35B-A3B (`UkisAI-GSQ-RCO-IQ3_S`),
 served from its own `.env-qwen4-worker` (gitignored; `.env-qwen4-worker.example`
 is the committed mirror) under a separate `qwen4-worker` launch preset —
 deliberately not the old QFN preset name `worker`, whose persisted choices
@@ -84,17 +84,16 @@ request for its model and stopped when idle. It runs Qwen4-35B-A3B — the
 shape engine (`strata-q4-lite`, bundled with the pinned image; the version
 it ships is in the engine log and the release notes).
 
-The build is picked by `MODEL` in `.env-qwen4` (launcher catalog, any
-case). The native `.strata` tiers — Compact (11.49 GB, experts averaging
-2.13 bits, 89.3% same-next-word against the original BF16), Balanced
-(22.64 GB, 4.85 bits, 96.8%) and Ultra (28.08 GB, 6.21 bits, 97.6%) — and
-the GGUF builds the engine prepares itself: GSQ-RCO (ISTA-DASLab; IQ2_S
-13.4 GB, IQ3_XXS 15.5 GB, IQ3_S 16.6 GB of weights) and unsloth's UD
-dynamic quants (UD-IQ4_XS up to UD-Q8_K_XL). Both Qwen4 profiles now use
-**UkisAI-GSQ-RCO-IQ3_S** (Swift). Keep the shared UD-Q6_K_XL second
-shard when cleaning up older builds.
+Set `MODEL` in `.env-qwen4` for the main tenant and
+`.env-qwen4-worker` for the worker. The catalog includes native
+Compact, Balanced and Ultra tiers and GGUF builds from Unsloth,
+ISTA-DASLab and UkisAI.
 
-Swift measurements on 2026-12-15 through LiteLLM, reasoning off, two
+The main tenant uses **UD-Q4_K_XL** and the worker uses
+**UkisAI-GSQ-RCO-IQ3_S** (Swift). Keep both the UD-Q4_K_XL and
+UD-Q6_K_XL second shards. The worker needs the latter for its lookup table.
+
+Historical Swift measurements on 2026-12-15 through LiteLLM, reasoning off, two
 runs per profile with 3,153 uncached input tokens and 450 output tokens:
 
 | Profile | Prefill (tok/s) | Decode (tok/s) |
@@ -112,9 +111,7 @@ the 16 GB card. Historical results from
 prefill): Balanced 41-44 tok/s decode / 670-704 tok/s prefill;
 GSQ-RCO-IQ3_S 58 tok/s / 1.4-1.5K tok/s; with the MTP drafter (below)
 82-85 tok/s / 1.9-2.1K tok/s — decode ~1.9x and prefill ~2.9x Balanced.
-The quality price is real: the .strata tiers' published same-next-word
-scores do not exist for the GSQ builds; IQ3_S sits between Compact's
-89.3% and Balanced's 96.8%.
+These speed measurements do not measure answer quality.
 
 Below a build's recommended card it still runs: what does not fit in VRAM is
 read from pinned RAM, same answers, slower.
@@ -123,9 +120,9 @@ Beside the weights the engine reads the **PLE n-gram lookup table** — the
 same mechanism as the main tenant's 28.8 GB shard 2: `per_layer_token_embd`,
 ~160M rows, no VRAM cost. The `.strata` tiers read the separate
 `PLE-Q8_0.gguf` (21.76 GB; `PLE=q8` pins it, q4 would be 11.52 GB); the
-GGUF builds carry their table **in the file's second part** (21.76 GB,
-shared with the unsloth UD builds — one download serves both) and ignore
-`PLE=`. Total first download for this build: ~39.3 GB (38.4 GB two-part
+GGUF builds use shard 2 (11.52 GB IQ4_NL for UD-Q4_K_XL,
+21.76 GB Q8_0 for Swift IQ3_S) and ignore
+`PLE=`. Total first download for this build: ~37.1 GB (36.2 GB two-part
 model + 0.9 GB picture reader; the MTP sidecar converts locally).
 
 Deliberate settings:
@@ -175,14 +172,14 @@ the data volume, so run it deliberately, not on every start.
 | --- | --- |
 | Service / container | `strata-qwen4`, port `8091` |
 | Settings | `strata/.env-qwen4` (gitignored; `.env-qwen4.example` is the template) |
-| Build | `UkisAI-GSQ-RCO-IQ3_S` via `MODEL` — 16.6 GB GGUF weights the engine prepares (trunk, expert profile, mtp-rt); two-part file, its PLE table rides in part 2 |
+| Build | `UD-Q4_K_XL` via `MODEL` — 24.7 GB GGUF weights the engine prepares (trunk, expert profile, mtp-rt); two-part file, its PLE table rides in part 2 |
 | `PRESET` | `qwen4` — the tenants share `/data`, so distinct names keep presets, launch files and engine logs apart |
 | Context | `262144` (the `.strata` tiers support 512K; chat memory is 10,560 B/token at int8) |
-| Route | `qwen4-35b` → `http://<lan>:8091/v1`; the route and the idle alias keep the pack-agnostic `qwen4-35b-a3b`, the *served* id is build-specific (`qwen4-35b-a3b-ukisai-gsq-rco-iq3_s`); OpenCode lists only this one |
+| Route | `qwen4-35b` → `http://<lan>:8091/v1`; the route and the idle alias keep the pack-agnostic `qwen4-35b-a3b`, the *served* id is build-specific (`qwen4-35b-a3b-ud-q4_k_xl`); OpenCode lists only this one |
 | Vision | on — CPU reader tower, works on the serve path (the 0.2.29 app picture UI is NVIDIA-only) |
-| Idle management | its own `MODEL_CONTAINERS` entry, `boot_timeout` 1800 (first start downloads ~39.3 GB) |
+| Idle management | its own `MODEL_CONTAINERS` entry, `boot_timeout` 1800 (first start downloads ~37.1 GB) |
 
-The image is pinned at `STRATA_IMAGE_TAG=0.2.31-rocm-gfx120x`. Upstream does
+The image is pinned at `STRATA_IMAGE_TAG=0.2.33-rocm-gfx120x`. Upstream does
 not build every release for every flavor (several recent tags have no
 gfx120x image — check with `docker manifest inspect` against a known-good
 tag first). The pin freezes the *app*, not the engines: the launcher's
@@ -257,9 +254,9 @@ prepared pack from the SSD — still tens of seconds to minutes, which is why
 ### Qwen4 tenant first start
 
 The second tenant has its own settings file and its own service. Its first
-start downloads the build (~39.3 GB: the 38.4 GB two-part model, weights
-plus the shared unsloth PLE table in part 2, and the 0.9 GB picture
-reader; the MTP sidecar converts locally into `mtp-rt-blk40`);
+start downloads the build (~37.1 GB: the 36.2 GB two-part model, weights
+plus the IQ4_NL PLE table in part 2, and the 0.9 GB picture
+reader; the MTP sidecar converts locally into `mtp-rt`);
 `boot_timeout` is 1800 for that reason. Run
 it only while `strata` is stopped, then stop it again and let litellm
 cold-start it on demand:
@@ -394,10 +391,10 @@ The route and the idle alias keep the pack-agnostic `qwen4-35b-a3b`
 (`litellm/config.yaml`, `MODEL_CONTAINERS`); Strata answers to any name,
 so requests work regardless of the build. The *served* id
 (`GET /v1/models`, and the label on the metrics gauges) is
-build-specific — `qwen4-35b-a3b-ukisai-gsq-rco-iq3_s` on this build,
+build-specific — `qwen4-35b-a3b-ud-q4_k_xl` on this build,
 where the `.strata` tiers served plain `qwen4-35b-a3b`; the metrics
 parser handles the label either way. With the files on
-disk a cold start is seconds (the first start downloads ~39.3 GB, which
+disk a cold start is seconds (the first start downloads ~37.1 GB, which
 is why `boot_timeout` is 1800). The stop gate is the same
 vLLM gauges; the watcher's backend-probe line must say `idle`, never
 `unknown; not stopping`. The stop-grace numbers above are from `strata`;
