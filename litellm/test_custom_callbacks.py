@@ -186,7 +186,7 @@ def test_pre_call_hook_overrides_forwarded_ua():
 def test_non_managed_model_untouched():
     cb = _cb()
     d = {
-        "model": "qwen3.8-27b",
+        "model": "mistral-5-nano",
         "messages": [{"role": "user", "content": "hi"}],
         "extra_headers": {"User-Agent": "x"},
     }

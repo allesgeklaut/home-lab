@@ -67,39 +67,19 @@ model_list:
     model_info:
       mode: embedding
 
-  # Exposes the local llama.cpp server (OpenAI-compatible) as a single
-  # user-facing model name. The upstream model id is the alias set via
-  # LLAMA_ALIAS in /opt/stacks/llama-cpp/.env (qwen3.8:27b).
-  - model_name: qwen3.8-27b
+  # Mistral 5 Nano Preview served by llama-server on port 8084.
+  - model_name: mistral-5-nano
     litellm_params:
-      model: openai/qwen3.8:27b
+      model: openai/mistral-5-nano
       api_base: os.environ/LLAMA_MAIN_API_BASE
       api_key: none
-      # llama.cpp's Qwen3 chat template supports reasoning_effort, but litellm
-      # doesn't know this model supports it. Allow it through instead of
-      # rejecting the request.
-      allowed_openai_params:
-        - reasoning_effort
-
-  # Abliterated companion model (Huihui Qwen3.8-27B, GSQ-RCO IQ3_S-MTP),
-  # served by llama-companion on port 8086 with the same runtime settings as
-  # the main model. Only one of the llama.cpp containers below can hold the GPU
-  # at a time; the idle-manager callback in custom_callbacks.py stops the others
-  # and cold-starts the requested one.
-  - model_name: qwen3.8-27b-abliterated
-    litellm_params:
-      model: openai/qwen3.8:27b-abliterated
-      api_base: os.environ/LLAMA_COMPANION_API_BASE
-      api_key: none
-      # llama.cpp's Qwen3 chat template supports reasoning_effort; allow it
-      # through instead of rejecting the request (same as qwen3.8-27b).
       allowed_openai_params:
         - reasoning_effort
 
   # Generic small/fast "Bolt" slot (MiMo-V2.6-Distill-Qwen-9B Q6_K + matching
   # Q8_0 projector), served by llama-bolt on port 8085. 128K (131072) context,
   # q8_0 KV, ubatch 1024, vision, no MTP. Same VRAM mutual exclusion as the
-  # Qwen 27B models: cold-started on demand by the idle manager, stopped after
+  # Nano server: cold-started on demand by the idle manager, stopped after
   # IDLE_TIMEOUT.
   - model_name: bolt
     litellm_params:
