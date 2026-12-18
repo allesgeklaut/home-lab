@@ -269,85 +269,29 @@ safe backup of any existing config, idempotent symlink).
 No secrets are stored here; `~/.bashrc` reads them from `/opt/secrets/*`
 at shell startup.
 
-## llama-server (llama-cpp stack)
+## llama.cpp
 
-`llama-cpp` runs [llama.cpp](https://github.com/ggml-org/llama.cpp)'s
-OpenAI-compatible server (`server-rocm` image) on a ROCm GPU. It serves
-the multimodal Qwen3.8-27B model with a draft (speculative decoding)
-model and is consumed by `litellm` as its only model backend.
+LiteLLM starts one ROCm server on demand. The main route `mistral-5-nano`
+uses Mistral 5 Nano Preview (NemoChonk 95B-A7B) on port 8084. The `bolt`
+route keeps its own MiMo image, weights and template on port 8085.
 
-The image is **pinned** to the v1.0.0 release build
-(`ghcr.io/ggml-org/llama.cpp:server-rocm-v1.0.0-b12359-b1b770d`) in
-`compose.yml`, shared by all three services. Do not switch to the
-floating `server-rocm` tag: it tracks the latest nightly, so a
-`docker compose pull` would silently move the stack off the release.
-Set `LLAMA_IMAGE` in `.env` to move versions deliberately, e.g.
-`LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp:server-rocm-b12375`.
-
-If needed, restore the pre-v1.0.0 build (b11669) by its registry digest:
-`LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp@sha256:18a47f7270be813458ecbd8baba08c7a195e7594b2869c544b0d134b54ccc9c0 docker compose -f llama-cpp/compose.yml up -d llama-server`.
-This recreates only `llama-server` and downloads the image if it is no longer
-cached locally, provided upstream still retains it.
-
-### Model download
-
-The server reads models from `/opt/stacks/llama-cpp/models` (mounted
-read-only into the container at `/models`). `.env` selects them via
-`LLAMA_MODEL`, `LLAMA_MMPROJ` and `LLAMA_ALIAS`.
-
-Download and place them there using the Hugging Face CLI, for example:
+Copy `llama-cpp/.env.example` to `llama-cpp/.env` for a new installation
+and set LLAMA_HOST_IP to the LAN address used by LiteLLM. Download both
+Unsloth shards and the matching vision projector together.
 
 ```bash
-cd /opt/stacks/llama-cpp/models
-
-# Main model (IQ3_S quant for 24 GB VRAM)
-hf download unsloth/Qwen3.8-27B-GGUF Qwen3.8-27B-UD-IQ3_S.gguf --local-dir .
-
-# Vision projector: required for image support (multimodal)
-# Both files must be present, or llama-server fails to start
-# (--mmproj points at a file that does not exist).
-hf download unsloth/Qwen3.8-27B-GGUF mmproj-F16.gguf --local-dir .
+cd llama-cpp
+hf download unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF \
+  --revision 25d0e9572ce7fec24a70273d1b1e745f5f052290 \
+  --include 'UD-Q4_K_XL/*' --include 'mmproj-F16.gguf' \
+  --local-dir models/mistral-5-nano
+docker compose create llama-server
 ```
 
-`hf` ships with `huggingface_hub`; install it if missing:
-`pip install -U huggingface_hub` (Python 3.8+). Alternatively use `wget`
-with `https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/<file>`.
-
-Then point `LLAMA_MODEL` / `LLAMA_MMPROJ` in `llama-cpp/.env` at the
-downloaded files and restart:
-
-```bash
-docker compose -f llama-cpp/compose.yml up -d
-```
-
-### Configuration
-
-All knobs are environment variables in `llama-cpp/.env`
-(a copy of the template in `llama-cpp/.env.example`):
-
-| Variable                | Meaning                                          |
-| ----------------------- | ------------------------------------------------- |
-| `LLAMA_IMAGE`           | Container image override (default: pinned v1.0.0) |
-| `LLAMA_MODEL`           | GGUF file served at `/models/${LLAMA_MODEL}`     |
-| `LLAMA_MMPROJ`          | Vision projector GGUF (multimodal)               |
-| `LLAMA_ALIAS`           | Model alias used by clients (e.g. `qwen3.8:27b`) |
-| `LLAMA_CTX_SIZE`        | Context window in tokens                         |
-| `LLAMA_PARALLEL`        | Parallel request slots                           |
-| `LLAMA_CACHE_TYPE_K/V`  | KV cache quantization                            |
-| `LLAMA_FIT` / `LLAMA_FIT_TARGET` | `off` disables auto-fit, `LLAMA_N_GPU_LAYERS` then sets layer offload |
-| `LLAMA_N_GPU_LAYERS`    | Layers offloaded to GPU (99 = all)               |
-| `LLAMA_FLASH_ATTN`      | Flash attention on/off                           |
-| `LLAMA_TEMP`/`LLAMA_TOP_P`/`LLAMA_TOP_K`/`LLAMA_MIN_P`/`LLAMA_PRESENCE_PENALTY` | Sampling parameters        |
-| `LLAMA_SPEC_DRAFT_N_MAX`| Speculative-decoding draft length                |
-| `LLAMA_IMAGE_MIN_TOKENS`| Min image tokens (vision)                        |
-
-The container exposes the OpenAI-compatible API on
-`${LLAMA_HOST_IP}:8084` (port 8084 on the host → 8080 in the container).
-
-### Idle management
-
-For on-demand startup and idle shutdown, see the
-[LiteLLM lifecycle documentation](litellm/README.md#restricted-container-lifecycle-migration).
+Nano uses a single 65536-token slot with Q8 KV and CPU vision.
+`--moe-cache-fit` chooses expert placement, GPU cache and batch settings
+from available memory. Check startup logs with the other GPU tenants stopped.
+Keep LLAMA_ALIAS in sync with the LiteLLM upstream model and idle manager.
 
 ## Setting up a new stack
 

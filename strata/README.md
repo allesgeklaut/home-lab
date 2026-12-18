@@ -7,7 +7,7 @@ OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`) and an
 Anthropic-compatible one (`/v1/messages`), plus a web chat and monitor.
 
 It is **not** a replacement for the llama.cpp stack: `llama-cpp` serves the
-Qwen3.8-27B dense/abliterated slots and the small MiMo `bolt` slot; Strata
+Mistral 5 Nano Preview and the small MiMo `bolt` slot; Strata
 serves the much larger Qwen3.8-Flash-Next class that does not fit the 16 GB
 card any other way, plus Qwen4-35B-A3B.
 
@@ -17,7 +17,7 @@ card any other way, plus Qwen4-35B-A3B.
 like `llama-cpp` and `comfyui`, with `restart: "no"`: the card is 16 GB and
 only one tenant may hold it. Each is **cold-started on demand by litellm** and
 stopped after `IDLE_TIMEOUT`, exactly like
-`llama-server`/`llama-companion`/`llama-bolt`:
+`llama-server`/`llama-bolt`:
 
 ```
 client → litellm :4000 → (start strata, wait health) → strata :8090 → engine

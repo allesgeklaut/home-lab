@@ -90,26 +90,15 @@
         "apiKey": "{file:/opt/secrets/litellm.key}"
       },
       "models": {
-        "qwen3.8-27b": {
-          "name": "qwen3.8-27b",
-          "limit": { "context": 139264, "output": 8192 },
+        "mistral-5-nano": {
+          "name": "mistral-5-nano",
+          "limit": { "context": 65536, "output": 8192 },
           "modalities": { "input": ["text", "image"], "output": ["text"] },
-          "settings": { "reasoningEffort": "xhigh" },
+          "settings": { "reasoningEffort": "high" },
           "variants": [
             { "id": "low", "settings": { "reasoningEffort": "low" } },
-            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
-            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } }
-          ]
-        },
-        "qwen3.8-27b-abliterated": {
-          "name": "qwen3.8-27b-abliterated",
-          "limit": { "context": 139264, "output": 8192 },
-          "modalities": { "input": ["text", "image"], "output": ["text"] },
-          "settings": { "reasoningEffort": "xhigh" },
-          "variants": [
-            { "id": "low", "settings": { "reasoningEffort": "low" } },
-            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
-            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } }
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "max", "settings": { "reasoningEffort": "max" } }
           ]
         },
         "bolt": {

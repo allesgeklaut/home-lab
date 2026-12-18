@@ -32,51 +32,33 @@ alias = "glm-5.4-max"
 thinking = "max"
 
 [[models]]
-name = "qwen3.8-27b"
+name = "mistral-5-nano"
 provider = "llamacpp"
-alias = "qwen3.8-27b"
-thinking = "xhigh"
+alias = "mistral-5-nano"
+thinking = "high"
 thinking_levels = [
-    "off",
     "low",
-    "medium",
-    "xhigh",
+    "high",
+    "max",
 ]
-max_context_length = 139264
+max_context_length = 65536
 max_output_tokens = 8192
-auto_compact_threshold = 111168
+auto_compact_threshold = 52428
 supports_images = true
 
 [[models]]
-name = "qwen3.8-27b"
+name = "mistral-5-nano"
 provider = "llamacpp"
-alias = "qwen-worker"
-thinking = "xhigh"
+alias = "nano-worker"
+thinking = "high"
 thinking_levels = [
-    "off",
     "low",
-    "medium",
-    "xhigh",
+    "high",
+    "max",
 ]
-max_context_length = 139264
+max_context_length = 65536
 max_output_tokens = 8192
-auto_compact_threshold = 111168
-supports_images = true
-
-[[models]]
-name = "qwen3.8-27b-abliterated"
-provider = "llamacpp"
-alias = "qwen3.8-27b-abliterated"
-thinking = "xhigh"
-thinking_levels = [
-    "off",
-    "low",
-    "medium",
-    "xhigh",
-]
-max_context_length = 139264
-max_output_tokens = 8192
-auto_compact_threshold = 111168
+auto_compact_threshold = 52428
 supports_images = true
 
 [[models]]

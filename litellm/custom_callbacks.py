@@ -15,7 +15,7 @@ LiteLLM custom callbacks.
 Only one llama.cpp container can hold the GPU at a time. Each user-facing
 model is mapped to a container via the MODEL_CONTAINERS env var (JSON):
 
-    MODEL_CONTAINERS={"qwen3.8-27b":{"container":"llama-server","health":"http://127.0.0.1:8084/health"},"qwen3.8-27b-abliterated":{"container":"llama-companion","health":"http://127.0.0.1:8086/health"}}
+    MODEL_CONTAINERS={"mistral-5-nano":{"container":"llama-server","health":"http://127.0.0.1:8084/health"}}
 
   - async_pre_call_hook: starts the background idle watcher on any request,
     then looks up the requested model. If its container is stopped, every
@@ -148,7 +148,7 @@ class LlamaCppIdleManager(CustomLogger):
 
         raw = os.environ.get(
             "MODEL_CONTAINERS",
-            '{"qwen3.8-27b":{"container":"llama-server",'
+            '{"mistral-5-nano":{"container":"llama-server",'
             '"health":"http://127.0.0.1:8084/health"}}',
         )
         self.models = {}
@@ -181,7 +181,7 @@ class LlamaCppIdleManager(CustomLogger):
             return None
         if model in self.lookup:
             return self.lookup[model]
-        # upstream names look like "openai/qwen3.8:27b"
+        # upstream names look like "openai/mistral-5-nano"
         if "/" in model:
             return self.lookup.get(model.split("/", 1)[1])
         return None
