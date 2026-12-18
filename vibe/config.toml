@@ -41,9 +41,9 @@ thinking_levels = [
     "high",
     "max",
 ]
-max_context_length = 65536
+max_context_length = 262144
 max_output_tokens = 8192
-auto_compact_threshold = 52428
+auto_compact_threshold = 209715
 supports_images = true
 
 [[models]]
@@ -56,9 +56,9 @@ thinking_levels = [
     "high",
     "max",
 ]
-max_context_length = 65536
+max_context_length = 262144
 max_output_tokens = 8192
-auto_compact_threshold = 52428
+auto_compact_threshold = 209715
 supports_images = true
 
 [[models]]

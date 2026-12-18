@@ -288,9 +288,11 @@ hf download unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF \
 docker compose create llama-server
 ```
 
-Nano uses a single 65536-token slot with Q8 KV and CPU vision.
-`--moe-cache-fit` chooses expert placement, GPU cache and batch settings
-from available memory. Check startup logs with the other GPU tenants stopped.
+Nano uses a single 262144-token slot with Q8 KV and CPU vision.
+`--moe-cache-fit` chooses expert placement and GPU cache size
+from available memory. Batches are capped at 2048 tokens. The server reads
+host weights into RAM at startup with `--load-mode none`. Allow roughly 50 GiB
+of available host RAM and stop other GPU tenants before starting Nano.
 Keep LLAMA_ALIAS in sync with the LiteLLM upstream model and idle manager.
 
 ## Setting up a new stack
