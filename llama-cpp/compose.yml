@@ -35,19 +35,21 @@ services:
       # Read host weights into RAM at startup. Keep expert cache sizing automatic.
       - --load-mode
       - none
+      # Long prompts produced gibberish with FA, Q8 KV and 2048-token batches.
+      # Recheck with check-nano.py before changing these settings.
       - --batch-size
-      - "2048"
+      - "128"
       - --ubatch-size
-      - "2048"
+      - "128"
       - --no-cache-idle-slots
       - --fit-target
       - "${LLAMA_FIT_TARGET}"
       - --flash-attn
-      - "on"
+      - "off"
       - --cache-type-k
-      - q8_0
+      - f16
       - --cache-type-v
-      - q8_0
+      - f16
       - --cache-ram
       - "0"
       - --jinja

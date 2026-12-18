@@ -288,9 +288,14 @@ hf download unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF \
 docker compose create llama-server
 ```
 
-Nano uses a single 262144-token slot with Q8 KV and CPU vision.
+Nano uses a single 262144-token slot with F16 KV and CPU vision.
 `--moe-cache-fit` chooses expert placement and GPU cache size
-from available memory. Batches are capped at 2048 tokens. The server reads
+from available memory. On ROCm, keep Flash Attention off and batches at
+128 tokens. Larger batches with Flash Attention and Q8 KV produced repetitive
+output on a 26K prompt. See [the related upstream report](https://github.com/ggml-org/llama.cpp/issues/35129).
+With Nano running, check long prompt retrieval and a streamed follow-up using
+`python3 llama-cpp/check-nano.py http://<LAN_IP>:8084`. Allow several minutes.
+The server reads
 host weights into RAM at startup with `--load-mode none`. Allow roughly 50 GiB
 of available host RAM and stop other GPU tenants before starting Nano.
 Keep LLAMA_ALIAS in sync with the LiteLLM upstream model and idle manager.
