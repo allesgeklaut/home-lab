@@ -92,7 +92,7 @@
       "models": {
         "mistral-5-nano": {
           "name": "mistral-5-nano",
-          "limit": { "context": 65536, "output": 8192 },
+          "limit": { "context": 262144, "output": 8192 },
           "modalities": { "input": ["text", "image"], "output": ["text"] },
           "settings": { "reasoningEffort": "high" },
           "variants": [

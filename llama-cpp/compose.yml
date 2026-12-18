@@ -32,6 +32,14 @@ services:
       - --parallel
       - "1"
       - --moe-cache-fit
+      # Read host weights into RAM at startup. Keep expert cache sizing automatic.
+      - --load-mode
+      - none
+      - --batch-size
+      - "2048"
+      - --ubatch-size
+      - "2048"
+      - --no-cache-idle-slots
       - --fit-target
       - "${LLAMA_FIT_TARGET}"
       - --flash-attn
