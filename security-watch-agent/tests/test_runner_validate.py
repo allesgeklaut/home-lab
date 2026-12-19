@@ -61,7 +61,7 @@ def _run(
     event_tail: str | None = None,
     inventory: dict | None = None,
     inventory_text: str | None = None,
-    mandates: list[str] | None = None,
+    facts: dict | None = None,
 ) -> tuple[int, dict | None, str]:
     report_path = tmp_path / "report.json"
     report_path.write_text(
@@ -89,8 +89,10 @@ def _run(
             text += event_tail
         events_path.write_text(text)
         argv += ["--events", str(events_path)]
-    for mandate in mandates or []:
-        argv += ["--mandate", mandate]
+    if facts is not None:
+        facts_path = tmp_path / "facts.json"
+        facts_path.write_text(json.dumps(facts))
+        argv += ["--facts", str(facts_path)]
 
     code = main(argv)
     captured = capsys.readouterr()
@@ -337,7 +339,10 @@ def test_report_citing_missing_evidence_is_rejected(tmp_path, capsys) -> None:
     assert any("not present in its cited tool evidence" in error for error in payload["errors"])
 
 
-def test_all_clear_requires_search_for_every_component(tmp_path, capsys) -> None:
+def test_all_clear_accepts_unsearched_attention_components(tmp_path, capsys) -> None:
+    # The free-agent design: the "attention" list is data, not a mandate.
+    # An all-clear stands as long as one successful search exists and no
+    # receipt-affected instance went unreported.
     events = [
         *_search(
             "call-1",
@@ -353,19 +358,124 @@ def test_all_clear_requires_search_for_every_component(tmp_path, capsys) -> None
     report = agent_payload(
         assessment="no_actionable_findings",
         findings=[],
-        checked_component_ids=["web-app", "api-service", "edge-proxy"],
+        checked_component_ids=["web-app", "api-service"],
         sources=[URL1, URL2],
     )
+    facts = {
+        "components": {},
+        # The collector flagged edge-proxy for attention (recency-due);
+        # the agent never searched it - the report is judged, not the work.
+        "attention": ["edge-proxy"],
+    }
 
-    code, payload, _ = _run(tmp_path, capsys, report, events=events)
+    code, payload, _ = _run(
+        tmp_path, capsys, report, events=events, facts=facts
+    )
 
-    assert code == 1
+    assert code == 0
     assert payload is not None
-    assert payload["valid"] is False
-    assert payload["degraded"] == []
-    joined = " ".join(payload["errors"])
-    assert "every inventory component" in joined
-    assert "edge-proxy" in joined
+    assert payload["valid"] is True
+
+
+def test_receipt_backed_finding_via_facts_accepted(tmp_path, capsys) -> None:
+    events = _search(
+        "call-1",
+        "recent CVE advisories news scan",
+        [("Web App advisory", URL1)],
+    )
+    receipt_url = "https://osv.dev/vulnerability/GHSA-aaaa-bbbb-cccc"
+    report = agent_payload(
+        assessment="actionable_findings",
+        # checked lists only agent-searched components; the finding rests on
+        # the collector receipt, so the agent searched nothing per-component.
+        checked_component_ids=[],
+        sources=[URL1, receipt_url],
+    )
+    report["findings"][0]["sources"] = [receipt_url]
+    report["findings"][0]["advisory"] = "GHSA-aaaa-bbbb-cccc"
+    facts = {
+        "components": {
+            "web-app": {
+                "receipt_status": "affected",
+                "advisories": [
+                    {
+                        "id": "GHSA-aaaa-bbbb-cccc",
+                        "url": receipt_url,
+                        "summary": "A bad thing.",
+                        "affected_versions": ">= 2.4.0, < 2.4.2",
+                        "fixed_version": "2.4.2",
+                    }
+                ],
+            }
+        },
+        "attention": ["web-app"],
+    }
+
+    code, payload, _ = _run(
+        tmp_path, capsys, report, events=events, facts=facts
+    )
+
+    assert code == 0
+    assert payload is not None
+    assert payload["valid"] is True
+    assert payload["errors"] == []
+
+
+def test_record_facts_receipts_validates_shape() -> None:
+    from security_watch.evidence import EvidenceLedger
+    from security_watch.runner_validate import InputError, record_facts_receipts
+
+    ledger = EvidenceLedger()
+    required = record_facts_receipts(
+        ledger,
+        {
+            "components": {
+                "web-app": {
+                    "advisories": [
+                        {"id": "GHSA-aaaa-bbbb-cccc", "url": URL1, "summary": "x"}
+                    ]
+                }
+            },
+            "attention": ["web-app"],
+        },
+    )
+    assert required == ["web-app"]
+    assert ledger.receipt_component_ids == {"web-app"}
+    assert ledger.receipt_advisories() == {"GHSA-aaaa-bbbb-cccc": {"web-app"}}
+    assert URL1 in ledger.urls_for(ledger.evidence_ids)
+
+    with pytest.raises(InputError):
+        record_facts_receipts(EvidenceLedger(), {"components": {"web-app": {"advisories": [{"id": "x"}]}}})
+    with pytest.raises(InputError):
+        record_facts_receipts(EvidenceLedger(), {"components": {}, "attention": "web-app"})
+
+
+def test_record_facts_receipts_records_lookup_errors() -> None:
+    from security_watch.evidence import EvidenceLedger
+    from security_watch.runner_validate import record_facts_receipts
+
+    ledger = EvidenceLedger()
+    record_facts_receipts(
+        ledger,
+        {
+            "components": {
+                "api-service": {"receipt_status": "error"},
+                "web-app": {"receipt_status": "clean"},
+                "edge-proxy": {
+                    "receipt_status": "affected",
+                    "advisories": [
+                        {"id": "GHSA-aaaa-bbbb-cccc", "url": URL1, "summary": "x"}
+                    ],
+                },
+            },
+            "attention": ["api-service", "edge-proxy"],
+        },
+    )
+    # Failed lookups are recorded as their own evidence class so the
+    # report gate can demand a finding or disclosure for them; clean and
+    # affected entries are unaffected.
+    assert ledger.receipt_error_component_ids == {"api-service"}
+    assert ledger.receipt_component_ids == {"edge-proxy"}
 
 
 def test_no_events_is_degraded_but_still_validates(tmp_path, capsys) -> None:
@@ -480,59 +590,3 @@ def test_bad_inventory_exits_2(tmp_path, capsys, bad_inventory: str) -> None:
     assert payload is None
     assert "inventory" in stderr
 
-
-def test_mandated_queries_pass_case_insensitive(tmp_path, capsys) -> None:
-    events = _search(
-        "call-1",
-        "Acme Web App advisory",
-        [("Web App advisory", URL1), ("API cross-reference", URL2)],
-    )
-    code, payload, _ = _run(
-        tmp_path,
-        capsys,
-        agent_payload(),
-        events=events,
-        mandates=["web app ADV", "ACME WEB"],
-    )
-
-    assert code == 0
-    assert payload["valid"] is True
-    assert payload["mandated_queries"] == ["web app ADV", "ACME WEB"]
-    assert payload["missing_mandates"] == []
-
-
-def test_missing_mandated_query_is_a_contract_error(tmp_path, capsys) -> None:
-    events = _search(
-        "call-1",
-        "Acme Web App advisory",
-        [("Web App advisory", URL1), ("API cross-reference", URL2)],
-    )
-    code, payload, _ = _run(
-        tmp_path,
-        capsys,
-        agent_payload(assessment="no_actionable_findings", findings=[]),
-        events=events,
-        mandates=["recent CVE advisories"],
-    )
-
-    assert code == 1
-    assert payload["valid"] is False
-    assert payload["missing_mandates"] == ["recent CVE advisories"]
-    assert any("mandated news search missing" in error for error in payload["errors"])
-
-
-def test_mandate_requires_a_successful_search(tmp_path, capsys) -> None:
-    events = [
-        _started("call-1"),
-        _called("call-1", "Acme Web App advisory"),
-    ]
-    code, payload, _ = _run(
-        tmp_path,
-        capsys,
-        agent_payload(),
-        events=events,
-        mandates=["web app advisory"],
-    )
-
-    assert code == 1
-    assert payload["missing_mandates"] == ["web app advisory"]

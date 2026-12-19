@@ -13,7 +13,7 @@ import pytest
 from pydantic import ValidationError
 
 from security_watch import orchestrate
-from security_watch.models import Inventory, SecurityReport
+from security_watch.models import Inventory, InventoryComponent, SecurityReport
 from security_watch.validation import ReportValidationError
 
 from .helpers import URL1, URL2, report, report_payload
@@ -79,6 +79,8 @@ def config(tmp_path: Path, **overrides) -> dict:
         "ntfy_token_file": str(tmp_path / "token"),
         "deadline_seconds": 5,
         "max_components": 50,
+        "recency_days": 7,
+        "recency_cap": 8,
         "news_queries": ["recent CVE advisories", "supply chain attack"],
     }
     value.update(overrides)
@@ -140,13 +142,13 @@ def fake_runner(calls: list | None = None, summary: dict | None = None):
     def runner(cfg, inventory_path: Path, run_dir: Path, **kwargs):
         calls.append((inventory_path, run_dir, kwargs))
         run_dir.mkdir(parents=True, exist_ok=True)
-        (run_dir / "report.json").write_text("{}")
-        (run_dir / "events.jsonl").write_text("")
+        (run_dir / orchestrate.RESEARCH_FILE).write_text("{}\n")
+        kwargs["events_log"].write_text("")
         return FakeRunnerSession(
             summary or {
                 "ok": True,
                 "searches": 2,
-                "report": str(run_dir / "report.json"),
+                "research": str(run_dir / orchestrate.RESEARCH_FILE),
                 "session": "ses_test",
                 "elapsed_ms": 10,
             },
@@ -173,10 +175,18 @@ def fake_validator(
         inventory_path: Path,
         events_path: Path,
         mandated_queries: list[str] | None = None,
+        *,
+        facts: dict | None = None,
     ) -> orchestrate.Validated:
-        calls.append((report_path, inventory_path, events_path, mandated_queries))
+        calls.append((report_path, inventory_path, events_path, mandated_queries, facts))
         if failures:
-            raise orchestrate.OrchestrateError(failures.pop(0))
+            # Production wraps report-content rejections as OrchestrateError
+            # chained from ReportValidationError; the repair loop only
+            # repairs those.
+            message = failures.pop(0)
+            raise orchestrate.OrchestrateError(
+                message
+            ) from orchestrate.ReportValidationError(message)
         return orchestrate.Validated(
             report=value,
             searches_attempted=2,
@@ -209,10 +219,17 @@ def run_once(
     degraded: list | None = None,
     failures: list | None = None,
     notifier=None,
+    resolutions=None,
 ):
     cfg = config(tmp_path)
     collector, state = fake_collector(inventory, checks, dependabot, gap)
-    runner = fake_runner()
+    base_runner = fake_runner()
+
+    def runner(*args, **kwargs):
+        session = base_runner(*args, **kwargs)
+        session.resolutions = lambda *_: resolutions or {}
+        return session
+
     validator = fake_validator(value, degraded, failures=failures)
     code = orchestrate.run(
         cfg,
@@ -229,9 +246,9 @@ def test_config_ports_collection_values() -> None:
     cfg = orchestrate.load_config(orchestrate.DEFAULT_CONFIG)
     assert cfg["host_alias"] == "main"
     assert cfg["state_dir"] == "~/.local/state/security-watch"
-    assert cfg["max_components"] == 100
+    assert cfg["max_components"] == 200
     assert cfg["deadline_seconds"] > 0
-    assert len(cfg["news_queries"]) >= 5
+    assert "news_queries" not in cfg
     assert "ntfy_token_file" in cfg
 
 
@@ -240,25 +257,35 @@ def test_map_inventory_containers_packages_and_os_packages(tmp_path: Path) -> No
     mapped = orchestrate.map_inventory(collected(source), config(tmp_path))
     components = {component.id: component for component in mapped.inventory.components}
 
-    assert list(components)[:4] == ["web-app", "worker", "remote-app", "local-tool"]
+    # One instance per real thing: remote containers and every host's
+    # packages are scoped by their owner, never merged.
+    assert list(components)[:4] == [
+        "web-app",
+        "worker",
+        "edge-remote-app",
+        "local-tool",
+    ]
     assert components["web-app"].ecosystem == "container"
     assert components["web-app"].notes == "Cloudflare Access; single user"
-    assert components["remote-app"].name == "remote-app"
+    assert components["edge-remote-app"].name == "remote-app"
     assert components["local-tool"].name == "local-tool"
     assert "unknown-app" not in components
     assert "stopped-app" not in components
-    assert components["cryptography"].version == "48.0.1"
-    assert components["cryptography"].ecosystem == "PyPI"
-    assert components["fastapi"].version == "0.136.3"
-    assert components["left-pad"].ecosystem == "npm"
-    assert components["os-openssl"].ecosystem == "OS"
-    assert components["os-libc6"].version == "2.39-0ubuntu8.12"
-    assert components["os-openssh-server"].version == "9.2p1-2"
+    # Two containers running the same package are two instances.
+    assert components["web-app-cryptography"].version == "48.0.1"
+    assert components["worker-cryptography"].version == "50.0.0"
+    assert components["web-app-cryptography"].ecosystem == "PyPI"
+    assert components["web-app-fastapi"].version == "0.136.3"
+    assert components["worker-left-pad"].ecosystem == "npm"
+    assert components["main-openssl"].ecosystem == "OS"
+    assert components["main-libc6"].version == "2.39-0ubuntu8.12"
+    # Every host keeps its own package instances.
+    assert components["edge-openssh-server"].version == "9.2p1-2"
+    assert components["linux-kernel"].version == "7.2.15-76070215-generic"
     for component in components.values():
         assert re.fullmatch(r"^[a-z][a-z0-9._-]{1,63}$", component.id)
 
     serialized = json.dumps(mapped.inventory.model_dump())
-    assert "edge:" not in serialized
     assert "stale-host" not in serialized
     assert "/home/" not in serialized
     assert mapped.inventory.environment == "homelab"
@@ -276,14 +303,14 @@ def test_map_inventory_caps_after_containers_and_packages(tmp_path: Path) -> Non
     assert ids == [
         "web-app",
         "worker",
-        "remote-app",
+        "edge-remote-app",
         "local-tool",
-        "cryptography",
-        "fastapi",
+        "web-app-cryptography",
+        "worker-cryptography",
     ]
     assert any("capped at 6" in item for item in mapped.limitations)
     assert any("capped at 6" in item for item in mapped.issues)
-    assert "left-pad" not in ids
+    assert "worker-left-pad" not in ids
     assert not any(component_id.startswith("os-") for component_id in ids)
 
 
@@ -362,8 +389,9 @@ def test_runner_command_environment_and_isolation(
         config(tmp_path),
         tmp_path / "inventory.json",
         tmp_path / "staging",
+        events_log=tmp_path / "state" / "events.jsonl",
         standing_path=tmp_path / "standing.json",
-        triage_path=tmp_path / "triage.json",
+        facts_path=tmp_path / "facts.json",
     )
 
     assert session.summary["searches"] == 3
@@ -381,9 +409,12 @@ def test_runner_command_environment_and_isolation(
     command = captured["command"]
     assert command[1:3] == ["run", "run.ts"] and command[0].endswith("bun")
     assert command[command.index("--run-dir") + 1] == str(tmp_path / "staging")
+    assert command[command.index("--events-log") + 1] == str(
+        tmp_path / "state" / "events.jsonl"
+    )
     assert command[command.index("--deadline") + 1] == "5"
     assert command[command.index("--standing") + 1] == str(tmp_path / "standing.json")
-    assert command[command.index("--triage") + 1] == str(tmp_path / "triage.json")
+    assert command[command.index("--facts") + 1] == str(tmp_path / "facts.json")
     assert "--validate-python" not in command
     assert (tmp_path / "staging" / "runner.log").exists()
 
@@ -405,7 +436,10 @@ def test_runner_failure_is_operational(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(orchestrate.subprocess, "Popen", FakePopen)
     with pytest.raises(orchestrate.OrchestrateError, match="exited before a turn"):
         orchestrate.run_runner(
-            config(tmp_path), tmp_path / "inventory.json", tmp_path / "staging"
+            config(tmp_path),
+            tmp_path / "inventory.json",
+            tmp_path / "staging",
+            events_log=tmp_path / "state" / "events.jsonl",
         )
 
 
@@ -422,7 +456,10 @@ def test_runner_rejects_invalid_turn_line(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(orchestrate.subprocess, "Popen", FakePopen)
     with pytest.raises(orchestrate.OrchestrateError, match="not valid JSON"):
         orchestrate.run_runner(
-            config(tmp_path), tmp_path / "inventory.json", tmp_path / "staging"
+            config(tmp_path),
+            tmp_path / "inventory.json",
+            tmp_path / "staging",
+            events_log=tmp_path / "state" / "events.jsonl",
         )
 
 
@@ -468,10 +505,70 @@ def test_repair_round_fixes_a_rejected_report(tmp_path: Path) -> None:
     assert code == 0
     assert len(runner.messages) == 1
     message = runner.messages[0]
-    assert message.startswith("Your report was rejected:")
+    assert message.startswith("Your research submission was rejected:")
     assert "not-in-ledger" in message
-    assert "rewrite report.json" in message
+    assert "Correct only the affected records in research.jsonl" in message
     assert (Path(cfg["state_dir"]) / "latest.json").exists()
+
+
+def test_research_repairs_target_bad_records_and_publish_only_assembled_report(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    collector, _ = fake_collector()
+    messages = []
+
+    def runner(_cfg, inventory_path, run_dir, *, events_log, **_kwargs):
+        mapped = Inventory.model_validate_json(inventory_path.read_text())
+        component = next(item for item in mapped.components if item.version == "2.4.1")
+        events_log.write_text("".join(json.dumps(event) + "\n" for event in _events()))
+        path = run_dir / orchestrate.RESEARCH_FILE
+
+        payload = report_payload()
+        finding = payload["findings"][0]
+        finding.pop("evidence_ids")
+        finding.update(type="finding", component_id=component.id, sources=[URL1, URL1])
+        overview = {
+            "type": "overview",
+            "assessment": payload["assessment"],
+            "summary": payload["summary"],
+            "limitations": [
+                f"No receipt for {item.id}." for item in mapped.components if item.id != component.id
+            ],
+            "research_notes": payload["research_notes"],
+        }
+        coverage = {"type": "coverage", "checked_component_ids": [component.id, component.id]}
+        valid_line = json.dumps(finding)
+        unsupported_line = valid_line.replace(URL1, URL2)
+
+        def submit(line):
+            path.write_text(f"{json.dumps(overview)}\n{line}\n{json.dumps(coverage)}\n")
+
+        submit(unsupported_line)
+
+        class RepairSession(FakeRunnerSession):
+            def repair(self, message: str) -> dict:
+                assert not (events_log.parent / "report.json").exists()
+                summary = super().repair(message)
+                if len(messages) == 1:
+                    submit(valid_line.replace("Synthetic impact.", "Synthetic\timpact."))
+                else:
+                    submit(valid_line)
+                return summary
+
+        return RepairSession({"ok": True, "searches": 1}, messages)
+
+    assert orchestrate.run(cfg, False, collector=collector, runner=runner) == 0
+    assert len(messages) == 2
+    assert "research line 2 cites URLs not present" in messages[0]
+    assert "research line 2: invalid JSON" in messages[1]
+    assert all("\nLine 2:" in message and "\nLine 1:" not in message for message in messages)
+    archive = next((Path(cfg["state_dir"]) / "runs").iterdir())
+    report_data = json.loads((archive / "report.json").read_text())
+    assert (archive / orchestrate.RESEARCH_FILE).exists()
+    assert report_data["sources"] == [URL1]
+    assert report_data["evidence_ids"] == ["E1"]
+    assert report_data["findings"][0]["installed_version"] == "2.4.1"
+    assert report_data["findings"][0]["evidence_ids"] == ["E1"]
+    assert report_data["checked_component_ids"] == [report_data["findings"][0]["component_id"]]
 
 
 def test_repair_rounds_are_bounded_at_five(tmp_path: Path) -> None:
@@ -563,42 +660,6 @@ def test_validate_run_rejects_invalid_report(tmp_path: Path) -> None:
         orchestrate.validate_run(report_path, inventory_path, events_path)
 
 
-def test_validate_run_enforces_mandated_queries(tmp_path: Path) -> None:
-    inventory = Inventory.model_validate(
-        {
-            "schema_version": 1,
-            "environment": "test",
-            "components": [
-                {
-                    "id": "web-app",
-                    "name": "Acme Web App",
-                    "version": "2.4.1",
-                    "ecosystem": "container",
-                }
-            ],
-        }
-    )
-    inventory_path = tmp_path / "inventory.json"
-    inventory_path.write_text(json.dumps(inventory.model_dump(mode="json")))
-    report_path = tmp_path / "report.json"
-    report_path.write_text(
-        json.dumps(report_payload(sources=[URL1], evidence_ids=["E1"]))
-    )
-    events_path = tmp_path / "events.jsonl"
-    events_path.write_text("\n".join(json.dumps(event) for event in _events()) + "\n")
-
-    orchestrate.validate_run(
-        report_path, inventory_path, events_path, mandated_queries=["web app advisory"]
-    )
-    with pytest.raises(orchestrate.OrchestrateError, match="mandated news searches"):
-        orchestrate.validate_run(
-            report_path,
-            inventory_path,
-            events_path,
-            mandated_queries=["cisa known exploited vulnerabilities"],
-        )
-
-
 def test_clean_run_writes_daily_artifacts(tmp_path: Path) -> None:
     code, cfg, state = run_once(tmp_path)
     assert code == 0
@@ -612,7 +673,15 @@ def test_clean_run_writes_daily_artifacts(tmp_path: Path) -> None:
     archive = json.loads(json_paths[0].read_text())
     assert archive["assessment"] == "actionable_findings"
     assert archive["findings"][0]["component"] == "web-app"
-    assert archive["scope"]["final_component_ids"] == ["web-app"]
+    assert archive["coverage"]["full_component_count"] == 3
+    # The fake collector ships no receipts: every receipt-capable component
+    # falls back to agent research (receipt_status error), never a silent clear.
+    assert archive["coverage"]["receipt_components"] == 0
+    assert set(archive["coverage"]["attention"]) == {
+        "web-app-cryptography",
+        "main-openssl",
+    }
+    assert "attention" in archive["coverage"]
     assert len(archive["inventory"]["components"]) == 1
     assert archive["notification"] == {
         "requested": False,
@@ -640,6 +709,7 @@ def test_partial_run_exits_2_and_sanitizes_source_errors(tmp_path: Path) -> None
     serialized = json.dumps(archive)
     assert "SSH inventory failed" in serialized
     assert "stale-host" not in json.dumps(archive["limitations"])
+    assert "Synthetic test evidence." in archive["limitations"]
     assert any("SSH inventory failed" in item for item in archive["limitations"])
 
 
@@ -1111,8 +1181,53 @@ def test_old_standing_and_notified_migrate_without_alerts(tmp_path: Path) -> Non
     assert standing["web-app:GHSA-AAAA-BBBB-CCCC"]["first_seen"] == item["first_seen"]
 
 
-def test_build_scope_unions_standing_advisory_and_changed(tmp_path: Path) -> None:
-    mapped = orchestrate.map_inventory(collected(), config(tmp_path))
+def test_build_facts_research_from_receipts_flags_and_standing(
+    tmp_path: Path,
+) -> None:
+    source = json.loads(json.dumps(CLEAN_INVENTORY))
+    source["components"][0]["upstream"] = "https://github.com/acme/web-app"
+    checks = {
+        "errors": [],
+        "receipts": {
+            "queries": [
+                {
+                    "name": "cryptography",
+                    "version": "48.0.1",
+                    "ecosystem": "PyPI",
+                    "origin": "web-app",
+                    "status": "ok",
+                    "advisories": ["GHSA-aaaa-bbbb-cccc"],
+                },
+                {
+                    "name": "openssl",
+                    "version": "3.0.13",
+                    "ecosystem": "Ubuntu:24.04",
+                    "origin": "host:main",
+                    "status": "ok",
+                    "advisories": [],
+                },
+            ],
+            "advisory_details": {
+                "GHSA-aaaa-bbbb-cccc": {
+                    "url": URL1,
+                    "summary": "A bad thing",
+                    "affected_versions": ">= 48.0.0, < 48.0.2",
+                    "fixed_version": "48.0.2",
+                }
+            },
+        },
+        "kev_candidates": [
+            {
+                "cveID": "CVE-2026-4242",
+                "vendorProject": "Acme",
+                "product": "Web App",
+                "dateAdded": "2026-12-01",
+                "knownRansomwareCampaignUse": "Unknown",
+            }
+        ],
+    }
+    collected_facts = collected(source, checks=checks)
+    mapped = orchestrate.map_inventory(collected_facts, config(tmp_path))
     snapshot = Inventory.model_validate(
         {
             "schema_version": 1,
@@ -1126,135 +1241,561 @@ def test_build_scope_unions_standing_advisory_and_changed(tmp_path: Path) -> Non
                     "notes": "internal only",
                 },
                 {
-                    "id": "cryptography",
+                    "id": "web-app-cryptography",
                     "name": "cryptography",
                     "version": "48.0.1",
                     "ecosystem": "PyPI",
                     "notes": "runtime package inside the web-app container",
                 },
+            ],
+        }
+    )
+    facts, notes = orchestrate._build_facts(
+        collected_facts,
+        mapped,
+        snapshot,
+        {"main-openssl"},
+        {},
+        True,
+        config(tmp_path),
+    )
+
+    components = facts["components"]
+    # web-app: version changed vs snapshot -> flagged changed, and the KEV
+    # candidate product-matches it, so it lands on the attention list.
+    assert components["web-app"]["changed"] is True
+    assert components["web-app"]["new"] is False
+    assert components["web-app"]["receipt_status"] == "unchecked"
+    assert components["web-app"]["upstream"] == "https://github.com/acme/web-app"
+    assert components["web-app"]["kev"][0]["cve"] == "CVE-2026-4242"
+    # cryptography: receipt advisory -> affected, details carried through.
+    assert components["web-app-cryptography"]["receipt_status"] == "affected"
+    assert (
+        components["web-app-cryptography"]["advisories"][0]["id"]
+        == "GHSA-aaaa-bbbb-cccc"
+    )
+    assert (
+        components["web-app-cryptography"]["advisories"][0]["fixed_version"]
+        == "48.0.2"
+    )
+    # openssl: receipt ran clean.
+    assert components["main-openssl"]["receipt_status"] == "clean"
+    assert set(facts["attention"]) == {
+        "web-app",
+        "web-app-cryptography",
+        "main-openssl",
+    }
+    assert notes["receipt_components"] == 2
+    assert notes["unchecked_count"] == 1
+
+
+def test_per_host_finding_attaches_every_advisory(tmp_path: Path) -> None:
+    # Scenario 1, live from today: the remote host's curl carries 52 Debian
+    # advisories. Under instance ids the row joins pi5-curl directly - a
+    # per-host finding, never a footnote.
+    source = json.loads(json.dumps(CLEAN_INVENTORY))
+    source["host"]["packages"] = [
+        {"name": "curl", "version": "8.5.0-2ubuntu10.16", "source": "curl"}
+    ]
+    source["remote_hosts"] = [
+        {
+            "alias": "pi5",
+            "host": {
+                "alias": "pi5",
+                "distribution": "debian",
+                "release": "13",
+                "packages": [
+                    {
+                        "name": "curl",
+                        "version": "8.14.1-2+deb13u7",
+                        "source": "curl",
+                    }
+                ],
+            },
+        }
+    ]
+    checks = {
+        "errors": [],
+        "receipts": {
+            "queries": [
                 {
-                    "id": "os-openssl",
-                    "name": "openssl",
-                    "version": "3.0.13",
+                    "name": "curl",
+                    "version": "8.5.0-2ubuntu10.16",
+                    "ecosystem": "Ubuntu:24.04",
+                    "origin": "host:main",
+                    "status": "ok",
+                    "advisories": [],
+                },
+                {
+                    "name": "curl",
+                    "version": "8.14.1-2+deb13u7",
+                    "ecosystem": "Debian:13",
+                    "origin": "host:pi5",
+                    "status": "ok",
+                    "advisories": ["CVE-2026-31337", "CVE-2026-31338"],
+                },
+            ],
+            "advisory_details": {},
+        },
+    }
+    collected_facts = collected(source, checks=checks)
+    mapped = orchestrate.map_inventory(collected_facts, config(tmp_path))
+    facts, notes = orchestrate._build_facts(
+        collected_facts,
+        mapped,
+        None,
+        set(),
+        {},
+        True,
+        config(tmp_path),
+    )
+    components = facts["components"]
+    # Two hosts, two instances, two independent database answers.
+    assert components["main-curl"]["receipt_status"] == "clean"
+    assert components["pi5-curl"]["receipt_status"] == "affected"
+    assert components["pi5-curl"]["advisories"][0]["id"] == "CVE-2026-31337"
+    assert "pi5-curl" in facts["attention"]
+    assert notes["unjoined_receipts"] == 0
+
+
+def test_two_containers_same_package_are_distinct_instances(
+    tmp_path: Path,
+) -> None:
+    # Scenario 2: two containers run different versions of the same
+    # package - each joins its own receipt row on its own instance id.
+    source = json.loads(json.dumps(CLEAN_INVENTORY))
+    source["components"].append(
+        {
+            "id": "worker",
+            "image": "ghcr.io/acme/worker:1.2.0",
+            "state": "running",
+            "version": "1.2.0",
+            "version_source": "image tag (may not be application version)",
+            "exposure": "internal only",
+        }
+    )
+    source["packages"] = [
+        {
+            "component": "web-app",
+            "ecosystem": "PyPI",
+            "name": "cryptography",
+            "version": "48.0.1",
+        },
+        {
+            "component": "worker",
+            "ecosystem": "PyPI",
+            "name": "cryptography",
+            "version": "43.0.3",
+        },
+    ]
+    checks = {
+        "errors": [],
+        "receipts": {
+            "queries": [
+                {
+                    "name": "cryptography",
+                    "version": "48.0.1",
+                    "ecosystem": "PyPI",
+                    "origin": "web-app",
+                    "status": "ok",
+                    "advisories": ["GHSA-new-1111-2222"],
+                },
+                {
+                    "name": "cryptography",
+                    "version": "43.0.3",
+                    "ecosystem": "PyPI",
+                    "origin": "worker",
+                    "status": "ok",
+                    "advisories": ["GHSA-old-3333-4444"],
+                },
+            ],
+            "advisory_details": {
+                "GHSA-new-1111-2222": {
+                    "url": URL1,
+                    "summary": "Affects new",
+                    "affected_versions": ">= 48.0.0, < 48.0.1",
+                    "fixed_version": "48.0.1",
+                },
+                "GHSA-old-3333-4444": {
+                    "url": URL2,
+                    "summary": "Affects old",
+                    "affected_versions": ">= 43.0.0, < 43.0.4",
+                    "fixed_version": "43.0.4",
+                },
+            },
+        },
+    }
+    collected_facts = collected(source, checks=checks)
+    mapped = orchestrate.map_inventory(collected_facts, config(tmp_path))
+    facts, notes = orchestrate._build_facts(
+        collected_facts,
+        mapped,
+        None,
+        set(),
+        {},
+        True,
+        config(tmp_path),
+    )
+    components = facts["components"]
+    assert components["web-app-cryptography"]["receipt_status"] == "affected"
+    assert (
+        components["web-app-cryptography"]["advisories"][0]["id"]
+        == "GHSA-new-1111-2222"
+    )
+    assert components["worker-cryptography"]["receipt_status"] == "affected"
+    assert (
+        components["worker-cryptography"]["advisories"][0]["id"]
+        == "GHSA-old-3333-4444"
+    )
+    assert components["worker-cryptography"]["advisories"][0]["url"] == URL2
+    assert notes["unjoined_receipts"] == 0
+
+
+def test_receipt_row_without_instance_is_disclosed(tmp_path: Path) -> None:
+    # By construction every receipt row joins an instance; a row that does
+    # not (cap dropped the instance, or collector/mapper disagreement) is
+    # counted and disclosed - never a silent drop.
+    checks = {
+        "errors": [],
+        "receipts": {
+            "queries": [
+                {
+                    "name": "ghost",
+                    "version": "9.9.9",
+                    "ecosystem": "Debian:13",
+                    "origin": "host:nowhere",
+                    "status": "ok",
+                    "advisories": ["CVE-2026-0001"],
+                }
+            ],
+            "advisory_details": {},
+        },
+    }
+    collected_facts = collected(checks=checks)
+    mapped = orchestrate.map_inventory(collected_facts, config(tmp_path))
+    facts, notes = orchestrate._build_facts(
+        collected_facts,
+        mapped,
+        None,
+        set(),
+        {},
+        True,
+        config(tmp_path),
+    )
+    assert notes["unjoined_receipts"] == 1
+    assert "ghost" not in facts["components"]
+
+
+def test_upstream_receipts_join_the_recency_ledger_not_daily_research(
+    tmp_path: Path,
+) -> None:
+    # A third-party build (nodesource nodejs) has no trustworthy distro
+    # receipt: its component is "unchecked" and covered by the recency
+    # ledger, not by daily agent research. A genuinely failed receipt
+    # (unknown distro) stays an error and research-required.
+    source = json.loads(json.dumps(CLEAN_INVENTORY))
+    source["host"]["packages"] = [
+        {"name": "nodejs", "version": "26.14.0-1nodesource1", "source": "nodejs"},
+        {"name": "exotic-pkg", "version": "1.0.0", "source": "exotic-pkg"},
+    ]
+    checks = {
+        "errors": [
+            "host:main: distro ecosystem unknown for host main; host packages fall back to agent research"
+        ],
+        "receipts": {
+            "queries": [
+                {
+                    "name": "nodejs",
+                    "version": "26.14.0-1nodesource1",
+                    "ecosystem": "Ubuntu:24.04",
+                    "origin": "host:main",
+                    "status": "upstream",
+                    "advisories": [],
+                    "note": "upstream/third-party build is not a Ubuntu archive package",
+                },
+                {
+                    "name": "exotic-pkg",
+                    "version": "1.0.0",
+                    "ecosystem": "unknown",
+                    "origin": "host:main",
+                    "status": "error",
+                    "advisories": [],
+                    "error": "distro ecosystem unknown for host main",
+                },
+            ],
+            "advisory_details": {},
+        },
+    }
+    collected_facts = collected(source, checks=checks)
+    mapped = orchestrate.map_inventory(collected_facts, config(tmp_path))
+    snapshot = Inventory.model_validate(
+        {
+            "schema_version": 1,
+            "environment": "homelab",
+            "components": [
+                {
+                    "id": "os-nodejs",
+                    "name": "nodejs",
+                    "version": "26.14.0-1nodesource1",
+                    "ecosystem": "OS",
+                    "notes": "host OS package",
+                },
+                {
+                    "id": "os-exotic-pkg",
+                    "name": "exotic-pkg",
+                    "version": "1.0.0",
                     "ecosystem": "OS",
                     "notes": "host OS package",
                 },
             ],
         }
     )
-    checks = {
-        "errors": [],
-        "osv_matches": [
-            {
-                "component": "web-app",
-                "ecosystem": "PyPI",
-                "name": "cryptography",
-                "version": "48.0.1",
-                "advisory": "GHSA-aaaa-bbbb-cccc",
-                "url": URL1,
-            }
-        ],
-    }
-    scope = orchestrate.build_scope(
+    facts, notes = orchestrate._build_facts(
+        collected_facts,
         mapped,
-        {"os-openssl:Known issue": _standing_item()},
-        collected(checks=checks),
         snapshot,
+        set(),
+        {},
+        True,
+        config(tmp_path),
     )
-
-    assert scope.inventory.component_ids() == [
-        "web-app",
-        "cryptography",
-        "os-openssl",
-    ]
-    assert scope.changed_ids == ["web-app"]
-    assert scope.advisory_ids == ["cryptography"]
-    assert scope.standing_ids == ["os-openssl"]
-    assert scope.baseline is True
-    assert scope.anchored is False
+    components = facts["components"]
+    assert components["main-nodejs"]["receipt_status"] == "unchecked"
+    assert components["main-exotic-pkg"]["receipt_status"] == "error"
+    # The upstream build joins the recency ledger (stale versions come due
+    # eventually); the failed receipt drives daily research instead.
+    assert "main-nodejs" in notes["ledger_ids"]
+    assert "main-exotic-pkg" not in notes["ledger_ids"]
+    assert "main-exotic-pkg" in facts["attention"]
+    assert "main-nodejs" not in facts["attention"]
 
 
-def test_build_scope_anchors_when_empty(tmp_path: Path) -> None:
+def test_build_facts_missing_receipts_fall_back_to_research(
+    tmp_path: Path,
+) -> None:
     mapped = orchestrate.map_inventory(collected(), config(tmp_path))
-    scope = orchestrate.build_scope(mapped, {}, collected(), None)
-
-    assert scope.inventory.component_ids() == ["web-app"]
-    assert scope.baseline is False
-    assert scope.anchored is True
-
-
-def _scope_rewriting_runner(change) -> object:
-    def runner(cfg, inventory_path: Path, run_dir: Path, **kwargs):
-        data = json.loads(inventory_path.read_text())
-        change(data)
-        inventory_path.write_text(json.dumps(data))
-        run_dir.mkdir(parents=True, exist_ok=True)
-        (run_dir / "report.json").write_text("{}")
-        (run_dir / "events.jsonl").write_text("")
-        return FakeRunnerSession(
-            {"ok": True, "searches": 1, "session": "ses_test", "elapsed_ms": 1},
-            [],
-        )
-
-    return runner
+    facts, notes = orchestrate._build_facts(
+        collected(),
+        mapped,
+        None,
+        set(),
+        {},
+        True,
+        config(tmp_path),
+    )
+    components = facts["components"]
+    # A receipt-capable instance without a receipt is an error, never a
+    # silent clear: the agent must research it.
+    assert components["web-app-cryptography"]["receipt_status"] == "error"
+    assert components["main-openssl"]["receipt_status"] == "error"
+    assert "web-app-cryptography" in facts["attention"]
+    assert "main-openssl" in facts["attention"]
+    assert notes["receipt_components"] == 0
 
 
-def test_final_scope_cannot_rewrite_base_component(tmp_path: Path) -> None:
+def test_build_facts_recency_due_and_cap(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    mapped = orchestrate.map_inventory(collected(), config(tmp_path))
+    old = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    fresh = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    verification = {
+        "web-app": {"version": "2.4.1", "last_verified": old},
+        "web-app-cryptography": {"version": "48.0.1", "last_verified": fresh},
+    }
+    facts, notes = orchestrate._build_facts(
+        collected(),
+        mapped,
+        None,
+        set(),
+        verification,
+        False,
+        config(tmp_path),
+    )
+    # web-app is a stale unchecked container -> due; receipt-capable
+    # instances never enter the recency ledger.
+    assert facts["components"]["web-app"]["due"] is True
+    assert "web-app" in facts["attention"]
+    assert facts["components"]["web-app-cryptography"]["due"] is False
+
+
+def test_epoch_reset_day_has_no_research_spike(tmp_path: Path) -> None:
+    # Scenario 5: a design change bumps the epoch and the first run treats
+    # today as the baseline - no history can mark anything due, so a
+    # redesign can never spike a run. No caps are needed for the reset.
+    source = json.loads(json.dumps(CLEAN_INVENTORY))
+    source["packages"] = []
+    source["host"]["packages"] = [
+        {"name": f"upstream-{index}", "version": f"{index}.0.0-1vendor1", "source": f"upstream-{index}"}
+        for index in range(12)
+    ]
+    queries = [
+        {
+            "name": f"upstream-{index}",
+            "version": f"{index}.0.0-1vendor1",
+            "ecosystem": "Ubuntu:24.04",
+            "origin": "host:main",
+            "status": "upstream",
+            "advisories": [],
+        }
+        for index in range(12)
+    ]
+    checks = {"errors": [], "receipts": {"queries": queries, "advisory_details": {}}}
+    collected_facts = collected(source, checks=checks)
+    mapped = orchestrate.map_inventory(collected_facts, config(tmp_path))
+    facts, notes = orchestrate._build_facts(
+        collected_facts,
+        mapped,
+        None,  # no snapshot: new epoch, no history
+        set(),
+        {},  # empty ledger: epoch reset
+        True,
+        config(tmp_path),
+    )
+    # Nothing is due, nothing is deferred, no ledger member hits the
+    # attention list - receipts and news alone drive the run.
+    assert notes["due"] == []
+    assert notes["deferred"] == 0
+    assert facts["attention"] == []
+    assert notes["epoch_reset"] is True
+    assert notes["ledger_ids"]  # the ledger still tracks the instances
+
+
+def test_new_instance_within_epoch_is_due_immediately(tmp_path: Path) -> None:
+    # Within an epoch a new (never-verified) ledger instance is due at
+    # once, uncapped - a new container does not wait a week.
+    source = json.loads(json.dumps(CLEAN_INVENTORY))
+    source["components"].append(
+        {
+            "id": "fresh-container",
+            "image": "ghcr.io/acme/fresh:2.0.0",
+            "state": "running",
+            "version": "2.0.0",
+            "version_source": "image tag (may not be application version)",
+            "exposure": "internal only",
+        }
+    )
+    collected_facts = collected(source)
+    mapped = orchestrate.map_inventory(collected_facts, config(tmp_path))
+    now_text = "2026-12-11T11:00:00+00:00"
+    verification = {
+        "web-app": {"version": "2.4.1", "last_verified": now_text},
+        "linux-kernel": {
+            "version": "7.2.15-76070215-generic",
+            "last_verified": now_text,
+        },
+    }
+    facts, notes = orchestrate._build_facts(
+        collected_facts,
+        mapped,
+        None,
+        set(),
+        verification,
+        False,
+        config(tmp_path),
+    )
+    assert facts["components"]["fresh-container"]["due"] is True
+    assert "fresh-container" in facts["attention"]
+    assert notes["epoch_reset"] is False
+
+
+def test_verification_ledger_bootstrap_and_update(tmp_path: Path) -> None:
+    ledger_path = tmp_path / "verification.json"
+    entries, bootstrap = orchestrate._load_verification(ledger_path)
+    assert bootstrap is True and entries == {}
+
+    mapped = orchestrate.map_inventory(collected(), config(tmp_path))
+    orchestrate._write_verification(ledger_path, mapped, {})
+    assert not ledger_path.exists()  # nothing to write yet
+
+    orchestrate._write_verification(
+        ledger_path,
+        mapped,
+        {
+            "web-app": {
+                "version": "2.4.1",
+                "last_verified": "2026-12-11T07:00:00+00:00",
+            }
+        },
+    )
+    stored, bootstrap = orchestrate._load_verification(ledger_path)
+    assert bootstrap is False
+    assert stored == {
+        "web-app": {
+            "version": "2.4.1",
+            "last_verified": "2026-12-11T07:00:00+00:00",
+        }
+    }
+
+
+def test_runner_inputs_live_in_the_staging_tree(tmp_path: Path) -> None:
+    # The agent reads its inputs itself, and its read permission only
+    # reaches runner/.state/**: every input the prompt points at must be
+    # a staging path, never a state-dir path.
+    calls: list = []
     cfg = config(tmp_path)
     collector, _ = fake_collector()
+    code = orchestrate.run(
+        cfg,
+        False,
+        collector=collector,
+        runner=fake_runner(calls),
+        validator=fake_validator(),
+        notifier=collector.notify,
+    )
+    assert code == 0
+    assert len(calls) == 1
+    inventory_path, run_dir, kwargs = calls[0]
+    assert inventory_path == run_dir / "inventory.json"
+    assert kwargs["facts_path"] == run_dir / "facts.json"
+    assert kwargs["standing_path"] == run_dir / "standing.json"
 
-    def rewrite(data: dict) -> None:
-        data["components"][0]["version"] = "9.9.9"
 
-    with pytest.raises(orchestrate.OrchestrateError, match="rewrote base component"):
-        orchestrate.run(
-            cfg,
-            False,
-            collector=collector,
-            runner=_scope_rewriting_runner(rewrite),
-            validator=fake_validator(),
-        )
-
-
-def test_final_scope_cannot_add_unknown_component(tmp_path: Path) -> None:
+def test_verification_advances_only_searched_components(tmp_path: Path) -> None:
+    # Evidence over self-report: a component the agent lists as checked
+    # but that no successful search was attributed to must not advance the
+    # recency ledger.
+    old = "2026-11-01T07:00:00+00:00"
     cfg = config(tmp_path)
-    collector, _ = fake_collector()
-
-    def append(data: dict) -> None:
-        data["components"].append(
+    state_dir = Path(cfg["state_dir"])
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "verification.json").write_text(
+        json.dumps(
             {
-                "id": "evil-app",
-                "name": "evil-app",
-                "version": "1.0.0",
-                "ecosystem": "container",
+                "epoch": orchestrate.CURRENT_EPOCH,
+                "instances": {
+                    "web-app": {"version": "2.4.1", "last_verified": old},
+                    "web-app-cryptography": {
+                        "version": "48.0.1",
+                        "last_verified": old,
+                    },
+                },
             }
         )
-
-    with pytest.raises(orchestrate.OrchestrateError, match="unknown component"):
-        orchestrate.run(
-            cfg,
-            False,
-            collector=collector,
-            runner=_scope_rewriting_runner(append),
-            validator=fake_validator(),
-        )
-
-
-def test_final_scope_cannot_remove_base_components(tmp_path: Path) -> None:
-    cfg = config(tmp_path)
+    )
     collector, _ = fake_collector()
-
-    def clear(data: dict) -> None:
-        data["components"] = []
-
-    with pytest.raises(orchestrate.OrchestrateError, match="Final scope is invalid"):
-        orchestrate.run(
-            cfg,
-            False,
-            collector=collector,
-            runner=_scope_rewriting_runner(clear),
-            validator=fake_validator(),
+    value = SecurityReport.model_validate(
+        report_payload(
+            checked_component_ids=["web-app", "web-app-cryptography"]
         )
+    )
+    code = orchestrate.run(
+        cfg,
+        True,
+        collector=collector,
+        runner=fake_runner(),
+        validator=fake_validator(value),
+        notifier=collector.notify,
+    )
+    assert code == 0
+    stored = json.loads((state_dir / "verification.json").read_text())
+    assert stored["epoch"] == orchestrate.CURRENT_EPOCH
+    # web-app has an attributed search; web-app-cryptography is only the
+    # agent's claim, so its entry stays untouched.
+    assert stored["instances"]["web-app"]["last_verified"] != old
+    assert (
+        stored["instances"]["web-app-cryptography"]["last_verified"] == old
+    )
 
 
 def test_standing_lifecycle_alert_and_resolution(tmp_path: Path) -> None:
@@ -1268,7 +1809,9 @@ def test_standing_lifecycle_alert_and_resolution(tmp_path: Path) -> None:
     assert standing[key]["first_seen"]
     assert standing[key]["last_checked"]
     assert standing[key]["fingerprint"] == orchestrate._fingerprint(first.findings[0])
-    assert json.loads((state_dir / "inventory.json").read_text())["schema_version"] == 1
+    snapshot = json.loads((state_dir / "inventory.json").read_text())
+    assert snapshot["epoch"] == orchestrate.CURRENT_EPOCH
+    assert snapshot["inventory"]["schema_version"] == 1
 
     code, cfg, state = run_once(tmp_path, notify=True, value=finding_report())
     assert code == 0
@@ -1285,6 +1828,11 @@ def test_standing_lifecycle_alert_and_resolution(tmp_path: Path) -> None:
         )
     )
     code, cfg, state = run_once(tmp_path, notify=True, value=clear)
+    assert code == 0
+    assert key in json.loads((state_dir / "standing.json").read_text())
+    assert state["notify"] == []
+    code, cfg, state = run_once(tmp_path, notify=True, value=clear,
+                                resolutions={key: "Verified fixed release"})
     assert code == 0
     assert len(state["notify"]) == 1
     assert "1 resolved" in state["notify"][0]["body"]
@@ -1322,7 +1870,7 @@ def test_manual_run_does_not_mutate_standing_or_snapshot(tmp_path: Path) -> None
     assert (state_dir / "standing.json").read_text() == standing_before
     assert (state_dir / "inventory.json").read_text() == snapshot_before
     assert (state_dir / "notified.json").read_text() == notified_before
-    assert json.loads((state_dir / "latest.json").read_text())["resolved_findings"]
+    assert "resolved_findings" not in json.loads((state_dir / "latest.json").read_text())
 
 
 def test_manual_run_creates_no_state_files(tmp_path: Path) -> None:
@@ -1335,6 +1883,7 @@ def test_manual_run_creates_no_state_files(tmp_path: Path) -> None:
         "dependabot.json",
         "coverage_notified.json",
         "inventory.json",
+        "verification.json",
     ):
         assert not (state_dir / name).exists(), name
 
@@ -1417,3 +1966,78 @@ def test_invalid_optional_enum_is_rejected() -> None:
     payload["findings"][0]["exploited"] = "maybe"
     with pytest.raises(ValidationError, match="exploited"):
         SecurityReport.model_validate(payload)
+
+
+def test_research_repair_message_includes_receipt_urls(tmp_path: Path) -> None:
+    research = tmp_path / "research.jsonl"
+    research.write_text(
+        json.dumps(
+            {
+                "type": "finding",
+                "component_id": "odroid-systemd",
+                "sources": ["https://security-tracker.debian.org/tracker/CVE-2026-15059"],
+            }
+        )
+        + "\n"
+    )
+    facts = {
+        "components": {
+            "odroid-systemd": {
+                "advisories": [
+                    {"url": "https://osv.dev/vulnerability/DEBIAN-CVE-2026-15059"},
+                    {"url": "https://osv.dev/vulnerability/DEBIAN-CVE-2026-16742"},
+                ]
+            }
+        }
+    }
+    error = orchestrate.OrchestrateError(
+        "Report validation failed: research line 1 cites URLs not present in its "
+        "cited evidence"
+    )
+    message = orchestrate._research_repair_message(error, research, facts)
+    assert "Line 1:" in message
+    assert "Receipt URLs for odroid-systemd" in message
+    assert "https://osv.dev/vulnerability/DEBIAN-CVE-2026-15059" in message
+    assert "copy verbatim" in message
+
+
+def test_published_summary_only_reports_verified_resolutions(tmp_path):
+    first = finding_report()
+    _, cfg, _ = run_once(tmp_path, notify=True, value=first)
+    state_dir = Path(cfg["state_dir"])
+    key = orchestrate._finding_key(first.findings[0])
+    clear = SecurityReport.model_validate(
+        report_payload(
+            assessment="no_actionable_findings",
+            findings=[],
+            summary="Closed: all seven old issues",
+        )
+    )
+    changed = json.loads(json.dumps(CLEAN_INVENTORY))
+    changed["components"][0]["version"] = "2.4.2"
+    for verified in (False, True):
+        _, _, calls = run_once(
+            tmp_path,
+            notify=True,
+            value=clear,
+            inventory=changed,
+            resolutions={key: "Verified update"} if verified else {},
+        )
+        latest = json.loads((state_dir / "latest.json").read_text())
+        rendered = (state_dir / "latest.md").read_text()
+        assert "all seven" not in latest["summary"] and "all seven" not in rendered
+        assert (
+            latest["notification"]["resolved"]
+            == len(latest.get("resolved_findings", []))
+            == int(verified)
+        )
+        assert f"{int(verified)} resolved" in latest["summary"]
+        assert latest["summary"] in rendered
+        assert len(calls["notify"]) == int(verified)
+        assert latest["assessment"] == (
+            "no_actionable_findings" if verified else "inconclusive"
+        )
+        if not verified:
+            assert "awaiting verification: 1" in latest["summary"]
+        dashboard_module()._validate_report(latest)
+        dashboard_module()._validate_transport_safe(latest)

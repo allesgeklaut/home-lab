@@ -14,13 +14,17 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
 from .evidence import EvidenceLedger, SearchResult, normalize_url
+from .identity import advisory_ids
 from .inventory import InventoryError, load_inventory
-from .models import Inventory, SecurityReport
+from .models import Finding, Inventory, ReportOverview, SecurityReport
 from .validation import ReportValidationError, validate_report
+
+RESEARCH_FILE = "research.jsonl"
 
 _GENERIC_TERMS = frozenset(
     {
@@ -51,6 +55,10 @@ class InputError(ValueError):
     """An input file is unreadable or does not match its schema."""
 
 
+class ReportInputError(InputError):
+    """The report was read but its contents are invalid."""
+
+
 @dataclass
 class Reconstruction:
     ledger: EvidenceLedger = field(default_factory=EvidenceLedger)
@@ -59,31 +67,33 @@ class Reconstruction:
     unattributed: int = 0
     no_result_urls: int = 0
     successful_queries: list[str] = field(default_factory=list)
+    embedded: set[str] = field(default_factory=set)
+    # Retain separate occurrences of the same URL with their original attribution.
+    search_results: dict[str, list[tuple[str | None, SearchResult]]] = field(default_factory=dict)
+    fetched_advisories: dict[tuple[str, str], set[str]] = field(default_factory=dict)
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m security_watch.runner_validate",
         description=(
-            "Validate a runner report.json against its inventory, rebuilding "
+            "Validate runner research.jsonl or a final report.json against its inventory, rebuilding "
             "the evidence ledger from the runner's events log."
         ),
     )
-    parser.add_argument("--report", required=True, help="report.json path")
+    parser.add_argument("--report", required=True, help="research.jsonl or report.json path")
     parser.add_argument("--inventory", required=True, help="sanitized inventory JSON path")
     parser.add_argument("--events", help="runner events JSONL path (optional)")
     parser.add_argument(
-        "--mandate",
-        action="append",
-        default=[],
-        help="required substring of a successful news search query (repeatable)",
+        "--facts",
+        help="facts.json path: records collector advisory receipts and the attention list",
     )
     return parser
 
 
 def _validation_summary(error: ValidationError) -> str:
     parts: list[str] = []
-    for item in error.errors()[:5]:
+    for item in error.errors():
         location = ".".join(str(part) for part in item.get("loc", ())) or "<root>"
         parts.append(f"{location}: {item.get('msg', 'invalid value')}")
     return "; ".join(parts)
@@ -95,19 +105,114 @@ def _load_report(path: Path) -> SecurityReport:
     except OSError as error:
         raise InputError(f"cannot read report: {error.strerror or error}") from None
     except UnicodeDecodeError:
-        raise InputError("report is not valid UTF-8") from None
+        raise ReportInputError("report is not valid UTF-8") from None
     try:
         raw = json.loads(text)
     except ValueError as error:
-        raise InputError(f"report is not valid JSON: {error}") from None
+        raise ReportInputError(f"report is not valid JSON: {error}") from None
     if not isinstance(raw, dict):
-        raise InputError("report must be a JSON object")
+        raise ReportInputError("report must be a JSON object")
     try:
         return SecurityReport.model_validate(raw)
     except ValidationError as error:
-        raise InputError(
+        raise ReportInputError(
             f"report does not match SecurityReport: {_validation_summary(error)}"
         ) from None
+
+
+def _deduplicate_sources(record: dict) -> None:
+    sources = record.get("sources")
+    if isinstance(sources, list) and all(isinstance(url, str) for url in sources):
+        record["sources"] = list(dict.fromkeys(normalize_url(url) or url for url in sources))
+
+
+def _load_research(path: Path, inventory: Inventory) -> tuple[SecurityReport, list[int]]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise InputError(f"cannot read research file: {error.strerror or error}") from None
+    except UnicodeDecodeError as error:
+        line = error.object[:error.start].count(b"\n") + 1
+        raise ReportInputError(f"research line {line}: invalid UTF-8") from None
+
+    versions = {component.id: component.version for component in inventory.components}
+    overview = None
+    findings: list[Finding] = []
+    finding_lines: list[int] = []
+    checked: dict[str, None] = {}
+    errors = []
+    for line, text_line in enumerate(text.split("\n"), 1):
+        if not text_line.strip():
+            continue
+        try:
+            record = json.loads(text_line)
+        except ValueError as error:
+            errors.append(f"research line {line}: invalid JSON ({error})")
+            continue
+        if not isinstance(record, dict):
+            errors.append(f"research line {line}: expected a JSON object")
+            continue
+
+        kind = record.pop("type", None)
+        try:
+            if kind == "overview":
+                if overview is not None:
+                    raise ReportInputError(f"research line {line}: duplicate overview")
+                _deduplicate_sources(record)
+                overview = ReportOverview.model_validate(record)
+            elif kind == "finding":
+                if {"installed_version", "evidence_ids"} & record.keys():
+                    raise ReportInputError(
+                        f"research line {line}: omit installed_version and evidence_ids; "
+                        "Python fills them"
+                    )
+                _deduplicate_sources(record)
+                finding = Finding.model_validate(record)
+                if finding.component_id not in versions:
+                    raise ReportInputError(
+                        f"research line {line}: unknown component ID {finding.component_id}"
+                    )
+                finding.installed_version = versions[finding.component_id]
+                findings.append(finding)
+                finding_lines.append(line)
+            elif kind == "coverage":
+                ids = record.get("checked_component_ids")
+                if record.keys() != {"checked_component_ids"} or not isinstance(ids, list):
+                    raise ReportInputError(
+                        f"research line {line}: coverage requires a checked_component_ids list"
+                    )
+                for component_id in ids:
+                    if not isinstance(component_id, str) or component_id not in versions:
+                        raise ReportInputError(f"research line {line}: unknown checked component ID")
+                    checked[component_id] = None
+            else:
+                raise ReportInputError(f"research line {line}: expected finding, coverage, or overview")
+        except ValidationError as error:
+            errors.append(f"research line {line}: {_validation_summary(error)}")
+        except ReportInputError as error:
+            errors.append(str(error))
+
+    if overview is None:
+        errors.append("research is missing an overview record")
+    if errors:
+        raise ReportInputError("; ".join(errors))
+    assert overview is not None
+    report = overview.model_dump()
+    report["sources"] = list(dict.fromkeys(
+        overview.sources + [url for finding in findings for url in finding.sources]
+    ))
+    report["findings"] = findings
+    report["checked_component_ids"] = list(checked)
+    try:
+        return SecurityReport.model_validate(report), finding_lines
+    except ValidationError as error:
+        raise ReportInputError(f"assembled report: {_validation_summary(error)}") from None
+
+
+def _load_candidate(path: Path, inventory: Inventory) -> tuple[SecurityReport, list[int] | None]:
+    if path.suffix == ".jsonl":
+        return _load_research(path, inventory)
+    return _load_report(path), None
 
 
 def _load_events(path: Path) -> list[dict[str, object]]:
@@ -153,15 +258,24 @@ def _text_content(content: object) -> str:
 
 
 def _results(text: str) -> list[SearchResult]:
-    matches = _HEADING_LINK.findall(text) or _MARKDOWN_LINK.findall(text)
+    # When headings delineate primary results, links in snippets are only
+    # research leads. Preserve the legacy unheaded provider format.
+    headings = list(_HEADING_LINK.finditer(text))
+    matches = headings or list(_MARKDOWN_LINK.finditer(text))
     results: list[SearchResult] = []
     seen: set[str] = set()
-    for title, raw_url in matches:
+    for index, match in enumerate(matches):
+        title, raw_url = match.groups()
         url = normalize_url(raw_url)
         if url is None or url in seen:
             continue
         seen.add(url)
-        results.append(SearchResult(title=title.strip(), url=url))
+        # Keep each primary result's own excerpt for offline fix verification.
+        snippet = ""
+        if headings:
+            end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
+            snippet = text[match.end() : end].strip()
+        results.append(SearchResult(title=title.strip(), url=url, snippet=snippet))
     return results
 
 
@@ -240,6 +354,7 @@ def _reconstruct(
     inventory: Inventory,
 ) -> Reconstruction:
     started: dict[str, str] = {}
+    fetched_urls = {}
     queries: dict[str, str] = {}
 
     for event in events:
@@ -256,6 +371,10 @@ def _reconstruct(
             if isinstance(name, str):
                 started[call_id] = name
 
+        if kind == "session.tool.called" and started.get(call_id) == "webfetch":
+            inputs = data.get("input")
+            if isinstance(inputs, dict) and (url := normalize_url(inputs.get("url"))):
+                fetched_urls[call_id] = url
         query = _query_from_input(data)
         if query is None and kind == "session.tool.input.ended":
             query = _query_from_text(data)
@@ -288,6 +407,17 @@ def _reconstruct(
         call_id = data.get("id")
         if not isinstance(call_id, str) or call_id in recorded:
             continue
+        if call_id in fetched_urls:
+            url = fetched_urls[call_id]
+            reconstruction.ledger.record_fetch(url)
+            # Ignore caller-supplied query strings, fragments and the SDK citation footer.
+            page = _text_content(data.get("content")).partition("\nEligible primary results (")[0]
+            target = urlsplit(url)
+            source = f"{target.hostname} {target.path}"
+            owner = _attribute(source, inventory, terms) or _attribute(page, inventory, terms)
+            if owner:
+                reconstruction.fetched_advisories[owner, url] = advisory_ids(source, page)
+            continue
         if call_id not in components:
             continue
 
@@ -295,7 +425,17 @@ def _reconstruct(
         reconstruction.successful += 1
         query = queries.get(call_id, "")
         reconstruction.successful_queries.append(query)
-        results = _results(_text_content(data.get("content")))
+        text = _text_content(data.get("content"))
+        results = _results(text)
+        for result in results:
+            reconstruction.search_results.setdefault(result.url, []).append(
+                (components[call_id], result)
+            )
+        if _HEADING_LINK.search(text):
+            reconstruction.embedded.update(
+                url for _, raw in _MARKDOWN_LINK.findall(text)
+                if (url := normalize_url(raw)) is not None
+            )
         if not results:
             reconstruction.no_result_urls += 1
         reconstruction.ledger.record_success(
@@ -315,16 +455,72 @@ def _reconstruct(
     return reconstruction
 
 
-def missing_mandates(mandates: list[str], queries: list[str]) -> list[str]:
-    """Return each mandated substring absent from every successful query."""
+def _load_facts(path: Path) -> dict[str, object]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise InputError(f"cannot read facts: {error.strerror or error}") from None
+    except UnicodeDecodeError:
+        raise InputError("facts is not valid UTF-8") from None
+    try:
+        facts = json.loads(text)
+    except ValueError as error:
+        raise InputError(f"facts is not valid JSON: {error}") from None
+    if not isinstance(facts, dict):
+        raise InputError("facts must be a JSON object")
+    return facts
 
-    folded = [query.casefold() for query in queries if query]
-    missing: list[str] = []
-    for mandate in mandates:
-        needle = mandate.strip().casefold()
-        if not needle or not any(needle in query for query in folded):
-            missing.append(mandate)
-    return missing
+
+def record_facts_receipts(ledger: EvidenceLedger, facts: dict[str, object]) -> list[str]:
+    """Record collector advisory receipts from facts into the ledger.
+
+    Advisory receipts and failed lookups (receipt_status "error") are both
+    recorded; the report gate holds findings or disclosures for either.
+    Returns the research-required component ids. Facts are orchestrator-built
+    deterministic input, so malformed receipts fail loudly instead of being
+    skipped: a silently missing receipt would weaken the report gate.
+    """
+
+    if not isinstance(facts, dict):
+        raise InputError("facts must be a JSON object")
+    components = facts.get("components")
+    if not isinstance(components, dict):
+        raise InputError("facts components must be a JSON object")
+    for component_id, entry in components.items():
+        if not isinstance(component_id, str) or not component_id or not isinstance(entry, dict):
+            raise InputError("facts components are invalid")
+        if entry.get("receipt_status") == "error":
+            ledger.record_receipt_error(component_id)
+            continue
+        advisories = entry.get("advisories")
+        if advisories is None:
+            continue
+        if not isinstance(advisories, list):
+            raise InputError("facts advisory receipts must be a list")
+        for advisory in advisories:
+            if not isinstance(advisory, dict):
+                raise InputError("facts advisory receipts are invalid")
+            identifier = advisory.get("id")
+            url = advisory.get("url")
+            if not isinstance(identifier, str) or not identifier:
+                raise InputError("facts advisory receipts are invalid")
+            if not isinstance(url, str) or not url:
+                raise InputError("facts advisory receipts are invalid")
+            summary = advisory.get("summary")
+            ledger.record_receipt(
+                component_id,
+                identifier,
+                url,
+                summary if isinstance(summary, str) else "",
+            )
+    required = facts.get("attention")
+    if required is None:
+        required = []
+    if not isinstance(required, list) or not all(
+        isinstance(item, str) and item for item in required
+    ):
+        raise InputError("facts attention must be a list of instance ids")
+    return list(required)
 
 
 def _derive_ids(sources: list[object], by_url: dict[str, str]) -> list[str] | None:
@@ -406,7 +602,7 @@ def _errors(error: ReportValidationError) -> list[str]:
         part
         for part in re.split(r"; (?!missing: |use inconclusive\b)", str(error))
         if part
-    ][:6]
+    ]
 
 
 def _input_error(error: object) -> int:
@@ -423,25 +619,32 @@ def main(argv: list[str] | None = None) -> int:
         return _input_error(error)
 
     try:
-        report = _load_report(Path(args.report))
+        report, finding_lines = _load_candidate(Path(args.report), inventory)
         events = None if args.events is None else _load_events(Path(args.events))
     except InputError as error:
         return _input_error(error)
 
+    facts: dict[str, object] | None = None
+    if args.facts is not None:
+        try:
+            facts = _load_facts(Path(args.facts))
+        except InputError as error:
+            return _input_error(error)
+
     reconstruction = (
         Reconstruction() if events is None else _reconstruct(events, inventory)
     )
+    if facts is not None:
+        try:
+            record_facts_receipts(reconstruction.ledger, facts)
+        except InputError as error:
+            return _input_error(error)
     derived = derive_evidence_ids(report, reconstruction.ledger)
     try:
-        validate_report(report, inventory, reconstruction.ledger)
+        validate_report(report, inventory, reconstruction.ledger, finding_lines=finding_lines)
         errors: list[str] = []
     except ReportValidationError as error:
         errors = _errors(error)
-
-    mandates = list(args.mandate)
-    missing = missing_mandates(mandates, reconstruction.successful_queries)
-    if mandates:
-        errors += [f"mandated news search missing: {mandate}" for mandate in missing]
 
     payload = {
         "valid": not errors,
@@ -453,9 +656,6 @@ def main(argv: list[str] | None = None) -> int:
         "unattributed_searches": reconstruction.unattributed,
         "degraded": _degraded(events is not None, reconstruction),
     }
-    if mandates:
-        payload["mandated_queries"] = mandates
-        payload["missing_mandates"] = missing
     print(json.dumps(payload, ensure_ascii=False))
     return 0 if not errors else 1
 

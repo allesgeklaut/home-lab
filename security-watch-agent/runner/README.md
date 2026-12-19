@@ -1,89 +1,78 @@
-# Runner (OpenCode SDK)
+# Security Watch runner
 
-Headless security-watch daily triage runner: an in-process OpenCode host with
-a locked-down agent that uses only the keyless built-in websearch
-(`provider: "random"`) and the local model route named in `opencode.json`. It scans mandated
-news, triages it against the full component list, appends evidence-backed
-matches to the day's scope file, re-verifies standing items, researches the
-final scope, and writes `report.json`. The report contract (`SecurityReport` +
-evidence ledger + news mandates) is enforced Python-side after the runner
-exits, not here.
+The embedded OpenCode host runs two sessions in sequence. Bun loads the pinned SDK
+plugin and local configuration with project discovery disabled. Python runs
+the process with private XDG directories and removes EXA credentials.
+The news session has only web search and up to ten steps. The assessment
+receives the digest, can read three staged inputs, search public sources and use the
+four review tools. It has no shell or file editing permissions.
 
-The host Node is EOL v18; the runner uses bun, installed user-level at
-`~/.bun/bin/bun` (`curl -fsSL https://bun.sh/install | bash`). The
-orchestrator resolves that path absolutely, so cron's minimal PATH suffices.
+## Setup and tests
 
-## Run
+Run from the security-watch-agent directory.
 
 ```bash
-cd /opt/stacks/security-watch-agent/runner
-bun install                   # once
-
-bun run run.ts --dry-run --inventory ../fixtures/inventory.json
-bun run run.ts --inventory <scope.json> [--run-dir <path>] \
-  [--standing <path>] [--triage <path>] \
-  [--deadline <seconds>] [--events-log <path>]
+(cd runner && bun install --frozen-lockfile && bun run check)
+(cd runner && bun run run.ts --dry-run --inventory ../fixtures/inventory.json)
+WATCH_TEST_SDK=1 .venv/bin/python -m pytest -q
 ```
 
-`--inventory` is the final scope file and the contract inventory. The agent may
-append news-matched components to it in place. `--standing` is a JSON list of
-items to re-verify; `--triage` carries the full sanitized component list and
-mandated news queries. Without `--triage`, the scope doubles as the triage
-reference and no mandates apply (probe/dry-run compatibility).
+The dry run verifies agent binding without a prompt. The opt-in SDK test uses
+a temporary project, loopback model and synthetic search provider. Live
+sessions require the Python parent for the tool protocol.
 
-Real runs are launched without `EXA_API_KEY`/`OPENCODE_ENABLE_EXA` in the
-environment so the built-in websearch stays keyless. `--events-log` records
-every SDK event as JSONL; it is also the input for offline re-validation.
-
-The runner speaks a turn protocol: after each agent turn it prints one
-JSON summary line (`ok`, `searches`, `report`, `session`, `elapsed_ms`)
-and then reads stdin. Each stdin line is a JSON `{"text": "..."}` repair
-message re-prompted to the same in-process session; EOF ends the run
-cleanly, and a manual run (TTY stdin) exits after the first turn. Sessions
-are process-bound in the embedded host, so repair rounds must happen this
-way: the orchestrator validates between turns and sends the exact errors
-back (up to five rounds within the shared deadline). This process holds the
-session and owns no repair policy.
-
-The orchestrator launches the runner with `XDG_CONFIG_HOME`,
-`XDG_DATA_HOME`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME` under
-`runner/.state/xdg/` (global config and all data paths private), and the
-runner creates its embedded host with project-config discovery disabled,
-loading only `runner/opencode.json` explicitly. The host repo's
-`/opt/stacks/opencode.json` — MCP servers, plugins, providers — never
-loads into the runner process, and the agent receives no host AGENTS.md
-instructions.
-
-| Exit code | Meaning |
-| --- | --- |
-| 0 | ok |
-| 2 | usage or input error |
-| 3 | turn failure: agent execution failed, or `report.json` missing/invalid |
-| 4 | deadline exceeded |
-
-## Validate a run offline
+## Evaluate without publishing
 
 ```bash
-cd /opt/stacks/security-watch-agent
+.venv/bin/python -m security_watch.replay "$archive" "$standing"
+.venv/bin/python -m security_watch.diagnose "$archive"
+```
+
+The archive must contain inventory.json and facts.json. Supply the matching
+standing list from standing-input.json or an older run's staging directory.
+Replay uses the configured local model and live public searches. It prints
+new evaluation and staging paths, bypasses collection and never calls the
+publisher or notifier. It preserves those paths for inspection. Searches can
+change between runs. Diagnose is offline and requires events.jsonl and
+research.jsonl. It lists schema errors and distinguishes citations seen only
+inside snippets from URLs missing entirely.
+
+## Tool protocol
+
+The runner sends one JSON line per request on stdout with method and input.
+Python replies on stdin with result. The SDK serializes this exchange even
+when several calls arrive together. A completed turn sends an ok summary.
+Python can ask for corrections in the same session with a text message,
+or close stdin. All turns share the original deadline.
+
+- submit_findings accepts a batch. Each valid item receives an F ID.
+  Repeating an item returns its existing ID. Use replace_id for corrections.
+- record_review records checked instances, disclosures keyed by exact
+  instance ID, and decisions about prior findings identified by W IDs.
+- review_status recalls saved progress after compaction.
+- finish_review supplies the assessment. Further mutations require another
+  finish. Validation runs independently after the agent turn ends.
+
+Python creates R references from instance, advisory and receipt URL. The
+websearch hook returns S references derived from canonical primary result
+URLs. Links embedded in snippets are research leads. The unheaded provider
+format retains the legacy Markdown link fallback. A reference verifies
+provenance. Applicability still requires judgment.
+
+The private review.json snapshot holds accepted findings, source mappings,
+decisions and the overview. Python replaces it atomically, then materializes
+research.jsonl for the existing assembler. The runner appends SDK events to
+events.jsonl outside the agent's permissions. Only a validated submission
+produces report.json. Interrupted reviews retain diagnostic artifacts.
+
+## Offline validation
+
+```bash
 .venv/bin/python -m security_watch.runner_validate \
-  --report runner/.state/runs/<run>/report.json \
-  --inventory <the same final scope file> \
-  --events runner/.state/runs/<run>/events.jsonl \
-  --mandate "<required news query substring>"
+  --report "$archive/research.jsonl" --inventory "$archive/inventory.json" \
+  --facts "$archive/facts.json" --events "$archive/events.jsonl"
 ```
 
-Reconstructs the evidence ledger from the event log and enforces the full
-report contract, including each mandated news query in a successful search.
-Evidence IDs are derived from the report's cited URLs against the ledger;
-citations the ledger never saw fail the contract. `degraded` lists any check
-that could not run.
-
-## Layout
-
-- `run.ts` — runner CLI and turn-protocol session holder; counts websearch
-  executions for the turn summaries.
-- `opencode.json` — the `security-watch` agent: websearch-only, deny-all
-  permissions with workspace-relative allows (`read **`, `edit .state/**`);
-  the model route and step bound live in this file.
-- `.state/runs/<stamp>/` — per-run artifacts (gitignored): `scope.json`,
-  `standing.json`, `triage.json`, `report.json`, `events.jsonl`, `runner.log`.
+This checks the assembled report against the recorded evidence. It also
+accepts legacy report.json files. The orchestrator additionally checks the
+native journal references against the separate search and receipt namespaces.

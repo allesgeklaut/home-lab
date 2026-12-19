@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
 from .evidence import EvidenceLedger, normalize_url
@@ -40,22 +41,30 @@ def validate_report(
     report: SecurityReport,
     inventory: Inventory,
     ledger: EvidenceLedger,
+    *,
+    finding_lines: list[int] | None = None,
 ) -> SecurityReport:
-    """Reject invented components, unsupported citations, and empty all-clears.
+    """Judge the report's honesty, never the agent's workflow.
 
     The ledger is the only source of provenance. Model-authored prose, URLs,
-    and evidence IDs are never trusted on their own. Component coverage is
-    derived from the ledger's structured search attribution, not from the
-    model's checked list or from matching query text. A recorded search proves
-    only that a component-attributed search was made; it does not prove that
-    the component is unaffected or that an advisory applies to this deployment.
+    and evidence IDs are never trusted on their own; every citation must
+    resolve to a recorded search result or a collector receipt. Receipts
+    are deterministic collector facts: findings may rest on them without a
+    search, and every receipt-affected instance and every failed receipt
+    lookup must be accounted for - reported in a finding, or explicitly
+    named in the limitations; nothing affected may be silently dropped. An
+    all-clear requires at least one
+    successful search and no receipt-affected instance. How the agent
+    worked - queries, order, coverage of any "attention" list - is its own
+    judgment and is not gated here.
     """
 
     errors: list[str] = []
     inventory_ids = set(inventory.component_ids())
     checked = report.checked_component_ids
     checked_set = set(checked)
-    searched_components = ledger.successful_component_ids
+    receipt_components = ledger.receipt_component_ids
+    receipt_error_components = ledger.receipt_error_component_ids
 
     if ledger.calls < 1:
         errors.append("no search tool/backend attempt was recorded for this run")
@@ -63,40 +72,41 @@ def validate_report(
         errors.append("no successful search evidence was recorded for this run")
 
     if report.assessment == "no_actionable_findings":
-        if ledger.failed_calls:
-            errors.append(
-                "no_actionable_findings is not allowed after failed search attempts; "
-                "use inconclusive"
+        receipt_advisories = ledger.receipt_advisories()
+        if receipt_advisories:
+            listed = ", ".join(
+                f"{advisory_id} ({next(iter(components))})"
+                for advisory_id, components in sorted(receipt_advisories.items())[:5]
             )
-        if ledger.empty_calls:
             errors.append(
-                "no_actionable_findings is not allowed after empty search results; "
-                "use inconclusive"
+                "no_actionable_findings is not allowed while advisory receipts "
+                f"exist; report them as findings instead: {listed}"
             )
-        missing_searched = inventory_ids - searched_components
-        if missing_searched:
-            errors.append(
-                "no_actionable_findings requires a successful evidence-bearing search "
-                f"for every inventory component; missing: {_brief(missing_searched)}"
-            )
-        missing_checked = inventory_ids - checked_set
-        if missing_checked:
-            errors.append(
-                "no_actionable_findings requires every inventory component to be checked; "
-                f"missing: {_brief(missing_checked)}"
-            )
+
+    covered_components = {finding.component_id for finding in report.findings}
+    # No finding cap: every receipt-affected instance and every failed
+    # receipt lookup must be accounted for - a finding naming it, or an
+    # explicit disclosure naming it in the limitations. Nothing affected
+    # or errored may be silently dropped.
+    accounted_scope = receipt_components | receipt_error_components
+    disclosed_receipts = {
+        component_id
+        for component_id in accounted_scope - covered_components
+        if any(re.search(rf"(?<![a-z0-9._-]){re.escape(component_id)}(?![a-z0-9_-]|\.[a-z0-9])", limitation)
+               for limitation in report.limitations)
+    }
+    unaccounted_receipts = accounted_scope - covered_components - disclosed_receipts
+    if unaccounted_receipts:
+        errors.append(
+            "receipt-affected or receipt-error instances without a finding "
+            f"or disclosure: {_brief(unaccounted_receipts)}"
+        )
 
     if len(checked) != len(checked_set):
         errors.append("checked_component_ids contains duplicates")
     unknown_checked = checked_set - inventory_ids
     if unknown_checked:
         errors.append(f"report checks unknown component IDs: {_brief(unknown_checked)}")
-    unsearched_checked = checked_set - searched_components
-    if unsearched_checked:
-        errors.append(
-            "report claims checked components without a successful evidence-bearing "
-            f"search: {_brief(unsearched_checked)}"
-        )
 
     top_evidence_ids = report.evidence_ids
     top_evidence_set = set(top_evidence_ids)
@@ -129,41 +139,48 @@ def validate_report(
     seen_findings: set[str] = set()
     seen_titles: set[tuple[str, str]] = set()
     for index, finding in enumerate(report.findings, start=1):
+        label = f"finding {index}"
+        if finding_lines is not None:
+            label = f"research line {finding_lines[index - 1]}"
         if finding.component_id not in inventory_ids:
-            errors.append(f"finding {index} uses unknown component ID: {finding.component_id}")
-        if finding.component_id not in checked_set:
+            errors.append(f"{label} uses unknown component ID: {finding.component_id}")
+        if (
+            finding.component_id not in checked_set
+            and finding.component_id not in receipt_components
+            and finding.component_id not in receipt_error_components
+        ):
             errors.append(
-                f"finding {index} component is not in checked_component_ids: {finding.component_id}"
+                f"{label} component is neither checked nor receipt-covered: "
+                f"{finding.component_id}"
             )
 
         finding_evidence = set(finding.evidence_ids)
         if len(finding.evidence_ids) != len(finding_evidence):
-            errors.append(f"finding {index} evidence_ids contains duplicates")
+            errors.append(f"{label} evidence_ids contains duplicates")
         unknown_finding_evidence = finding_evidence - top_evidence_set
         if unknown_finding_evidence:
             errors.append(
-                f"finding {index} cites evidence IDs not listed at the report level: "
+                f"{label} cites evidence IDs not listed at the report level: "
                 f"{_brief(unknown_finding_evidence)}"
             )
 
         finding_sources, invalid_finding_sources = _canonical_sources(finding.sources)
         if invalid_finding_sources:
             errors.append(
-                f"finding {index} cites a URL that is not a canonical http(s) URL: "
+                f"{label} cites a URL that is not a canonical http(s) URL: "
                 f"{_brief(invalid_finding_sources)}"
             )
         allowed_finding_urls = ledger.urls_for(finding_evidence)
         unsupported_finding = finding_sources - allowed_finding_urls
         if unsupported_finding:
             errors.append(
-                "finding "
-                f"{index} cites URLs not present in its cited evidence: "
+                f"{label} cites URLs not present in its cited evidence: "
                 f"{_brief(unsupported_finding)}"
             )
         missing_top_sources = finding_sources - top_sources
         if missing_top_sources:
             errors.append(
-                f"finding {index} sources are missing from the report-level sources: "
+                f"{label} sources are missing from the report-level sources: "
                 f"{_brief(missing_top_sources)}"
             )
 
@@ -171,7 +188,7 @@ def validate_report(
         normalized_title = (finding.component_id, finding.title.strip().lower())
         duplicate = identity in seen_findings or normalized_title in seen_titles
         if duplicate:
-            errors.append(f"finding {index} duplicates an earlier finding")
+            errors.append(f"{label} duplicates an earlier finding")
         seen_findings.add(identity)
         seen_titles.add(normalized_title)
 
@@ -183,20 +200,22 @@ def validate_report(
         ):
             value = getattr(finding, field)
             if value is not None and not value.strip():
-                errors.append(f"finding {index} has a blank {field}")
+                errors.append(f"{label} has a blank {field}")
         if finding.exploited is not None and finding.exploited not in {
             "yes",
             "no",
             "unknown",
         }:
-            errors.append(f"finding {index} has an invalid exploited value")
+            errors.append(f"{label} has an invalid exploited value")
         if finding.confidence is not None and finding.confidence not in {
             "high",
             "medium",
             "low",
         }:
-            errors.append(f"finding {index} has an invalid confidence value")
+            errors.append(f"{label} has an invalid confidence value")
 
     if errors:
-        raise ReportValidationError("; ".join(errors[:6]))
+        if finding_lines is not None:
+            errors.sort(key=lambda message: not message.startswith("research line "))
+        raise ReportValidationError("; ".join(errors))
     return report

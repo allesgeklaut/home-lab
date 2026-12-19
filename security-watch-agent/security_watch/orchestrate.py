@@ -13,7 +13,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -24,15 +23,20 @@ from pydantic import ValidationError
 from .identity import ADVISORY_TOKEN, advisory_ids, finding_key
 from .inventory import InventoryError, load_inventory
 from .models import MAX_COMPONENTS, Inventory, InventoryComponent, SecurityReport
+from .review import Journal, annotate, verify_references
 from .runner_validate import (
+    RESEARCH_FILE,
     InputError,
+    ReportInputError,
     _degraded,
+    _load_candidate,
     _load_events,
-    _load_report,
     _reconstruct,
     derive_evidence_ids,
-    missing_mandates,
+    record_facts_receipts,
 )
+from .storage import atomic_json as _atomic_json
+from .storage import atomic_text as _atomic_text
 from .validation import ReportValidationError, validate_report
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -44,6 +48,11 @@ NTFY_BYTE_LIMIT = 3500
 REPORT_STAMP = re.compile(r"\d{8}T\d{12}Z\.(?:json|md)\Z")
 RUN_STAMP = re.compile(r"\d{8}T\d{12}Z\Z")
 MAX_REPAIR_ROUNDS = 5
+# Design epoch for the committed state (snapshot + verification ledger).
+# Bump on any change to the component-id or state scheme: the first run of
+# a new epoch treats today as the baseline (no new/changed history, no
+# ledger due), so a redesign can never produce a research spike.
+CURRENT_EPOCH = 2
 
 
 class OrchestrateError(RuntimeError):
@@ -63,7 +72,7 @@ class Mapped:
     inventory: Inventory
     limitations: list[str]
     issues: list[str]
-    package_ids: dict[str, str]
+    instance_keys: dict[tuple[str, str, str], str]
 
 
 @dataclass(frozen=True)
@@ -76,16 +85,6 @@ class Validated:
     unattributed_searches: int
     degraded: list[str]
     searched_component_ids: list[str]
-
-
-@dataclass(frozen=True)
-class Scope:
-    inventory: Inventory
-    standing_ids: list[str]
-    advisory_ids: list[str]
-    changed_ids: list[str]
-    baseline: bool
-    anchored: bool
 
 
 def load_config(path: str | Path) -> dict:
@@ -241,7 +240,14 @@ def map_inventory(collected: Collected, config: dict) -> Mapped:
     source = collected.inventory
     cap = min(_positive_int(config, "max_components"), MAX_COMPONENTS)
     aliases = _remote_aliases(source)
-    candidates: list[tuple[str, str, str, str, str | None, str]] = []
+    # One instance per real thing: a container, a package inside a
+    # container, or a host's package - scoped by its owner, so two hosts
+    # running "curl" are two components and never one merged entry.
+    # instance_keys joins receipt rows to instances by (origin, name,
+    # version); both sides come from the same collected inventory.
+    candidates: list[
+        tuple[str, str, str, str, str | None, tuple[str, str, str] | None]
+    ] = []
     skipped_unknown = 0
 
     for component in source.get("components", []):
@@ -253,6 +259,9 @@ def map_inventory(collected: Collected, config: dict) -> Mapped:
             continue
         raw_id = _clean(component.get("id"), 120)
         application = raw_id.split(":")[-1] or raw_id
+        # A remote container is its host's instance: host-scope the id.
+        scope = raw_id.split(":", 1)[0] if ":" in raw_id else ""
+        instance_id = _slug(f"{scope}-{application}" if scope else application)
         image = _clean(component.get("image"), 240)
         leaf = image.split("/")[-1].split("@", 1)[0].split(":", 1)[0]
         if not leaf or leaf.lower() in GENERIC_IMAGE_NAMES or leaf in {"private-image", "local-image"}:
@@ -260,25 +269,20 @@ def map_inventory(collected: Collected, config: dict) -> Mapped:
         notes = _clean(component.get("exposure"), 300) or None
         candidates.append(
             (
-                _slug(application),
+                instance_id,
                 _clean(leaf, 120) or application,
                 version,
                 "container",
                 notes,
-                raw_id,
+                None,
             )
         )
 
-    # PORT NOTE: the 50-component cap cannot hold every collected container,
-    # package, and OS package. Packages, the only inputs to the deterministic
-    # OSV checks, are mapped before OS packages so advisory-covered versions
-    # reach the model; overflow stays visible below.
-    #
-    # PORT NOTE: a full 50-component live run produced 456 evidence entries
-    # across 64 searches against the contract's 40-ID report cap; the runner
-    # could not reconcile them and validation rejected the report. The cap is
-    # the only in-scope lever. The news-triage redesign resolved this before
-    # the cron switch: daily scope is triage-driven, not the full inventory.
+    # PORT NOTE: the component cap bounds the prompt-facing inventory. Runtime
+    # packages are mapped before OS packages so advisory-receipt-covered
+    # versions reach the model; overflow stays visible below. The receipt
+    # design keeps the agent's research bounded by actual advisories, not by
+    # inventory size.
     for package in source.get("packages", []):
         if not isinstance(package, dict):
             continue
@@ -289,26 +293,25 @@ def map_inventory(collected: Collected, config: dict) -> Mapped:
             continue
         if ecosystem not in ("PyPI", "npm", "OS", "other"):
             ecosystem = "other"
-        owner = _clean(package.get("component"), 120).split(":")[-1]
+        owner = _clean(package.get("component"), 120)
+        # Each container's copy of a package is its own instance.
+        instance_id = _slug(f"{owner.replace(':', '-')}-{name}")
         notes = (
-            f"runtime package inside the {owner} container"
+            f"runtime package inside the {owner.split(':')[-1]} container"
             if owner
             else "runtime package"
         )
         candidates.append(
             (
-                _slug(name),
+                instance_id,
                 name,
                 version,
                 ecosystem,
                 _clean(notes, 300),
-                _clean(package.get("component"), 120),
+                (owner, name, version),
             )
         )
 
-    # PORT NOTE: kernel packages are collapsed to one running-kernel component
-    # and OS packages follow the curated config order, so the cap drops
-    # duplicate kernel images before the configured security set.
     kernel = _version(source.get("host", {}).get("kernel"))
     if kernel:
         candidates.append(
@@ -318,7 +321,7 @@ def map_inventory(collected: Collected, config: dict) -> Mapped:
                 kernel,
                 "OS",
                 "running host kernel",
-                "host:linux-kernel",
+                None,
             )
         )
     hosts = [source.get("host", {})]
@@ -331,6 +334,7 @@ def map_inventory(collected: Collected, config: dict) -> Mapped:
     for host in hosts:
         if not isinstance(host, dict):
             continue
+        alias = _clean(host.get("alias"), 60) or "host"
         for package in host.get("packages", []):
             if not isinstance(package, dict):
                 continue
@@ -343,28 +347,24 @@ def map_inventory(collected: Collected, config: dict) -> Mapped:
                     _host_rank(name, config),
                     name,
                     len(host_candidates),
-                    _slug("os-" + name),
+                    _slug(f"{alias}-{name}"),
                     version,
-                    name,
+                    (f"host:{alias}", name, version),
                 )
             )
-    for _, name, _, component_id, version, package_id in sorted(
+    for _, name, _, component_id, version, key in sorted(
         host_candidates, key=lambda item: (item[0], item[1], item[2])
     ):
-        candidates.append(
-            (component_id, name, version, "OS", "host OS package", package_id)
-        )
+        candidates.append((component_id, name, version, "OS", "host package", key))
 
     components: list[InventoryComponent] = []
-    # Collected package name -> mapped component id: advisory matches
-    # (OSV/KEV entries) carry the collected name, not the mapped id.
-    package_ids: dict[str, str] = {}
+    # Receipt rows join instances by (origin, name, version); only instances
+    # that made it past the cap are registered.
+    instance_keys: dict[tuple[str, str, str], str] = {}
     seen: set[str] = set()
     duplicates = 0
     overflow = 0
-    for component_id, name, version, ecosystem, notes, package_id in candidates:
-        if package_id:
-            package_ids.setdefault(package_id, component_id)
+    for component_id, name, version, ecosystem, notes, key in candidates:
         if component_id in seen:
             duplicates += 1
             continue
@@ -381,6 +381,8 @@ def map_inventory(collected: Collected, config: dict) -> Mapped:
                 notes=notes,
             )
         )
+        if key is not None:
+            instance_keys.setdefault(key, component_id)
     if not components:
         raise OrchestrateError("No inventory components could be mapped")
 
@@ -410,7 +412,7 @@ def map_inventory(collected: Collected, config: dict) -> Mapped:
         inventory = Inventory(schema_version=1, environment="homelab", components=components)
     except ValidationError as error:
         raise OrchestrateError(f"Mapped inventory is invalid: {error}") from None
-    return Mapped(inventory, _unique(limitations), issues, package_ids)
+    return Mapped(inventory, _unique(limitations), issues, instance_keys)
 
 
 def _bun() -> str:
@@ -437,10 +439,8 @@ def _tail(path: Path) -> str:
 class RunnerSession:
     """One runner process driven by its turn protocol.
 
-    Each runner stdout line is a turn summary; each stdin line is a JSON
-    ``{"text": ...}`` repair message re-prompted to the same in-process agent
-    session. The orchestrator validates between turns and owns repair
-    policy; this class only moves bytes and enforces the process lifetime.
+    Dispatch serialized tool requests until the runner returns a turn
+    summary. Final validation and repair stay outside this loop.
     """
 
     def __init__(self, process, run_dir: Path, deadline: int, log) -> None:
@@ -451,21 +451,34 @@ class RunnerSession:
         self._started = time.time()
         self._closed = False
         self.summary: dict = {}
+        self.journal: Journal | None = None
+        self.archive = run_dir
 
     def _read_turn(self) -> dict:
-        line = self._process.stdout.readline()
-        if not line:
-            self._wait()
-            raise OrchestrateError(f"Runner exited before a turn completed: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
-        try:
-            summary = json.loads(line)
-        except ValueError:
-            raise OrchestrateError("Runner turn line is not valid JSON") from None
+        while True:
+            line = self._process.stdout.readline()
+            if not line:
+                self._wait()
+                raise OrchestrateError(f"Runner exited before a turn completed: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
+            try:
+                summary = json.loads(line)
+            except ValueError:
+                raise OrchestrateError("Runner turn line is not valid JSON") from None
+            if not isinstance(summary, dict) or "method" not in summary:
+                break
+            if self.journal is None:
+                self.journal = Journal(self._run_dir, self.archive, self._started + self._deadline)
+            result = self.journal.call(summary["method"], summary.get("input"))
+            self._process.stdin.write(json.dumps({"result": result}) + "\n")
+            self._process.stdin.flush()
         if not isinstance(summary, dict) or summary.get("ok") is not True:
             detail = summary.get("error") if isinstance(summary, dict) else "invalid turn line"
             raise OrchestrateError(f"Runner turn failed: {_clean(str(detail), 300)}")
         self.summary = summary
         return summary
+
+    def resolutions(self, events_path, inventory):
+        return self.journal.resolutions(events_path, inventory) if self.journal else {}
 
     def repair(self, message: str) -> dict:
         try:
@@ -507,12 +520,13 @@ def run_runner(
     inventory_path: Path,
     run_dir: Path,
     *,
+    events_log: Path,
     standing_path: Path | None = None,
-    triage_path: Path | None = None,
+    facts_path: Path | None = None,
 ) -> RunnerSession:
     deadline = _positive_int(config, "deadline_seconds")
     run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    events_log = Path(inventory_path).parent / "events.jsonl"
+    events_log.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     environment = {
         key: value
         for key, value in os.environ.items()
@@ -546,8 +560,8 @@ def run_runner(
     ]
     if standing_path is not None:
         command += ["--standing", str(standing_path)]
-    if triage_path is not None:
-        command += ["--triage", str(triage_path)]
+    if facts_path is not None:
+        command += ["--facts", str(facts_path)]
     log = (run_dir / "runner.log").open("w", encoding="utf-8")
     try:
         process = subprocess.Popen(
@@ -563,9 +577,10 @@ def run_runner(
         log.close()
         raise OrchestrateError(f"Runner failed to start ({type(error).__name__})") from None
     session = RunnerSession(process, run_dir, deadline, log)
+    session.archive = events_log.parent
     try:
         session.summary = session._read_turn()
-    except OrchestrateError:
+    except Exception:
         try:
             session.close()
         except OrchestrateError:
@@ -578,25 +593,23 @@ def validate_run(
     report_path: Path,
     inventory_path: Path,
     events_path: Path,
-    mandated_queries: list[str] | None = None,
+    *,
+    facts: dict | None = None,
 ) -> Validated:
     try:
         inventory = load_inventory(inventory_path)
-        report = _load_report(Path(report_path))
         events = _load_events(Path(events_path))
         reconstruction = _reconstruct(events, inventory)
+        journal_path = Path(events_path).parent / "review.json"
+        if journal_path.exists():
+            verify_references(_read_json(journal_path, {}), reconstruction.ledger, facts)
+        if facts is not None:
+            record_facts_receipts(reconstruction.ledger, facts)
+        report, finding_lines = _load_candidate(Path(report_path), inventory)
         derived = derive_evidence_ids(report, reconstruction.ledger)
-        missing = missing_mandates(
-            list(mandated_queries or []), reconstruction.successful_queries
-        )
-        if missing:
-            raise OrchestrateError(
-                "Report validation failed: missing mandated news searches: "
-                + ", ".join(missing)
-            )
-        validate_report(report, inventory, reconstruction.ledger)
+        validate_report(report, inventory, reconstruction.ledger, finding_lines=finding_lines)
     except (InventoryError, InputError, KeyError, TypeError, ReportValidationError) as error:
-        raise OrchestrateError(f"Report validation failed: {error}") from None
+        raise OrchestrateError(f"Report validation failed: {error}") from error
     return Validated(
         report=report,
         searches_attempted=reconstruction.attempted,
@@ -616,18 +629,6 @@ def _read_json(path: Path, default):
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as error:
         raise OrchestrateError(f"Invalid state file {path.name}: {error}") from None
-
-
-def _news_queries(config: dict) -> list[str]:
-    value = config.get("news_queries")
-    if not isinstance(value, list) or not value:
-        raise OrchestrateError("news_queries must be a non-empty list")
-    queries: list[str] = []
-    for item in value:
-        if not isinstance(item, str) or not item.strip() or len(item) > 200:
-            raise OrchestrateError("news_queries entries must be short non-empty strings")
-        queries.append(item.strip())
-    return queries
 
 
 def _load_standing(path: Path) -> dict[str, dict]:
@@ -695,11 +696,20 @@ def _canonicalize_standing(
 
 
 def _load_snapshot(path: Path) -> Inventory | None:
+    """Committed inventory baseline; None when absent or epoch changed.
+
+    The snapshot carries the design epoch it was written under. A new
+    epoch means the old component ids describe a different world: no
+    new/changed flags, and the ledger resets - today is the baseline.
+    """
     if not path.exists():
         return None
+    data = _read_json(path, {})
+    if not isinstance(data, dict) or data.get("epoch") != CURRENT_EPOCH:
+        return None
     try:
-        return load_inventory(path)
-    except InventoryError as error:
+        return Inventory.model_validate(data.get("inventory"))
+    except ValidationError as error:
         raise OrchestrateError(f"Inventory snapshot is invalid: {error}") from None
 
 
@@ -707,29 +717,170 @@ def _words_key(value: object) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
 
 
-def _advisory_component_ids(collected: Collected, mapped: Mapped) -> set[str]:
-    inventory_ids = set(mapped.inventory.component_ids())
-    by_package = {
-        (component.name, component.version, component.ecosystem): component.id
-        for component in mapped.inventory.components
+def _change_flags(
+    mapped: Mapped, snapshot: Inventory | None
+) -> tuple[set[str], set[str], bool]:
+    """(new ids, changed ids, baseline present) against the last snapshot.
+
+    An absent baseline is treated as "no flags" rather than "everything is
+    new", so the first run stays bounded. The first successful --notify run
+    commits the baseline.
+    """
+    if snapshot is None:
+        return set(), set(), False
+    old = {
+        component.id: (component.name, component.version, component.ecosystem)
+        for component in snapshot.components
     }
-    found: set[str] = set()
-    for match in collected.checks.get("osv_matches", []):
-        if not isinstance(match, dict):
+    new_ids: set[str] = set()
+    changed_ids: set[str] = set()
+    for component in mapped.inventory.components:
+        if component.id not in old:
+            new_ids.add(component.id)
+        elif old[component.id] != (
+            component.name,
+            component.version,
+            component.ecosystem,
+        ):
+            changed_ids.add(component.id)
+    return new_ids, changed_ids, True
+
+
+def _unchecked_components(mapped: Mapped) -> list[InventoryComponent]:
+    """Components with no structured advisory source.
+
+    Container images and other-ecosystem packages have no advisory database;
+    the running kernel has no per-version distro row either. These rely on
+    news triage, KEV matching, and the verification-recency ledger.
+    """
+    return [
+        component
+        for component in mapped.inventory.components
+        if component.ecosystem not in ("PyPI", "npm", "OS")
+        or component.id == "linux-kernel"
+    ]
+
+
+def _receipt_facts(
+    collected: Collected, mapped: Mapped
+) -> tuple[dict[str, dict], list[dict]]:
+    """Attach every receipt row to its instance.
+
+    Receipt rows and instances come from the same collected inventory, so
+    the (origin, name, version) key joins one-to-one and every advisory
+    lands on the exact instance it affects. A row that joins nothing
+    means the cap dropped the instance or collector and mapper disagree;
+    it is returned as a safety net and surfaces as a run issue, never a
+    silent drop.
+    """
+    checks = collected.checks if isinstance(collected.checks, dict) else {}
+    receipts = checks.get("receipts")
+    if not isinstance(receipts, dict):
+        return {}, []
+    details = receipts.get("advisory_details")
+    details = details if isinstance(details, dict) else {}
+    joined: dict[str, dict] = {}
+    unjoined: list[dict] = []
+    for row in receipts.get("queries", []):
+        if not isinstance(row, dict):
             continue
-        package = (
-            _clean(match.get("name"), 120),
-            _clean(match.get("version"), 80),
-            _clean(match.get("ecosystem"), 40),
-        )
-        raw = _clean(match.get("component"), 120)
-        candidate = (
-            by_package.get(package)
-            or mapped.package_ids.get(raw)
-            or _slug(raw.split(":")[-1])
-        )
-        if candidate in inventory_ids:
-            found.add(candidate)
+        origin = _clean(row.get("origin"), 120)
+        name = _clean(row.get("name"), 120)
+        version = _clean(row.get("version"), 80)
+        if row.get("status") == "upstream":
+            # Third-party build (nodesource, docker, OMV, vendor kernels):
+            # no advisory database speaks for its lineage, so it must never
+            # read as a clean check - the recency ledger covers it instead.
+            component_id = mapped.instance_keys.get((origin, name, version))
+            if component_id is not None:
+                joined[component_id] = {
+                    "status": "unchecked",
+                    "advisories": [],
+                    "error": "",
+                }
+            continue
+        status = "clean" if row.get("status") == "ok" else "error"
+        error = ""
+        if status == "error":
+            error = _clean(row.get("error"), 200) or "receipt query failed"
+        advisories: list[dict] = []
+        if status == "clean":
+            raw = row.get("advisories")
+            if isinstance(raw, list) and raw:
+                status = "affected"
+                for identifier in raw:
+                    identifier = _clean(identifier, 150)
+                    if not identifier:
+                        continue
+                    detail = details.get(identifier)
+                    detail = detail if isinstance(detail, dict) else {}
+                    url = _clean(detail.get("url"), 2000) or (
+                        "https://osv.dev/vulnerability/" + identifier
+                    )
+                    advisories.append(
+                        {
+                            "id": identifier,
+                            "url": url,
+                            "summary": _clean(detail.get("summary"), 400),
+                            "affected_versions": _clean(
+                                detail.get("affected_versions"), 200
+                            )
+                            or "not stated",
+                            "fixed_version": _clean(detail.get("fixed_version"), 120)
+                            or "not stated",
+                        }
+                    )
+        component_id = mapped.instance_keys.get((origin, name, version))
+        if component_id is None:
+            if advisories:
+                unjoined.append(
+                    {
+                        "name": name,
+                        "version": version,
+                        "ecosystem": _clean(row.get("ecosystem"), 40),
+                        "origin": origin,
+                        "advisory_count": len(advisories),
+                        "advisories": [
+                            advisory["id"] for advisory in advisories[:10]
+                        ],
+                    }
+                )
+            continue
+        joined[component_id] = {
+            "status": status,
+            "advisories": advisories,
+            "error": error,
+        }
+    return joined, unjoined
+
+
+def _ledger_components(
+    mapped: Mapped, receipts: dict[str, dict]
+) -> list[InventoryComponent]:
+    """Recency-ledger components.
+
+    Base set: components with no structured advisory source (containers,
+    running kernel). Extended with upstream-build host packages, whose
+    distro receipt is deliberately not trustworthy (collector status
+    "upstream") - they are checked on the recency cadence, not daily.
+    """
+    base = _unchecked_components(mapped)
+    base_ids = {component.id for component in base}
+    upstream_ids = {
+        component_id
+        for component_id, receipt in receipts.items()
+        if receipt["status"] == "unchecked"
+    }
+    return base + [
+        component
+        for component in mapped.inventory.components
+        if component.id in upstream_ids and component.id not in base_ids
+    ]
+
+
+def _kev_facts(collected: Collected, mapped: Mapped) -> dict[str, list[dict]]:
+    """Attribute collected KEV candidates to inventory components (fuzzy)."""
+    attributed: dict[str, list[dict]] = {}
     for candidate in collected.checks.get("kev_candidates", []):
         if not isinstance(candidate, dict):
             continue
@@ -738,98 +889,221 @@ def _advisory_component_ids(collected: Collected, mapped: Mapped) -> set[str]:
             continue
         for component in mapped.inventory.components:
             aliases = {_words_key(component.id), _words_key(component.name)} - {""}
-            if any(
+            if not any(
                 len(alias) >= 4 and (product in alias or alias in product)
                 for alias in aliases
             ):
-                found.add(component.id)
-    return found
+                continue
+            attributed.setdefault(component.id, []).append(
+                {
+                    "cve": _clean(candidate.get("cveID"), 40),
+                    "product": _clean(candidate.get("product"), 120),
+                    "dateAdded": _clean(candidate.get("dateAdded"), 40),
+                    "knownRansomwareCampaignUse": _clean(
+                        candidate.get("knownRansomwareCampaignUse"), 40
+                    ),
+                }
+            )
+    return attributed
 
 
-def _changed_ids(mapped: Mapped, snapshot: Inventory | None) -> tuple[list[str], bool]:
-    # PORT NOTE: an absent baseline is treated as "no change candidates"
-    # rather than "everything is new", so the first manual run stays bounded.
-    # The first successful --notify run commits the baseline.
-    if snapshot is None:
-        return [], False
-    old = {
-        component.id: (component.name, component.version, component.ecosystem)
-        for component in snapshot.components
-    }
-    changed = [
-        component.id
-        for component in mapped.inventory.components
-        if old.get(component.id)
-        != (component.name, component.version, component.ecosystem)
-    ]
-    return changed, True
+def _due_unchecked(
+    unchecked: list[InventoryComponent],
+    verification: dict[str, dict],
+    *,
+    recency_days: int,
+    cap: int,
+) -> tuple[set[str], int]:
+    """Recency-due ledger instances, plus how many the cap deferred.
+
+    An instance with no ledger entry or a changed version is due
+    immediately and never deferred; staleness is capped per run, oldest
+    verification first, so a fleet change cannot explode one run. On an
+    epoch reset the caller passes fresh entries for every instance, so
+    nothing is due from history - a design change can never spike a run.
+    """
+    now_dt = datetime.now(timezone.utc)
+    due: set[str] = set()
+    stale: list[tuple[str, str]] = []
+    for component in unchecked:
+        entry = verification.get(component.id)
+        if entry is None or entry.get("version") != component.version:
+            due.add(component.id)
+            continue
+        last_text = str(entry.get("last_verified", ""))
+        try:
+            last = datetime.fromisoformat(last_text)
+        except ValueError:
+            last = None
+        if last is not None and last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        if last is None or (now_dt - last).days >= recency_days:
+            stale.append((last_text, component.id))
+    stale.sort()
+    added = 0
+    deferred = 0
+    for _, component_id in stale:
+        if added >= cap:
+            deferred += 1
+            continue
+        due.add(component_id)
+        added += 1
+    return due, deferred
 
 
-def build_scope(
-    mapped: Mapped,
-    standing: dict[str, dict],
+def _build_facts(
     collected: Collected,
+    mapped: Mapped,
     snapshot: Inventory | None,
-) -> Scope:
-    order = mapped.inventory.component_ids()
-    inventory_ids = set(order)
-    standing_ids = {
-        item["component_id"]
-        for item in standing.values()
-        if item["component_id"] in inventory_ids
-    }
-    advisory_ids = _advisory_component_ids(collected, mapped)
-    changed_ids, baseline = _changed_ids(mapped, snapshot)
-    selected = standing_ids | advisory_ids | set(changed_ids)
-    anchored = False
-    if not selected:
-        # PORT NOTE: a valid Inventory needs one component. Quiet days keep a
-        # single deterministic anchor instead of emitting an invalid empty
-        # contract inventory.
-        selected = {order[0]}
-        anchored = True
-    components = [
-        component for component in mapped.inventory.components if component.id in selected
-    ]
-    try:
-        inventory = Inventory(
-            schema_version=1,
-            environment=mapped.inventory.environment,
-            components=components,
-        )
-    except ValidationError as error:
-        raise OrchestrateError(f"Daily scope is invalid: {error}") from None
-    return Scope(
-        inventory=inventory,
-        standing_ids=[item for item in order if item in standing_ids],
-        advisory_ids=[item for item in order if item in advisory_ids],
-        changed_ids=[item for item in order if item in set(changed_ids)],
-        baseline=baseline,
-        anchored=anchored,
+    standing_ids: set[str],
+    verification: dict[str, dict],
+    epoch_reset: bool,
+    config: dict,
+) -> tuple[dict, dict]:
+    """Build the runner facts payload; return (payload, notes).
+
+    Receipts are the collector's authoritative affected-version answers,
+    joined per instance. A missing receipt on a receipt-capable instance
+    is an error status - a lost receipt must never read as a clean check.
+    On an epoch reset the ledger restarts from today: nothing is due from
+    history, so a design change can never spike a run. The payload is
+    data, not instructions: the agent decides what to do with it, and the
+    validator judges the report, not the workflow.
+    """
+    new_ids, changed_ids, baseline = _change_flags(mapped, snapshot)
+    receipts, unjoined_receipts = _receipt_facts(collected, mapped)
+    kev = _kev_facts(collected, mapped)
+    unchecked = _ledger_components(mapped, receipts)
+    unchecked_ids = {component.id for component in unchecked}
+    if epoch_reset:
+        # Today is the baseline: every ledger instance counts as verified
+        # now; the weekly rotation restarts from today.
+        now_text = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        verification = {
+            component.id: {
+                "version": component.version,
+                "last_verified": now_text,
+            }
+            for component in unchecked
+        }
+    due, deferred = _due_unchecked(
+        unchecked,
+        verification,
+        recency_days=_positive_int(config, "recency_days"),
+        cap=_positive_int(config, "recency_cap"),
     )
+    raw_by_id: dict[str, dict] = {}
+    for raw in collected.inventory.get("components", []):
+        if isinstance(raw, dict) and isinstance(raw.get("id"), str):
+            raw_by_id[_slug(str(raw["id"]).replace(":", "-"))] = raw
+    components: dict[str, dict] = {}
+    attention: set[str] = set(standing_ids)
+    for component in mapped.inventory.components:
+        entry = {
+            "advisories": [],
+            "receipt_status": "unchecked",
+            "receipt_error": "",
+            "kev": kev.get(component.id, []),
+            "new": component.id in new_ids,
+            "changed": component.id in changed_ids,
+            "due": component.id in due,
+            "image": None,
+            "upstream": None,
+        }
+        raw = raw_by_id.get(component.id)
+        if component.ecosystem == "container" and raw is not None:
+            entry["image"] = _clean(raw.get("image"), 240) or None
+            entry["upstream"] = _clean(raw.get("upstream"), 2000) or None
+        receipt_capable = (
+            component.ecosystem in ("PyPI", "npm", "OS")
+            and component.id != "linux-kernel"
+        )
+        if receipt_capable:
+            receipt = receipts.get(component.id)
+            if receipt is None:
+                entry["receipt_status"] = "error"
+                entry["receipt_error"] = (
+                    "collector receipt unavailable for this instance"
+                )
+            else:
+                entry["receipt_status"] = receipt["status"]
+                entry["advisories"] = receipt["advisories"]
+                entry["receipt_error"] = receipt["error"]
+        components[component.id] = entry
+        if entry["receipt_status"] in ("affected", "error"):
+            attention.add(component.id)
+        if entry["kev"] or component.id in due:
+            attention.add(component.id)
+    payload = {
+        "components": components,
+        "attention": [
+            component_id
+            for component_id in mapped.inventory.component_ids()
+            if component_id in attention
+        ],
+    }
+    notes = {
+        "baseline": baseline,
+        "epoch_reset": epoch_reset,
+        "deferred": deferred,
+        "receipt_components": sum(
+            1
+            for entry in components.values()
+            if entry["receipt_status"] in ("affected", "clean")
+        ),
+        "unjoined_receipts": len(unjoined_receipts),
+        "ledger_ids": sorted(unchecked_ids),
+        "unchecked_count": len(unchecked_ids),
+        "due": sorted(due),
+    }
+    return payload, notes
 
 
-def check_scope(base: Inventory, final: Inventory, mapped: Mapped) -> None:
-    for component in base.components:
-        target = final.get_component(component.id)
-        if target is None:
-            raise OrchestrateError(
-                f"Final scope removed base component {component.id}"
-            )
-        if target.model_dump() != component.model_dump():
-            raise OrchestrateError(
-                f"Final scope rewrote base component {component.id}"
-            )
-    for component in final.components:
-        target = mapped.inventory.get_component(component.id)
-        if target is None:
-            raise OrchestrateError(
-                f"Final scope added unknown component {component.id}"
-            )
-        if target.model_dump() != component.model_dump():
-            raise OrchestrateError(
-                f"Final scope rewrote component {component.id}"
-            )
+def _load_verification(path: Path) -> tuple[dict[str, dict], bool]:
+    """Load the verification ledger; (entries, epoch reset needed).
+
+    The ledger carries the design epoch it was written under. A new epoch
+    means "today is the baseline": the caller counts every ledger instance
+    as verified today, so no history can spike a run.
+    """
+    if not path.exists():
+        return {}, True
+    data = _read_json(path, {})
+    if not isinstance(data, dict):
+        raise OrchestrateError("verification.json is invalid")
+    if data.get("epoch") != CURRENT_EPOCH:
+        return {}, True
+    instances = data.get("instances")
+    if not isinstance(instances, dict) or not instances:
+        return {}, True
+    for key, item in instances.items():
+        if (
+            not isinstance(key, str)
+            or not key
+            or not isinstance(item, dict)
+            or not isinstance(item.get("version"), str)
+            or not isinstance(item.get("last_verified"), str)
+        ):
+            raise OrchestrateError("verification.json is invalid")
+    return instances, False
+
+
+def _write_verification(
+    path: Path, mapped: Mapped, entries: dict[str, dict]
+) -> None:
+    inventory_ids = set(mapped.inventory.component_ids())
+    pruned = {
+        key: {"version": value["version"], "last_verified": value["last_verified"]}
+        for key, value in entries.items()
+        if key in inventory_ids
+    }
+    # Never leave an empty ledger behind: an empty file must keep epoch-reset
+    # semantics instead of reading as "everything never verified".
+    if not pruned:
+        if path.exists():
+            path.unlink()
+        return
+    _atomic_json(path, {"epoch": CURRENT_EPOCH, "instances": pruned})
 
 
 def _load_notified(path: Path) -> dict[str, str]:
@@ -853,25 +1127,6 @@ def _load_issue_keys(path: Path) -> set[str]:
     if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
         raise OrchestrateError("coverage_notified.json is invalid")
     return set(data)
-
-
-def _atomic_text(path: Path, text: str) -> None:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, delete=False
-        ) as output:
-            temporary = output.name
-            output.write(text)
-        os.replace(temporary, path)
-    finally:
-        if temporary and os.path.exists(temporary):
-            os.unlink(temporary)
-
-
-def _atomic_json(path: Path, data) -> None:
-    _atomic_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def _finding_key(finding) -> str:
@@ -902,6 +1157,87 @@ def _installed_version(mapped: Mapped, component_id: str) -> str:
     if component is None:
         return "not stated"
     return _clean(component.version, 120) or "not stated"
+
+
+def _review_signatures(inventory: Inventory, facts: dict) -> dict[str, str]:
+    """Compare actual evidence, excluding scheduling flags and receipt order."""
+    signatures = {}
+    for component in inventory.components:
+        entry = facts["components"][component.id]
+        if entry["receipt_status"] not in {"affected", "unchecked", "clean"}:
+            continue
+        evidence = [
+            component.model_dump(),
+            entry["receipt_status"],
+            entry.get("image"),
+            entry.get("upstream"),
+        ]
+        for field in ("advisories", "kev"):
+            evidence.append(
+                sorted(json.dumps(row, sort_keys=True) for row in entry[field])
+            )
+        signatures[component.id] = hashlib.sha256(
+            json.dumps(evidence, sort_keys=True).encode()
+        ).hexdigest()
+    return signatures
+
+
+def _restore_signatures(state: Path, standing: dict) -> None:
+    """Bootstrap old snapshots only from the report that actually checked them."""
+    pending = {}
+    for item in standing.values():
+        if "review_signature" not in item:
+            pending.setdefault(item["last_checked"], []).append(item)
+    if not pending:
+        return
+    for path in sorted((state / "reports").glob("*.json"), reverse=True):
+        if not REPORT_STAMP.fullmatch(path.name):
+            continue
+        try:
+            checked = _read_json(path, {})["checked_at"]
+            if checked not in pending:
+                continue
+            root = state / "runs" / path.stem
+            signatures = _review_signatures(
+                load_inventory(root / "inventory.json"),
+                _read_json(root / "facts.json", {}),
+            )
+        except (InventoryError, OrchestrateError, KeyError, TypeError, AttributeError):
+            continue  # Missing history means a fresh review.
+        for item in pending.pop(checked):
+            item["review_signature"] = signatures.get(item["component_id"])
+        if not pending:
+            break
+
+
+def _review_scope(inventory: Inventory, facts: dict, standing: dict, signatures: dict):
+    """Only skip an instance when all its open findings have unchanged evidence."""
+    skip = {item["component_id"] for item in standing.values()}
+    for item in standing.values():
+        cid = item["component_id"]
+        entry = facts["components"].get(cid)
+        if (
+            not entry
+            or entry["new"]
+            or entry["changed"]
+            or entry["due"]
+            or not signatures.get(cid)
+            or item.get("review_signature") != signatures[cid]
+            or item["installed_version"] in {"unknown", "not stated"}
+            or inventory.get_component(cid).version != item["installed_version"]
+        ):
+            skip.discard(cid)
+    components = dict(facts["components"])
+    for cid in skip:
+        components[cid] = dict(
+            components[cid], receipt_status="carried", advisories=[], kev=[]
+        )
+    scoped = dict(
+        facts,
+        components=components,
+        attention=[cid for cid in facts["attention"] if cid not in skip],
+    )
+    return scoped, skip
 
 
 def _standing_snapshot(
@@ -996,8 +1332,8 @@ def _reconcile_standing(
     absorbed: dict[int, list[str]],
     mapped: Mapped,
     checked_at: str,
-    final_ids: set[str],
-    searched_ids: set[str],
+    inventory_ids: set[str],
+    resolutions: dict[str, str],
 ) -> tuple[dict[str, dict], list[dict]]:
     next_items: dict[str, dict] = {}
     for index, finding in enumerate(findings):
@@ -1025,14 +1361,12 @@ def _reconcile_standing(
         if key in handled or key in next_items:
             continue
         component_id = item["component_id"]
-        if component_id in final_ids and component_id in searched_ids:
+        # Journal.resolutions already verified the cited search or fetch for this item.
+        if component_id in inventory_ids and key in resolutions:
             resolved.append(
                 {
                     **item,
-                    "resolution": (
-                        f"Successful re-check of {component_id} reported no matching "
-                        "finding in this run."
-                    ),
+                    "resolution": resolutions[key],
                     "resolved_at": checked_at,
                 }
             )
@@ -1120,25 +1454,28 @@ def _archive_finding(finding, mapped: Mapped) -> dict:
     )
 
 
+def _archive_standing(item: dict) -> dict:
+    return _dashboard_finding(
+        component_id=item["component_id"],
+        title=item["title"],
+        severity=item["severity"],
+        status=item["status"],
+        impact=item.get("impact") or "Previously reported finding.",
+        recommendation=item.get("recommendation")
+        or "Verify remediation independently.",
+        sources=item.get("sources", []),
+        advisory=item.get("advisory"),
+        installed_version=item.get("installed_version"),
+        affected_versions=item.get("affected_versions"),
+        fixed_version=item.get("fixed_version"),
+        exploited=item.get("exploited"),
+        confidence=item.get("confidence"),
+    )
+
+
 def _archive_resolved(item: dict) -> dict:
     return {
-        **_dashboard_finding(
-            component_id=item["component_id"],
-            title=item["title"],
-            severity=item["severity"],
-            status=item["status"],
-            impact=item.get("impact")
-            or "Previously reported finding; the successful re-check found no match.",
-            recommendation=item.get("recommendation")
-            or "No action from this run; verify remediation independently.",
-            sources=item.get("sources", []),
-            advisory=item.get("advisory"),
-            installed_version=item.get("installed_version"),
-            affected_versions=item.get("affected_versions"),
-            fixed_version=item.get("fixed_version"),
-            exploited=item.get("exploited"),
-            confidence=item.get("confidence"),
-        ),
+        **_archive_standing(item),
         "resolution": item["resolution"],
         "resolved_at": item["resolved_at"],
     }
@@ -1258,10 +1595,56 @@ def _notification_body(
 
 def _copy_runner_artifacts(run_dir: Path, staging: Path) -> None:
     run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name in ("report.json", "events.jsonl", "runner.log", "scope.json"):
+    # events.jsonl is written straight into the state run dir by the runner
+    # (--events-log); copying it onto itself would raise SameFileError.
+    for name in (RESEARCH_FILE, "runner.log"):
         source = staging / name
         if source.exists():
             shutil.copy2(source, run_dir / name)
+
+
+def _research_repair_message(error: OrchestrateError, research_path: Path, facts: dict) -> str:
+    detail = str(error).removeprefix("Report validation failed: ")
+    message = (
+        f"Your research submission was rejected: {detail}\n"
+        f"Correct only the affected records in {RESEARCH_FILE}. "
+        "Read only the cited lines if needed, or add records for missing coverage. "
+        "Preserve the other lines and keep one JSON object per line."
+    )
+    line_numbers = list(dict.fromkeys(re.findall(r"\bresearch line (\d+)\b", detail)))[:3]
+    if not line_numbers:
+        return message
+
+    lines = research_path.read_text(encoding="utf-8", errors="replace").split("\n")
+    receipts: dict[str, list[str]] = {}
+    excerpts = []
+    for number in line_numbers:
+        index = int(number) - 1
+        if 0 <= index < len(lines):
+            line = lines[index]
+            excerpt = json.dumps(line[:1200], ensure_ascii=False)
+            suffix = " (truncated)" if len(line) > 1200 else ""
+            excerpts.append(f"Line {number}: {excerpt}{suffix}")
+            try:
+                record = json.loads(line)
+            except ValueError:
+                record = None
+            component_id = record.get("component_id") if isinstance(record, dict) else None
+            if isinstance(component_id, str) and component_id not in receipts:
+                component = facts.get("components", {}).get(component_id) or {}
+                urls: list[str] = []
+                for advisory in component.get("advisories") or []:
+                    url = advisory.get("url") if isinstance(advisory, dict) else None
+                    if isinstance(url, str) and url not in urls:
+                        urls.append(url)
+                receipts[component_id] = urls[:6]
+    receipt_lines = [
+        f"Receipt URLs for {component_id} (copy verbatim, never construct URLs): "
+        f"{json.dumps(urls)}"
+        for component_id, urls in receipts.items()
+        if urls
+    ]
+    return "\n".join([message, *excerpts, *receipt_lines])
 
 
 def _archive(
@@ -1269,8 +1652,7 @@ def _archive(
     collected: Collected,
     mapped: Mapped,
     validated: Validated,
-    scope: Scope,
-    final_scope: Inventory,
+    coverage: dict,
     runner_summary: dict,
     alerts: list,
     resolved: list[dict],
@@ -1351,7 +1733,7 @@ def _archive(
         "assessment": report.assessment,
         "summary": report.summary,
         "checked_components": list(report.checked_component_ids),
-        "limitations": _unique(limitations),
+        "limitations": _unique([*limitations, *report.limitations]),
         "findings": [_archive_finding(finding, mapped) for finding in report.findings],
         "searches": searches,
         "usage": usage,
@@ -1378,20 +1760,13 @@ def _archive(
             "elapsed_ms": runner_summary.get("elapsed_ms"),
             "session": runner_summary.get("session"),
         },
-        "scope": {
-            "base_component_ids": scope.inventory.component_ids(),
-            "final_component_ids": final_scope.component_ids(),
-            "added_component_ids": [
-                component_id
-                for component_id in final_scope.component_ids()
-                if component_id not in set(scope.inventory.component_ids())
-            ],
-            "standing_component_ids": scope.standing_ids,
-            "advisory_component_ids": scope.advisory_ids,
-            "changed_component_ids": scope.changed_ids,
-            "baseline": scope.baseline,
-            "anchored": scope.anchored,
-            "full_component_count": len(mapped.inventory.components),
+        "coverage": {
+            "receipt_components": coverage["receipt_components"],
+            "unchecked_components": coverage["unchecked_components"],
+            "attention": coverage["attention"],
+            "due_components": coverage["due_components"],
+            "receipt_status": coverage["receipt_status"],
+            "full_component_count": coverage["full_component_count"],
         },
         "alerts": [
             {
@@ -1425,6 +1800,31 @@ def _md_url(value: object) -> str:
     return ""
 
 
+def _standing_summary(archive: dict, open_count: int, unresolved: int) -> str:
+    """Publish reconciled outcomes. The original model summary stays in run/report.json."""
+    resolved = archive.get("resolved_findings", [])
+    alerts = archive["alerts"]
+    parts = [
+        f"{len(alerts)} new or changed, {len(resolved)} resolved, {open_count} still open."
+    ]
+    if unresolved:
+        parts.append(f"Open findings awaiting verification: {unresolved}.")
+    if resolved:
+        labels = [
+            f"{item['component']} ({_md(item['advisory'], 80)})"
+            for item in resolved[:5]
+        ]
+        parts.append("Verified fixes or exclusions for " + ", ".join(labels) + ".")
+    priorities = ("act_now", "update_soon", "monitor")
+    ranked = sorted(
+        alerts,
+        key=lambda a: priorities.index(_dashboard_priority(a["severity"], a["status"])),
+    )
+    for alert in ranked[:3]:
+        parts.append(f"{alert['component_id']} — {_md(alert['title'], 180)}")
+    return "\n".join(parts)
+
+
 def _markdown(archive: dict) -> str:
     findings = archive["findings"]
     ordered = sorted(
@@ -1449,7 +1849,7 @@ def _markdown(archive: dict) -> str:
         f"## Findings ({len(findings)})",
     ]
     if not ordered:
-        lines.append("No actionable findings reported; this is not an all-clear.")
+        lines.append("No new actionable findings reported. See limitations for outstanding checks.")
     for finding in ordered:
         sources = [_md_url(url) for url in finding["sources"]]
         lines += [
@@ -1482,20 +1882,22 @@ def _markdown(archive: dict) -> str:
                 "",
                 f"### {_md(finding['component'], 80)} — {_md(finding['title'], 200)}",
                 "",
-                "Resolution: " + _md(finding["resolution"], 500),
+                "Resolution: " + _md(finding["resolution"], 1000),
                 "",
                 "Resolved at: " + _md(finding["resolved_at"], 40),
             ]
 
-    scope = archive["scope"]
+    coverage = archive["coverage"]
     lines += [
         "",
         "## Coverage",
         "",
-        f"Checked components: {len(archive['checked_components'])}; "
-        f"daily scope: {len(scope['base_component_ids'])}; "
-        f"final scope: {len(scope['final_component_ids'])}; "
-        f"inventory components: {scope['full_component_count']}.",
+        f"Agent-searched components: {len(archive['checked_components'])}; "
+        f"advisory receipts: {coverage['receipt_components']}; "
+        f"no structured advisory source: {coverage['unchecked_components']}; "
+        f"inventory components: {coverage['full_component_count']}.",
+        f"Attention this run: {len(coverage['attention'])} "
+        f"instance(s); recency-due: {len(coverage['due_components'])}.",
         f"Search attempts: {archive['evidence']['searches_attempted']}; "
         f"successful: {archive['evidence']['searches_successful']}; "
         f"evidence entries: {archive['evidence']['evidence_entries']}; "
@@ -1505,12 +1907,12 @@ def _markdown(archive: dict) -> str:
     if archive["checked_components"]:
         lines += [
             "",
-            "Checked: " + ", ".join(archive["checked_components"]),
+            "Agent-searched: " + ", ".join(archive["checked_components"]),
         ]
-    if scope["added_component_ids"]:
+    if coverage["attention"]:
         lines += [
             "",
-            "Added by news triage: " + ", ".join(scope["added_component_ids"]),
+            "Attention: " + ", ".join(coverage["attention"]),
         ]
 
     osv = archive["advisory_checks"]
@@ -1606,6 +2008,59 @@ def _stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
 
 
+def review_run(config, staging, run_dir, facts, standing, runner, validator):
+    """Run the same evidence checks in isolated evaluation and production."""
+    inventory = run_dir / "inventory.json"
+    events = run_dir / "events.jsonl"
+    staged_facts = json.loads(json.dumps(facts))
+    staged_standing = [dict(item) for item in standing]
+    for item in staged_standing:
+        item.pop("review_signature", None)
+    annotate(staged_facts, staged_standing)
+    _atomic_json(staging / "facts.json", staged_facts)
+    _atomic_json(staging / "standing.json", staged_standing)
+    shutil.copyfile(inventory, staging / "inventory.json")
+    try:
+        session = runner(
+            config,
+            staging / "inventory.json",
+            staging,
+            events_log=events,
+            standing_path=staging / "standing.json",
+            facts_path=staging / "facts.json",
+        )
+        try:
+            summary = session.summary
+            for attempt in range(MAX_REPAIR_ROUNDS + 1):
+                _copy_runner_artifacts(run_dir, staging)
+                try:
+                    validated = validator(
+                        run_dir / RESEARCH_FILE, inventory, events, facts=facts
+                    )
+                    break
+                except OrchestrateError as error:
+                    if attempt == MAX_REPAIR_ROUNDS or not isinstance(
+                        error.__cause__, (ReportInputError, ReportValidationError)
+                    ):
+                        raise
+                    message = (
+                        f"Review rejected: {error}. Use review_status, correct records with tools and finish_review."
+                        if getattr(session, "journal", None)
+                        else _research_repair_message(error, run_dir / RESEARCH_FILE, facts)
+                    )
+                    summary = session.repair(message)
+        finally:
+            session.close()
+    finally:
+        _copy_runner_artifacts(run_dir, staging)
+    resolutions = (
+        session.resolutions(events, load_inventory(inventory))
+        if hasattr(session, "resolutions") else {}
+    )
+    _atomic_json(run_dir / "report.json", validated.report.model_dump(mode="json"))
+    return validated, summary, resolutions, attempt
+
+
 def run(
     config: dict,
     send_notifications: bool = False,
@@ -1630,7 +2085,6 @@ def run(
         stamp = _stamp()
         collected = collect(collector, config)
         mapped = map_inventory(collected, config)
-        news_queries = _news_queries(config)
         run_dir = state / "runs" / stamp
         run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         inventory_path = run_dir / "inventory.json"
@@ -1642,92 +2096,64 @@ def run(
         stored_standing, standing_key_map, standing_survivors = (
             _canonicalize_standing(_load_standing(standing_path))
         )
-        scope = build_scope(mapped, stored_standing, collected, snapshot)
-        _atomic_json(
-            run_dir / "base_scope.json", scope.inventory.model_dump(mode="json")
-        )
+        standing_ids = {
+            item["component_id"]
+            for item in stored_standing.values()
+            if item["component_id"] in set(mapped.inventory.component_ids())
+        }
 
-        # PORT NOTE: the runner's edit permission is workspace-relative
-        # (runner/.state/**), so the agent can only write report.json and the
-        # scope file inside the runner tree. Both are copied to the state run;
-        # the events log and full mapped inventory live in state.
+        verification_path = state / "verification.json"
+        verification, epoch_reset = _load_verification(verification_path)
+        facts, facts_notes = _build_facts(
+            collected,
+            mapped,
+            snapshot,
+            standing_ids,
+            verification,
+            epoch_reset,
+            config,
+        )
+        _restore_signatures(state, stored_standing)
+        signatures = _review_signatures(mapped.inventory, facts)
+        scoped, skipped = _review_scope(mapped.inventory, facts, stored_standing, signatures)
+        pending = [
+            item for item in stored_standing.values() if item["component_id"] not in skipped
+        ]
+        if skipped:
+            _atomic_json(run_dir / "collected-facts.json", facts)
+        _atomic_json(run_dir / "facts.json", scoped)
+        if epoch_reset and send_notifications:
+            # Seed the ledger at the new epoch before the runner starts: a
+            # failed live run must not re-reset with a later date and lose
+            # today's baseline. Manual runs never write state.
+            now_text = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            for component_id in facts_notes["ledger_ids"]:
+                component = mapped.inventory.get_component(component_id)
+                if component is None:
+                    continue
+                verification[component_id] = {
+                    "version": component.version,
+                    "last_verified": now_text,
+                }
+            _write_verification(verification_path, mapped, verification)
+
+        # Stage the inputs for the runner's per-file permissions; the state
+        # run dir keeps the archive copies.
+        # The events log stays in state for the orchestrator.
         staging = RUNNER_DIR / ".state" / "runs" / stamp
         staging.mkdir(mode=0o700, parents=True, exist_ok=True)
-        scope_path = staging / "scope.json"
-        _atomic_json(scope_path, scope.inventory.model_dump(mode="json"))
-        standing_input_path = staging / "standing.json"
-        _atomic_json(standing_input_path, list(stored_standing.values()))
-        triage_path = staging / "triage.json"
-        _atomic_json(
-            triage_path,
-            {
-                "components": [
-                    component.model_dump(mode="json")
-                    for component in mapped.inventory.components
-                ],
-                "news_queries": news_queries,
-            },
-        )
-        session = runner(
-            config,
-            scope_path,
-            staging,
-            standing_path=standing_input_path,
-            triage_path=triage_path,
-        )
         try:
-            summary = session.summary
-            repairs = 0
-            while True:
-                _copy_runner_artifacts(run_dir, staging)
-                final_path = run_dir / "scope.json"
-                try:
-                    final_scope = load_inventory(final_path)
-                except InventoryError as error:
-                    raise OrchestrateError(f"Final scope is invalid: {error}") from None
-                # Scope containment is terminal, not repairable: a report
-                # rejection is a clerical miss, an escaped scope is the agent
-                # leaving its box.
-                check_scope(scope.inventory, final_scope, mapped)
-                try:
-                    validated = validator(
-                        run_dir / "report.json",
-                        final_path,
-                        run_dir / "events.jsonl",
-                        mandated_queries=news_queries,
-                    )
-                    break
-                except OrchestrateError as error:
-                    # A rejected report is mechanical: the runner session
-                    # holds the research context, so send the exact errors
-                    # back over the turn protocol instead of discarding the
-                    # run. The gate stays binary - only a fully revalidated
-                    # report publishes.
-                    if repairs >= MAX_REPAIR_ROUNDS:
-                        raise
-                    repairs += 1
-                    summary = session.repair(
-                        "Your report was rejected: "
-                        + str(error).removeprefix("Report validation failed: ")
-                        + " Correct it from your search and rewrite report.json"
-                        " at the same path."
-                    )
+            validated, summary, resolutions, repairs = review_run(
+                config, staging, run_dir, scoped, pending, runner, validator
+            )
         finally:
-            session.close()
-            _copy_runner_artifacts(run_dir, staging)
             shutil.rmtree(staging, ignore_errors=True)
         checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         limitations = list(mapped.limitations)
-        if not scope.baseline:
+        if not facts_notes["baseline"]:
             limitations.append(
-                "No committed inventory baseline; new/changed-component scope "
-                "was unavailable this run."
-            )
-        if scope.anchored:
-            limitations.append(
-                "No standing, advisory, or inventory-change scope; anchored on "
-                + scope.inventory.component_ids()[0]
-                + "."
+                "No committed inventory baseline (first run of a design "
+                "epoch); new/changed flags were unavailable this run."
             )
         if collected.dependabot_gap:
             limitations.append(
@@ -1736,21 +2162,36 @@ def run(
                     _remote_aliases(collected.inventory),
                 )
             )
-        final_ids = final_scope.component_ids()
-        if len(final_ids) < len(mapped.inventory.components):
+        if facts_notes["epoch_reset"]:
             limitations.append(
-                f"Daily scope covered {len(final_ids)} of "
-                f"{len(mapped.inventory.components)} inventory components; "
-                "components outside the final scope were not researched this run."
+                "State epoch reset this run (design change): today is the "
+                "baseline - no new/changed history, and the weekly "
+                "rotation counts from today."
             )
-        unchecked_scope = sorted(
-            set(final_ids) - set(validated.report.checked_component_ids)
+        if facts_notes["deferred"]:
+            limitations.append(
+                f"{facts_notes['deferred']} ledger instances are due for "
+                "research but deferred by the per-run recency cap; they "
+                "return on the rotation as the cap recycles over the "
+                "following runs."
+            )
+        if facts_notes["unjoined_receipts"]:
+            # By construction every receipt row joins an instance; a
+            # non-empty count means the cap dropped an instance or the
+            # collector and mapper disagree - disclosed, never silent.
+            limitations.append(
+                f"{facts_notes['unjoined_receipts']} collector receipt rows "
+                "carrying advisories have no inventory instance "
+                "(component cap or collector/mapper disagreement)"
+            )
+        limitations.append(
+            f"Advisory receipts cover {facts_notes['receipt_components']} of "
+            f"{len(mapped.inventory.components)} inventory instances; "
+            f"{facts_notes['unchecked_count']} instances have no structured "
+            "advisory source or an upstream build outside the distro "
+            "archive, and rely on news triage, KEV matching, and recency "
+            "checks."
         )
-        if unchecked_scope:
-            limitations.append(
-                "Scope components not successfully checked: "
-                + ", ".join(unchecked_scope)
-            )
         orphaned = sorted(
             {
                 item["component_id"]
@@ -1809,9 +2250,22 @@ def run(
             absorbed,
             mapped,
             checked_at,
-            set(final_ids),
-            set(validated.searched_component_ids),
+            set(mapped.inventory.component_ids()),
+            resolutions,
         )
+        carried = set(stored_standing).intersection(standing_next) - set(matches.values())
+        for finding in validated.report.findings:
+            standing_next[_finding_key(finding)]["review_signature"] = signatures.get(finding.component_id)
+        unchanged = [
+            stored_standing[key]
+            for key in sorted(carried)
+            if stored_standing[key]["component_id"] in skipped
+        ]
+        unresolved = len(carried) - len(unchanged)
+        if unresolved:
+            limitations.append(
+                f"{unresolved} prior findings remain open without a verified disposition."
+            )
 
         delivered_path = state / "dependabot.json"
         delivered = _load_branches(delivered_path)
@@ -1839,13 +2293,23 @@ def run(
             "new_coverage_issues": len(new_issue_labels),
             "urgent": _urgent(alerts),
         }
+        coverage = {
+            "receipt_components": facts_notes["receipt_components"],
+            "unchecked_components": facts_notes["unchecked_count"],
+            "attention": list(scoped["attention"]),
+            "due_components": facts_notes["due"],
+            "receipt_status": {
+                component_id: entry["receipt_status"]
+                for component_id, entry in facts["components"].items()
+            },
+            "full_component_count": len(mapped.inventory.components),
+        }
         archive = _archive(
             checked_at,
             collected,
             mapped,
             validated,
-            scope,
-            final_scope,
+            coverage,
             summary,
             alerts,
             resolved,
@@ -1853,6 +2317,18 @@ def run(
             notification,
             limitations,
         )
+        if stored_standing:
+            archive["summary"] = _standing_summary(archive, len(standing_next), unresolved)
+            if unresolved and archive["assessment"] == "no_actionable_findings" and not unchanged:
+                archive["assessment"] = "inconclusive"
+        if unchanged:
+            if archive["assessment"] == "no_actionable_findings":
+                archive["assessment"] = "actionable_findings"
+            for item in unchanged:
+                prior = _archive_standing(item)
+                prior["last_checked"] = item["last_checked"]
+                prior["reason"] = f"Carried forward from {item['last_checked']}. " + prior["reason"]
+                archive["findings"].append(prior)
         reports = state / "reports"
         reports.mkdir(mode=0o700, parents=True, exist_ok=True)
         _atomic_json(reports / (stamp + ".json"), archive)
@@ -1886,6 +2362,9 @@ def run(
                 _finding_key(finding): _fingerprint(finding)
                 for finding in validated.report.findings
             }
+            for key in carried:
+                if key in stored_notified:
+                    delivered_notified[key] = stored_notified[key]
             _atomic_json(notified_path, delivered_notified)
             _atomic_json(
                 delivered_path,
@@ -1899,7 +2378,31 @@ def run(
                 coverage_path, sorted(issue_by_key)[:COVERAGE_ISSUE_LIMIT]
             )
             _atomic_json(standing_path, standing_next)
-            _atomic_json(snapshot_path, mapped.inventory.model_dump(mode="json"))
+            _atomic_json(
+                snapshot_path,
+                {
+                    "epoch": CURRENT_EPOCH,
+                    "inventory": mapped.inventory.model_dump(mode="json"),
+                },
+            )
+            verification_next = dict(verification)
+            # Evidence over self-report: only components with a successful,
+            # attributed search advance the rotation - checked_component_ids
+            # alone is the agent's claim about its own workflow.
+            searched = set(validated.searched_component_ids)
+            for component_id in (
+                set(validated.report.checked_component_ids) & searched
+            ):
+                component = mapped.inventory.get_component(component_id)
+                if component is None or component.id not in set(
+                    facts_notes["ledger_ids"]
+                ):
+                    continue
+                verification_next[component_id] = {
+                    "version": component.version,
+                    "last_verified": checked_at,
+                }
+            _write_verification(verification_path, mapped, verification_next)
 
         cutoff = time.time() - int(config["retention_days"]) * 86400
         for path in reports.iterdir():
@@ -1920,10 +2423,11 @@ def run(
         )
         print(f"Report: {reports / (stamp + '.md')}")
         print(
-            f"Findings: {len(validated.report.findings)}; "
+            f"Findings: {len(archive['findings'])}; carried: {len(unchanged)}; "
             f"standing: {len(standing_next)}; resolved: {len(resolved)}; "
             f"new/changed alerts: {len(alerts)}; "
-            f"scope: {len(final_ids)}/{len(mapped.inventory.components)}; "
+            f"research: {len(scoped['attention'])}; "
+            f"receipts: {facts_notes['receipt_components']}/{len(mapped.inventory.components)}; "
             f"source errors: {len(collected.checks.get('errors', []))}; "
             f"Dependabot new: {len(new_branches)}; "
             f"repair rounds: {repairs}; "

@@ -285,6 +285,117 @@ BRANCHES = [{"branch": "dependabot/docker_compose/paperless/library/postgres-18"
             {"branch": "dependabot/docker_compose/engram/postgres-18-alpine", "opened": "2026-10-25", "tip": "17aaa369"}]
 
 
+class ReceiptRowTests(unittest.TestCase):
+    def test_distro_build_markers(self):
+        """Only genuine distro-archive builds get distro receipts."""
+
+        ubuntu = "Ubuntu:24.04"
+        self.assertTrue(watch._distro_build(ubuntu, "3.0.13-0ubuntu3.17"))
+        self.assertTrue(watch._distro_build(ubuntu, "1:9.6p1-3ubuntu13.20"))
+        self.assertTrue(watch._distro_build(ubuntu, "1.1.0-2ubuntu0.1"))
+        self.assertTrue(watch._distro_build("Debian:13", "8.14.1-2+deb13u7"))
+        self.assertTrue(watch._distro_build("Debian:13", "8.4.28-1~deb13u1"))
+        # Third-party builds never carry the distro revision marker.
+        self.assertFalse(watch._distro_build(ubuntu, "26.14.0-1nodesource1"))
+        self.assertFalse(watch._distro_build(ubuntu, "5:29.10.1-1~ubuntu.24.04~noble"))
+        self.assertFalse(watch._distro_build(ubuntu, "2.4.2-4~ubuntu.24.04~noble"))
+        self.assertFalse(watch._distro_build(ubuntu, "1.104.7"))
+        self.assertFalse(watch._distro_build(ubuntu, "7.2.15-76070215.202611011338~24.04~3bf1542"))
+        self.assertFalse(watch._distro_build("Debian:13", "1.104.7"))
+
+    def test_pop_os_maps_to_ubuntu_ecosystem(self):
+        self.assertEqual(watch.distro_ecosystem("pop", "24.04"), "Ubuntu:24.04")
+        self.assertEqual(watch.distro_ecosystem("debian", "13"), "Debian:13")
+        self.assertIsNone(watch.distro_ecosystem("arch", "rolling"))
+
+    def test_host_receipts_query_by_source_and_skip_upstream_builds(self):
+        data = inventory()
+        data["host"] = {
+            "alias": "main",
+            "distribution": "ubuntu",
+            "release": "24.04",
+            "packages": [
+                {"name": "libssl3t64:amd64", "version": "3.0.13-0ubuntu3.17", "source": "openssl"},
+                {"name": "libssl3t64:i386", "version": "3.0.13-0ubuntu3.17", "source": "openssl"},
+                {"name": "nodejs:amd64", "version": "26.14.0-1nodesource1", "source": "nodejs"},
+                {"name": "docker-ce:amd64", "version": "5:29.10.1-1~ubuntu.24.04~noble", "source": "docker-ce"},
+            ],
+        }
+        requests = []
+
+        def fake(url, payload=None, retry=False):
+            if url == watch.OSV:
+                requests.append(payload)
+                return {"results": [{"vulns": []}] * len(payload["queries"])}
+            return {"vulnerabilities": [], "catalogVersion": "test"}
+
+        with patch.object(watch, "request_json", side_effect=fake):
+            checks = watch.advisory_checks(data)
+        # One query per distinct package: the i386 row dedupes against amd64.
+        self.assertEqual(len(requests[0]["queries"]), 1)
+        # OSV distro data is source-indexed: the query uses the dpkg source
+        # name with the binary version.
+        self.assertEqual(requests[0]["queries"][0]["package"]["name"], "openssl")
+        self.assertEqual(requests[0]["queries"][0]["version"], "3.0.13-0ubuntu3.17")
+        # Upstream builds are routine skips, never errors and never clean.
+        self.assertEqual(checks["errors"], [])
+        statuses = {row["name"]: row["status"] for row in checks["receipts"]["queries"]}
+        self.assertEqual(statuses["libssl3t64"], "ok")
+        self.assertEqual(statuses["nodejs"], "upstream")
+        self.assertEqual(statuses["docker-ce"], "upstream")
+        upstream = [r for r in checks["receipts"]["queries"] if r["status"] == "upstream"]
+        self.assertTrue(all("note" in r for r in upstream))
+        # The receipt keeps the binary name for orchestrator joins and
+        # records the queried source name.
+        joined = [r for r in checks["receipts"]["queries"] if r["status"] == "ok"][0]
+        self.assertEqual(joined["name"], "libssl3t64")
+        self.assertEqual(joined["queried"], "openssl")
+
+    def test_unknown_distro_hosts_fall_back_to_error(self):
+        data = inventory()
+        data["host"] = {
+            "alias": "exotic",
+            "distribution": "arch",
+            "release": "rolling",
+            "packages": [{"name": "openssl", "version": "3.5.1", "source": "openssl"}],
+        }
+        with patch.object(watch, "request_json", side_effect=[{"vulnerabilities": [], "catalogVersion": "test"}]):
+            checks = watch.advisory_checks(data)
+        self.assertTrue(checks["errors"])
+        row = checks["receipts"]["queries"][0]
+        self.assertEqual(row["status"], "error")
+        self.assertIn("ecosystem unknown", row["error"])
+
+    def test_detail_fetches_interleave_across_components(self):
+        data = inventory()
+        data["packages"] = [
+            {"component": "app", "ecosystem": "PyPI", "name": "alpha", "version": "1.0.0"},
+            {"component": "worker", "ecosystem": "PyPI", "name": "beta", "version": "2.0.0"},
+        ]
+        first = [{"vulns": [{"id": f"GHSA-aaaa-000{i}"} for i in range(3)]}]
+        second = [{"vulns": [{"id": "GHSA-bbbb-0001"}]}]
+
+        def fake(url, payload=None, retry=False):
+            if url == watch.OSV:
+                return {"results": first + second}
+            return {"vulnerabilities": [], "catalogVersion": "test"}
+
+        fetched = []
+
+        def detail(identifier):
+            fetched.append(identifier)
+            return {"url": "https://osv.dev/vulnerability/" + identifier, "fetched": True}
+
+        with patch.object(watch, "request_json", side_effect=fake), \
+             patch.object(watch, "_advisory_detail", side_effect=detail), \
+             patch.object(watch, "RECEIPT_DETAIL_CAP", 2):
+            checks = watch.advisory_checks(data)
+        # Round-robin: the single advisory of the second component must not
+        # be starved by the three advisories of the first.
+        self.assertEqual(fetched, ["GHSA-aaaa-0000", "GHSA-bbbb-0001"])
+        self.assertEqual(len(checks["receipts"]["advisory_details"]), 4)
+
+
 class DependabotBranchTests(unittest.TestCase):
     def test_fetch_scopes_the_refspec_and_normalizes_entries(self):
         with patch.object(watch, "command", side_effect=[None, BRANCH_LISTING]) as git:
