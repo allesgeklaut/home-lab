@@ -193,3 +193,26 @@ services:
 
     # No memory limit and the image's own healthcheck, for the same reasons as
     # the Qwen tenant above.
+
+  # Third model; isolated preset, shared model store. Start through LiteLLM.
+  strata-nano:
+    image: ghcr.io/niko1221/strata:${STRATA_NANO_IMAGE_TAG:-0.2.36-rocm-gfx120x}
+    container_name: strata-nano
+    restart: "no"
+    devices: [/dev/kfd, /dev/dri]
+    group_add: ["992", "44"]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "${STRATA_HOST_IP}:${STRATA_NANO_PORT:-8093}:8080"
+      - "127.0.0.1:${STRATA_NANO_PORT:-8093}:8080"
+    env_file:
+      - /opt/stacks/strata/.env-nano
+      - /opt/secrets/strata.env
+    environment:
+      - TZ=${TZ:-Europe/Vienna}
+    ulimits:
+      memlock: -1
+    shm_size: 2g
+    stop_grace_period: 2m
+    volumes:
+      - /opt/stacks/strata/data:/data

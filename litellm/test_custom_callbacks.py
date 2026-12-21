@@ -16,6 +16,7 @@ the test is hermetic and runs without the litellm container.
 
 import asyncio
 import importlib.util
+import json
 import os
 import sys
 import types
@@ -424,6 +425,19 @@ class _IdleManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class TestStrataProfileSwitch(_IdleManagerTestCase):
+    def test_strata_tenants_share_a_switch_group(self):
+        # Exercise the deployed mapping without loading any live env files.
+        compose = (ROOT / "compose.yml").read_text()
+        raw = next(line.strip().removeprefix("MODEL_CONTAINERS=")
+                   for line in compose.splitlines()
+                   if line.strip().startswith("MODEL_CONTAINERS="))
+        groups = {cfg["container"]: cfg.get("switch_group")
+                  for cfg in json.loads(raw).values()
+                  if cfg["container"].startswith("strata")}
+        self.assertIn("strata-nano", groups)
+        self.assertIn("strata-worker", groups)
+        self.assertEqual(set(groups.values()), {"strata"})
+
     async def test_switch_waits_for_peer_to_be_idle(self):
         interactive = self.mgr.models["test-model"]
         interactive["switch_group"] = "strata-pair"
