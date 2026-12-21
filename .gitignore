@@ -16,6 +16,7 @@
 /webui/
 /freeepub/
 /firewall/
+/moe-rs/
 
 # ------------------------------------------------------------
 # 1b. comfyui — config tracked in mono repo, data ignored below
