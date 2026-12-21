@@ -79,8 +79,9 @@ probe into `unknown` (see "Verify on first boot").
 ## Mistral 5 Nano Ultra
 
 LiteLLM `mistral-5-nano-ultra` starts `strata-nano` on port 8093. The
-separate `nano-extended-mtp` preset uses the RDNA4 Nano image `0.2.36-rocm-gfx120x`,
-a 196,608-token context, one active slot, CPU vision and DMTP5 drafting.
+separate `nano-extended-mtp` preset runs the same image as the other tenants
+(`STRATA_IMAGE_TAG`, currently `0.2.36-rocm-gfx120x`), with a 196,608-token
+context, one active slot, CPU vision and DMTP5 drafting.
 The host cache parks up to three conversations of at least 2,048 tokens
 within 3,072 MiB. Check `nano-extended-mtp.engine.log` under
 `data/state/strata/launch/` for `DMTP-5 loaded` and `conv-cache: restored`;
@@ -199,7 +200,7 @@ the data volume, so run it deliberately, not on every start.
 | Vision | on — CPU reader tower, works on the serve path (the 0.2.29 app picture UI is NVIDIA-only) |
 | Idle management | its own `MODEL_CONTAINERS` entry, `boot_timeout` 1800 (first start downloads ~37.1 GB) |
 
-The Qwen image is pinned at `STRATA_IMAGE_TAG=0.2.36-rocm-gfx120x`. Upstream does
+All four tenants share the pin `STRATA_IMAGE_TAG=0.2.36-rocm-gfx120x`. Upstream does
 not build every release for every flavor (several recent tags have no
 gfx120x image — check with `docker manifest inspect` against a known-good
 tag first). The pin freezes the *app*, not the engines: the launcher's
