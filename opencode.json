@@ -74,6 +74,7 @@
           "limit": { "input": 317647 },
           "cost": { "input": 2, "output": 10, "cache_read": 0.1, "cache_write": 2.5 }
         },
+        "gpt-6.3-astra": { "limit": { "input": 317647 }, "cost": { "input": 8, "output": 40, "cache_read": 0.4, "cache_write": 10 } },
         "gpt-6.2-sol": { "limit": { "input": 317647 }, "cost": { "input": 2, "output": 10, "cache_read": 0.1, "cache_write": 2.5 } },
         "gpt-6.2-sol-fast": { "limit": { "input": 317647 }, "cost": { "input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5 } },
         "gpt-6.1-sol": { "limit": { "input": 317647 }, "cost": { "input": 2, "output": 10, "cache_read": 0.1, "cache_write": 2.5 } },
@@ -96,6 +97,22 @@
           "modalities": { "input": ["text", "image"], "output": ["text"] },
           "settings": { "reasoningEffort": "high" },
           "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "max", "settings": { "reasoningEffort": "max" } }
+          ]
+        },
+        "mistral-5-nano-ultra": {
+          "name": "mistral-5-nano-ultra",
+          "limit": { "context": 196608, "output": 8192 },
+          "capabilities": {
+            "input": ["text", "image"],
+            "output": ["text"],
+            "reasoning": { "supported": true }
+          },
+          "settings": { "reasoningEffort": "high" },
+          "variants": [
+            { "id": "none", "settings": { "reasoningEffort": "none" } },
             { "id": "low", "settings": { "reasoningEffort": "low" } },
             { "id": "high", "settings": { "reasoningEffort": "high" } },
             { "id": "max", "settings": { "reasoningEffort": "max" } }

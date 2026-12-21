@@ -76,6 +76,15 @@ model_list:
       allowed_openai_params:
         - reasoning_effort
 
+  # Strata Ultra uses a separate route from the llama.cpp GGUF.
+  - model_name: mistral-5-nano-ultra
+    litellm_params:
+      model: openai/nemochonk-ultra
+      api_base: os.environ/STRATA_NANO_API_BASE
+      api_key: os.environ/API_KEY
+      allowed_openai_params:
+        - reasoning_effort
+
   # Generic small/fast "Bolt" slot (MiMo-V2.6-Distill-Qwen-9B Q6_K + matching
   # Q8_0 projector), served by llama-bolt on port 8085. 128K (131072) context,
   # q8_0 KV, ubatch 1024, vision, no MTP. Same VRAM mutual exclusion as the

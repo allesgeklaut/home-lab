@@ -622,8 +622,7 @@ class LlamaCppIdleManager(CustomLogger):
                 running = await self.portainer.is_running(container)
                 if not running:
                     self._health_confirmed.discard(container)
-                    # Switching between the two Flash-Next profiles must not
-                    # interrupt an interactive or worker request mid-stream.
+                    # Protect active requests when switching within a group.
                     switch_group = cfg["switch_group"]
                     if switch_group:
                         for peer in self.models.values():

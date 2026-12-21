@@ -16,6 +16,7 @@
 /webui/
 /freeepub/
 /firewall/
+/moe-rs/
 
 # ------------------------------------------------------------
 # 1b. comfyui — config tracked in mono repo, data ignored below
@@ -113,6 +114,7 @@
 /strata/.env-qwen4
 # The tier-0 worker tenant's live settings, same hyphen rule.
 /strata/.env-qwen4-worker
+/strata/.env-nano
 
 # code-server (full runtime tree: config, extensions, logs, docker config)
 /code-server/data/

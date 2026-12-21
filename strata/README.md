@@ -6,14 +6,13 @@ streaming the rest from RAM (and, for Hy4-Flash, from the SSD). It serves an
 OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`) and an
 Anthropic-compatible one (`/v1/messages`), plus a web chat and monitor.
 
-It is **not** a replacement for the llama.cpp stack: `llama-cpp` serves the
-Mistral 5 Nano Preview and the small MiMo `bolt` slot; Strata
-serves the much larger Qwen3.8-Flash-Next class that does not fit the 16 GB
-card any other way, plus Qwen4-35B-A3B.
+Strata serves three models: Qwen3.8-Flash-Next, Qwen4-35B-A3B and
+Mistral 5 Nano Ultra. The existing `mistral-5-nano` route continues to use
+llama.cpp and its separate UD-Q4_K_XL weights.
 
-## Shape: one stack, three GPU tenants
+## Shape: three models, four containers, one GPU
 
-`strata/compose.yml` defines three services on one GPU,
+`strata/compose.yml` defines four services on one GPU,
 like `llama-cpp` and `comfyui`, with `restart: "no"`: the card is 16 GB and
 only one tenant may hold it. Each is **cold-started on demand by litellm** and
 stopped after `IDLE_TIMEOUT`, exactly like
@@ -24,8 +23,10 @@ client → litellm :4000 → (start strata, wait health) → strata :8090 → en
                         ↑ stops it again after 900 s without requests
 ```
 
-`strata-qwen4` (8091) and `strata-worker` (8092) use the same path. The
-entries in `MODEL_CONTAINERS` enforce GPU exclusivity.
+`strata-qwen4` (8091), `strata-worker` (8092) and `strata-nano` (8093) use the same path. The
+four entries share `switch_group: strata` in LiteLLM's `MODEL_CONTAINERS`.
+When another Strata tenant has active requests or its idle status is
+unknown, LiteLLM returns HTTP 503. Retry after the tenant becomes idle.
 
 Wiring, all in `litellm/`:
 
@@ -63,9 +64,9 @@ only the STRATA_SET override wins.
 Cutting the window to 64K was tried and rejected: ~3 tok/s solo, nothing
 on aggregate. The original `strata` route keeps the QFN interactive profile;
 Deep Research and security-watch run on the Qwen4 tenant instead
-(switched 2026-12-10 — their runners' model line, `#xhigh` effort). Both
-qwen4-profile containers share the `strata-qwen4` switch group, so a
-request to the other profile gets a retryable 503 while its peer is busy:
+(switched 2026-12-10 — their runners' model line, `#xhigh` effort). All
+four Strata tenants share the `strata` switch group, so a request to
+another tenant gets a retryable 503 while any peer is still busy:
 create the worker with `docker compose create strata-worker` and
 let LiteLLM start it on demand. Dashboard
 deployments use `STRATA_WORKER_URL` to display the worker's metrics.
@@ -74,6 +75,27 @@ The last two are the ones a rebuild forgets: the lifecycle gateway enforces its
 own container allowlist, so a correct `MODEL_CONTAINERS` entry still 403s until
 `strata` is in the policy — and a missing key file silently turns every metrics
 probe into `unknown` (see "Verify on first boot").
+
+## Mistral 5 Nano Ultra
+
+LiteLLM `mistral-5-nano-ultra` starts `strata-nano` on port 8093. The
+separate `nano-extended-mtp` preset runs the same image as the other tenants
+(`STRATA_IMAGE_TAG`, currently `0.2.36-rocm-gfx120x`), with a 196,608-token
+context, one active slot, CPU vision and DMTP5 drafting.
+The host cache parks up to three conversations of at least 2,048 tokens
+within 3,072 MiB. Check `nano-extended-mtp.engine.log` under
+`data/state/strata/launch/` for `DMTP-5 loaded` and `conv-cache: restored`;
+engine 0.1.88 can report parking as disabled in `/metrics` even when it
+works.
+
+For a new deployment, copy `.env-nano.example` to `.env-nano`, include
+`strata-nano` in the live lifecycle GPU allowlist, restart the gateway and
+recreate LiteLLM and comfyui-proxy with the updated environment. Use
+`docker compose create strata-nano` in this directory and request the model
+through LiteLLM. Strata downloads the [Ultra pack and companions](https://huggingface.co/strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata)
+into the shared data volume on first launch. Allow about 54 GB of disk space.
+The HIP engine reads `.strata` packs; leave `MODEL_PATH` unset. Ultra averages
+4.26 bits/parameter, with 4.02-bit routed experts and a 16-bit router.
 
 ## Second tenant: Qwen4-35B-A3B on the same stack
 
@@ -177,7 +199,7 @@ the data volume, so run it deliberately, not on every start.
 | Vision | on — CPU reader tower, works on the serve path (the 0.2.29 app picture UI is NVIDIA-only) |
 | Idle management | its own `MODEL_CONTAINERS` entry, `boot_timeout` 1800 (first start downloads ~37.1 GB) |
 
-The image is pinned at `STRATA_IMAGE_TAG=0.2.33-rocm-gfx120x`. Upstream does
+All four tenants share the pin `STRATA_IMAGE_TAG=0.2.36-rocm-gfx120x`. Upstream does
 not build every release for every flavor (several recent tags have no
 gfx120x image — check with `docker manifest inspect` against a known-good
 tag first). The pin freezes the *app*, not the engines: the launcher's
@@ -234,6 +256,8 @@ time; that pack is 62 GB plus a 67.6 GB Engram shard streamed from the SSD.
 cd /opt/stacks/strata
 cp .env.example .env                      # fresh checkout: once, then edit
 cp .env-qwen4.example .env-qwen4          # once; compose parses all services
+cp .env-qwen4-worker.example .env-qwen4-worker
+cp .env-nano.example .env-nano
 docker compose up -d strata               # only the Qwen tenant
 docker logs -f strata                     # first start: the download
 docker exec -it strata strata monitor     # live monitor (q to leave)
@@ -241,7 +265,7 @@ docker exec -it strata strata monitor     # live monitor (q to leave)
 
 Do not use a bare `docker compose up -d` here: it starts all tenants, and
 they share `/data`. Litellm normally cold-starts whichever model is requested,
-so after the first download neither needs to stay up.
+so after the first download none needs to stay up.
 
 Expect a long first start: the first run downloads the pack — for IQ3_S that
 is two shards, 54.8 GB + 28.8 GB = **83.6 GB** — plus the ~6 GB MTP drafter,
