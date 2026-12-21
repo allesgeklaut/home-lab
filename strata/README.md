@@ -199,7 +199,7 @@ the data volume, so run it deliberately, not on every start.
 | Vision | on — CPU reader tower, works on the serve path (the 0.2.29 app picture UI is NVIDIA-only) |
 | Idle management | its own `MODEL_CONTAINERS` entry, `boot_timeout` 1800 (first start downloads ~37.1 GB) |
 
-The Qwen image is pinned at `STRATA_IMAGE_TAG=0.2.35-rocm-gfx120x`. Upstream does
+The Qwen image is pinned at `STRATA_IMAGE_TAG=0.2.36-rocm-gfx120x`. Upstream does
 not build every release for every flavor (several recent tags have no
 gfx120x image — check with `docker manifest inspect` against a known-good
 tag first). The pin freezes the *app*, not the engines: the launcher's
