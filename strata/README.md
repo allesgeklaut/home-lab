@@ -64,9 +64,9 @@ only the STRATA_SET override wins.
 Cutting the window to 64K was tried and rejected: ~3 tok/s solo, nothing
 on aggregate. The original `strata` route keeps the QFN interactive profile;
 Deep Research and security-watch run on the Qwen4 tenant instead
-(switched 2026-12-10 — their runners' model line, `#xhigh` effort). Both
-qwen4-profile containers share the `strata-qwen4` switch group, so a
-request to the other profile gets a retryable 503 while its peer is busy:
+(switched 2026-12-10 — their runners' model line, `#xhigh` effort). All
+four Strata tenants share the `strata` switch group, so a request to
+another tenant gets a retryable 503 while any peer is still busy:
 create the worker with `docker compose create strata-worker` and
 let LiteLLM start it on demand. Dashboard
 deployments use `STRATA_WORKER_URL` to display the worker's metrics.
@@ -85,9 +85,8 @@ context, one active slot, CPU vision and DMTP5 drafting.
 The host cache parks up to three conversations of at least 2,048 tokens
 within 3,072 MiB. Check `nano-extended-mtp.engine.log` under
 `data/state/strata/launch/` for `DMTP-5 loaded` and `conv-cache: restored`;
-0.1.88 can report parking as disabled in `/metrics` even when it works.
-The Qwen
-worker is a second profile of Qwen4, so it remains on port 8092.
+engine 0.1.88 can report parking as disabled in `/metrics` even when it
+works.
 
 For a new deployment, copy `.env-nano.example` to `.env-nano`, include
 `strata-nano` in the live lifecycle GPU allowlist, restart the gateway and
