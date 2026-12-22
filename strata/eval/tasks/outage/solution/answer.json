@@ -1,7 +1,0 @@
-{
- "root_cause_setting": "WEB_CONCURRENCY",
- "bad_value_deployed_at_utc": "2026-11-12T13:05:00Z",
- "first_db_refusal_at_utc": "2026-11-12T14:38:24Z",
- "failed_user_requests": 122,
- "max_safe_web_concurrency": 4
-}

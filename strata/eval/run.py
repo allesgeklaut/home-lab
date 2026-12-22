@@ -22,15 +22,15 @@ TASKS = HERE / "tasks"
 MODELS = {"qwen4": "qwen4-35b", "nano": "mistral-5-nano-ultra"}
 # Each model's highest thinking level, set in opencode.json.
 EFFORT = {"qwen4": "xhigh", "nano": "max"}
-# Seconds per task. Nano writes about 2.3 to 2.5 times slower than Qwen here.
-LIMITS = {"qwen4": 600, "nano": 1500}
+# Seconds per task. Over a whole run, reading included, Nano took 2.18 times as long
+# per written token as Qwen, so these give both about the same amount of work.
+LIMITS = {"qwen4": 600, "nano": 1320}
 # Per reply, the same for both, and generous: neither maker advises a tight limit
 # or a thinking budget. Sampling is left to Strata, which applies each model card's
 # own values to a request that names none.
 MAX_TOKENS = 65536
-# The order in which they run; a mix of lighter and heavier ones.
-SUITE = ["compose", "outage", "shop", "advisories", "runner",
-         "energy", "rotate", "trace", "migrator", "resolver"]
+# The order in which they run.
+SUITE = ["runner", "cache", "rotate", "cron", "migrator", "leases", "resolver"]
 IMAGE = "strata-eval:2"
 NETWORK = "strata-eval"
 PROXY = "strata-eval-proxy"
@@ -262,7 +262,8 @@ def run(args):
 
 
 def report(out):
-    latest = {(r["model"], r["id"]): r for r in load_results(out)}
+    latest = {(r["model"], r["id"]): r for r in load_results(out)
+              if r["id"] in SUITE}
     models = [m for m in MODELS if any(key[0] == m for key in latest)]
     print(f"\nResults in {out}\n")
     print(f"{'task':12}" + "".join(f"  {m + ' tests':>12} {'min':>5}" for m in models))
