@@ -1,7 +1,10 @@
 """The only thing a sandbox can reach: a narrow door to LiteLLM.
 
-It passes chat requests for the two models under test and adds the API key
-itself, so the key never enters a sandbox. Everything else gets a 403.
+It passes chat requests for the two models under test, adds the API key itself
+(so the key never enters a sandbox) and imposes the output limit and thinking
+budget. Everything else gets a 403.
+
+    proxy.py MAX_TOKENS THINKING_BUDGET MODEL...
 """
 
 import http.client
@@ -11,19 +14,25 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UPSTREAM = ("litellm", 4000)
 KEY = open("/run/litellm.key").read().strip()
-ALLOWED = set(sys.argv[1:])
+MAX_TOKENS, THINKING_BUDGET = int(sys.argv[1]), int(sys.argv[2])
+ALLOWED = set(sys.argv[3:])
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         try:
-            model = json.loads(body).get("model")
+            request = json.loads(body)
+            model = request.get("model")
         except (ValueError, AttributeError):
             model = None
         if self.path != "/v1/chat/completions" or model not in ALLOWED:
             self.send_error(403)
             return
+        request.pop("max_completion_tokens", None)
+        request["max_tokens"] = MAX_TOKENS
+        request["reasoning_budget_tokens"] = THINKING_BUDGET
+        body = json.dumps(request).encode()
         upstream = http.client.HTTPConnection(*UPSTREAM, timeout=3600)
         upstream.request(
             "POST",

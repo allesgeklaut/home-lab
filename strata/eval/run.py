@@ -24,7 +24,10 @@ TASKS = HERE / "tasks"
 MODELS = {"qwen4": "qwen4-35b", "nano": "mistral-5-nano-ultra"}
 # Each model's highest thinking level ("high" is one step below it on both).
 EFFORT = {"qwen4": "xhigh", "nano": "max"}
-MAX_TOKENS = 65536
+# Per reply, the same for both. Thinking counts against the output limit, so Strata
+# closes it at the budget and leaves the rest for the code or the answer.
+MAX_TOKENS = 16384
+THINKING_BUDGET = 12288
 # --quick: small rounds that alternate between the models, so that whenever the
 # run stops, both have done the same work. Hardest coding tasks and smaller puzzles.
 QUICK = [
@@ -90,7 +93,8 @@ def start_network():
         "--network", "litellm_default",
         "-v", f"{HERE / 'proxy.py'}:/proxy.py:ro",
         "-v", f"{KEY_FILE}:/run/litellm.key:ro",
-        IMAGE, "python", "-I", "/proxy.py", *MODELS.values(),
+        IMAGE, "python", "-I", "/proxy.py", str(MAX_TOKENS), str(THINKING_BUDGET),
+        *MODELS.values(),
     )
     checked("network", "connect", "--alias", "proxy", NETWORK, PROXY)
     time.sleep(1)
@@ -206,6 +210,7 @@ def chat(model, text, max_tokens=MAX_TOKENS, effort=None, limit=None):
         "model": MODELS[model],
         "messages": [{"role": "user", "content": text}],
         "max_tokens": max_tokens,
+        "reasoning_budget_tokens": THINKING_BUDGET,
         "reasoning_effort": effort or EFFORT[model],
         "stream": True,
         "stream_options": {"include_usage": True},
@@ -238,6 +243,7 @@ def chat(model, text, max_tokens=MAX_TOKENS, effort=None, limit=None):
         "finish": finish,
         "seconds": round(time.monotonic() - started),
         "output_tokens": usage.get("completion_tokens"),
+        "thinking_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
     }
 
 

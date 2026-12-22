@@ -1,7 +1,8 @@
 # Local model comparison: Qwen4 vs Mistral 5 Nano Ultra
 
 Two parts, both scored by a script, each model at its highest thinking level
-(Qwen `xhigh`, Nano `max`), normal sampling, requests through LiteLLM.
+(Qwen `xhigh`, Nano `max`), normal sampling, requests through LiteLLM. Each reply
+is limited to 16k output tokens, of which thinking may use 12k.
 
 - **Coding** (`tasks/`): 10 small projects for an OpenCode agent. Each has
   `prompt.md` (the specification), `repo/` (what the agent gets), `hidden/`
