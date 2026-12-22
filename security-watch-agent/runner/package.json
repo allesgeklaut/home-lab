@@ -6,7 +6,7 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@opencode/plugin": "2.5.1",
+    "@opencode/plugin": "2.6.4",
     "@opencode/sdk": "^2.6.4"
   },
   "devDependencies": {
