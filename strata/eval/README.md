@@ -1,26 +1,50 @@
 # Local model comparison: Qwen4 vs Mistral 5 Nano Ultra
 
-Two parts, both scored by a script, each model at its highest thinking level
-(Qwen `xhigh`, Nano `max`), normal sampling, requests through LiteLLM. Each reply
-is limited to 16k output tokens, of which thinking may use 12k.
+Both models work as OpenCode agents on the same ten everyday tasks. Hidden tests
+score the result.
 
-- **Coding** (`tasks/`): 10 small projects for an OpenCode agent. Each has
-  `prompt.md` (the specification), `repo/` (what the agent gets), `hidden/`
-  (tests it never sees) and `solution/` (proves the task can be done).
-- **Logic** (`puzzles.py`): 20 generated "who lives in which house" puzzles,
-  asked directly, without tools.
+| Task | What the agent does |
+|---|---|
+| `compose` | make a Docker Compose file follow a policy |
+| `outage` | find the cause of an outage in server logs |
+| `shop` | fix reported bugs across a small application |
+| `advisories` | work out which security advisories apply to a host |
+| `runner` | write an async job runner with limits, retries and timeouts |
+| `energy` | build a cost report from messy smart plug exports |
+| `rotate` | write a backup pruning shell script |
+| `trace` | answer questions about an unfamiliar codebase |
+| `migrator` | extend a database migration tool |
+| `resolver` | solve package version dependencies |
+
+Each task folder has `prompt.md`, `repo/` (what the agent gets), `hidden/` (tests
+it never sees) and `solution/` (proves the task can be done).
 
 ```bash
-./run.py verify                      # tasks and puzzles are sound (no model)
-./run.py run --quick --until 15:30   # alternating rounds, stops at a set time
-./run.py run                         # everything; very long at top thinking levels
-./run.py run --out results/<run>     # resume a stopped run
+./run.py verify                      # the tasks are sound (no model needed)
+./run.py run --models qwen4          # one model
+./run.py run --out results/<run>     # both, or resume a stopped run
 ./run.py report results/<run>
 ```
 
-The report only counts what both models have attempted. Loading any other local
-model during a run swaps the tested one out, so leave the GPU alone. Nothing new
-starts after `--until` (default 05:30, ahead of the 07:00 security watch).
+## Model settings
+
+Taken from the makers' model cards, not tuned on these tasks.
+
+- **Thinking:** each model's highest level (Qwen `xhigh`, Nano `max`).
+- **Sampling:** OpenCode sends none, so Strata applies the card's own values
+  (Qwen 1.0 / top_p 0.95 / top_k 20; Nano 1.0 / top_p 1.0 / min_p 0.005).
+- **Earlier reasoning** is sent back with later steps.
+- **Output:** up to 64k tokens per reply, no thinking budget.
+
+`results/<run>/proxy.log` records what reached the models in each request.
+
+## Time
+
+Qwen gets 10 minutes per task, Nano 25, because Nano writes about 2.3 to 2.5 times
+slower on this machine. A task stopped at its limit is still tested on what is on
+disk. Nothing new starts after `--until` (default 05:30, ahead of the 07:00
+security watch). Loading any other local model during a run swaps the tested one
+out, so leave the GPU alone.
 
 ## Sandbox
 
@@ -34,8 +58,6 @@ system, no capabilities, a non-root user and memory and process limits.
 
 ## Reading the results
 
-- Small samples: only a clear gap means anything.
-- A timeout counts as unsolved and is listed separately; the slower model is more
-  exposed to it.
-- The second, independent check that each puzzle has one solution has been done
-  for the five-house puzzles, not for the seven 6×5 ones.
+- Ten tasks, one run each: only a clear gap means anything.
+- The set is meant to have Qwen pass about half. It was chosen by judgement, not
+  calibrated.
