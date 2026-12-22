@@ -1,0 +1,5 @@
+2026-11-12 02:00:01 backup: pg_dump started
+2026-11-12 02:03:44 backup: pg_dump finished (1.9 GiB)
+2026-11-12 06:00:00 report: started
+2026-11-12 06:04:51 report: finished
+2026-11-12 15:30:00 disk-check: WARNING /var/lib/postgresql 86% used

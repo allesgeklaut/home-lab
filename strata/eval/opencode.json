@@ -13,8 +13,8 @@
           "name": "qwen4-35b",
           "limit": {
             "context": 196608,
-            "input": 180224,
-            "output": 16384
+            "input": 131072,
+            "output": 65536
           },
           "modalities": {
             "input": [
@@ -32,8 +32,8 @@
           "name": "mistral-5-nano-ultra",
           "limit": {
             "context": 196608,
-            "input": 180224,
-            "output": 16384
+            "input": 131072,
+            "output": 65536
           },
           "modalities": {
             "input": [

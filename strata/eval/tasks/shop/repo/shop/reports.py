@@ -1,0 +1,9 @@
+def revenue_by_day(orders) -> dict[str, int]:
+    """{"YYYY-MM-DD": cents} in the shop's time zone."""
+    days: dict[str, int] = {}
+    for order in orders.orders:
+        if order["cancelled"]:
+            continue
+        day = order["created"][:10]
+        days[day] = days.get(day, 0) + order["total"]
+    return days

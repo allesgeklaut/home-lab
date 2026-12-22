@@ -1,10 +1,11 @@
 """The only thing a sandbox can reach: a narrow door to LiteLLM.
 
 It passes chat requests for the two models under test, adds the API key itself
-(so the key never enters a sandbox) and imposes the output limit and thinking
-budget. Everything else gets a 403.
+(so the key never enters a sandbox) and imposes the output limit. Everything else
+gets a 403. Each request's settings (not its text) are logged, to show what
+actually reaches the model.
 
-    proxy.py MAX_TOKENS THINKING_BUDGET MODEL...
+    proxy.py MAX_TOKENS MODEL...
 """
 
 import http.client
@@ -14,8 +15,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UPSTREAM = ("litellm", 4000)
 KEY = open("/run/litellm.key").read().strip()
-MAX_TOKENS, THINKING_BUDGET = int(sys.argv[1]), int(sys.argv[2])
-ALLOWED = set(sys.argv[3:])
+MAX_TOKENS = int(sys.argv[1])
+ALLOWED = set(sys.argv[2:])
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -29,9 +30,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/v1/chat/completions" or model not in ALLOWED:
             self.send_error(403)
             return
+        sent = {k: v for k, v in request.items() if k not in ("messages", "tools")}
+        replies = [m for m in request.get("messages") or [] if m.get("role") == "assistant"]
+        sent["past_replies"] = len(replies)
+        sent["past_replies_with_reasoning"] = sum(
+            bool(m.get("reasoning_content")) for m in replies
+        )
+        print(json.dumps(sent), flush=True)
         request.pop("max_completion_tokens", None)
         request["max_tokens"] = MAX_TOKENS
-        request["reasoning_budget_tokens"] = THINKING_BUDGET
         body = json.dumps(request).encode()
         upstream = http.client.HTTPConnection(*UPSTREAM, timeout=3600)
         upstream.request(

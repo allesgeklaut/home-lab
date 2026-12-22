@@ -1,0 +1,53 @@
+{
+ "upgrade": {
+  "ADV-2026-001": [
+   "libssl3t64",
+   "openssl"
+  ],
+  "ADV-2026-003": [
+   "sudo"
+  ],
+  "ADV-2026-005": [
+   "curl",
+   "libcurl3t64-gnutls"
+  ],
+  "ADV-2026-006": [
+   "curl",
+   "libcurl3t64-gnutls"
+  ],
+  "ADV-2026-007": [
+   "openssh-client",
+   "openssh-server"
+  ],
+  "ADV-2026-011": [
+   "git",
+   "git-man"
+  ],
+  "ADV-2026-013": [
+   "libpython3.12t64",
+   "python3.12"
+  ],
+  "ADV-2026-017": [
+   "expat",
+   "libexpat1"
+  ],
+  "ADV-2026-020": [
+   "tmux"
+  ],
+  "ADV-2026-022": [
+   "linux-image-6.8.0-48-generic"
+  ],
+  "ADV-2026-028": [
+   "libextra7"
+  ]
+ },
+ "reboot": [
+  "ADV-2026-021",
+  "ADV-2026-025"
+ ],
+ "no_fix": [
+  "ADV-2026-015",
+  "ADV-2026-023",
+  "ADV-2026-030"
+ ]
+}

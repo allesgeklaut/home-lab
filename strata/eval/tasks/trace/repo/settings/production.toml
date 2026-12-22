@@ -1,0 +1,18 @@
+[plugins]
+enabled = ["files", "reports", "admin", "export", "webhooks"]
+
+[export]
+timeout = 120
+
+[limits]
+request_timeout = 100
+
+[storage]
+retention_days = 30
+
+[webhooks]
+inbound = false
+
+[middleware]
+debug_toolbar = true
+ratelimit = true

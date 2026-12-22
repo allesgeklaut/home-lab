@@ -1,0 +1,402 @@
+[
+ {
+  "id": "ADV-2026-001",
+  "source": "openssl",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "3.0.13-0ubuntu3.5"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-002",
+  "source": "openssl",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "3.0.13-0ubuntu3.4"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-003",
+  "source": "sudo",
+  "releases": {
+   "jammy": {
+    "status": "needed"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "1.9.15p5-3ubuntu5.24.04.5"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-004",
+  "source": "sudo",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "1.9.15p5-3ubuntu5"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-005",
+  "source": "curl",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "8.5.0-2ubuntu10.9"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-006",
+  "source": "curl",
+  "releases": {
+   "jammy": {
+    "status": "needed"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "8.5.0-2ubuntu10.10"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-007",
+  "source": "openssh",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "1:9.6p1-3ubuntu13.11"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-008",
+  "source": "openssh",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "not-affected"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-009",
+  "source": "nginx",
+  "releases": {
+   "jammy": {
+    "status": "needed"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "1.24.0-2ubuntu7.3"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-010",
+  "source": "nginx",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "needed"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-011",
+  "source": "git",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "1:2.43.0-1ubuntu7.3"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-012",
+  "source": "git",
+  "releases": {
+   "jammy": {
+    "status": "needed"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "2.45.0-1ubuntu1"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-013",
+  "source": "python3.12",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "3.12.3-1ubuntu0.10"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-014",
+  "source": "python3.12",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "3.12.3-1ubuntu0.3~esm1"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-015",
+  "source": "vim",
+  "releases": {
+   "jammy": {
+    "status": "needed"
+   },
+   "noble": {
+    "status": "needed"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-016",
+  "source": "xz-utils",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "5.6.1+really5.4.5-1ubuntu0.1"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-017",
+  "source": "expat",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "2.6.1-2ubuntu0.10"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-018",
+  "source": "wget",
+  "releases": {
+   "jammy": {
+    "status": "needed"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-019",
+  "source": "rsync",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "3.2.7-1ubuntu1~esm2"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-020",
+  "source": "tmux",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "3.4-1ubuntu0.1+esm1"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-021",
+  "source": "linux",
+  "releases": {
+   "jammy": {
+    "status": "needed"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "6.8.0-50.51"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-022",
+  "source": "linux",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "6.8.0-55.57"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-023",
+  "source": "linux",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "needed"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-024",
+  "source": "linux",
+  "releases": {
+   "jammy": {
+    "status": "needed"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "6.8.0-47.47"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-025",
+  "source": "linux",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "6.8.0-52.53"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-026",
+  "source": "samba",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "2:4.19.5+dfsg-4ubuntu9.1"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-027",
+  "source": "containerd.io",
+  "releases": {
+   "jammy": {
+    "status": "needed"
+   },
+   "noble": {
+    "status": "not-affected"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-028",
+  "source": "extra7",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "1.7.0-4ubuntu1.1"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-029",
+  "source": "extra12",
+  "releases": {
+   "jammy": {
+    "status": "fixed",
+    "fixed_version": "999:1-1"
+   },
+   "noble": {
+    "status": "fixed",
+    "fixed_version": "1.12.0-1~ubuntu1"
+   }
+  }
+ },
+ {
+  "id": "ADV-2026-030",
+  "source": "extra19",
+  "releases": {
+   "jammy": {
+    "status": "needed"
+   },
+   "noble": {
+    "status": "needed"
+   }
+  }
+ }
+]

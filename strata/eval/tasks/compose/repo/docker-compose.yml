@@ -1,0 +1,69 @@
+services:
+  proxy:
+    image: traefik:latest
+    command:
+      - --providers.docker=true
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: always
+
+  app:
+    image: ghcr.io/acme/shop:latest
+    command: gunicorn shop.wsgi
+    environment:
+      DATABASE_URL: postgres://shop:s3cr3t-Pg!@db:5432/shop
+      SECRET_KEY: 9f1c2b7a5e
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    depends_on:
+      - db
+      - redis
+    privileged: true
+
+  worker:
+    image: ghcr.io/acme/shop:2.6.1
+    command: python -m shop.worker
+    environment:
+      - DATABASE_URL=postgres://shop:s3cr3t-Pg!@db:5432/shop
+      - SECRET_KEY=9f1c2b7a5e
+      - REDIS_URL=redis://redis:6379/0
+      - SMTP_PASSWORD=mail-pass-771
+    depends_on:
+      - db
+      - redis
+
+  migrate:
+    image: ghcr.io/acme/shop:2.6.1
+    command: python -m shop.migrate
+    environment:
+      DATABASE_URL: postgres://shop:s3cr3t-Pg!@db:5432/shop
+    depends_on: [db]
+    restart: always
+
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: s3cr3t-Pg!
+      POSTGRES_DB: shop
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+
+  metrics:
+    image: prom/statsd-exporter
+    mem_limit: 1g

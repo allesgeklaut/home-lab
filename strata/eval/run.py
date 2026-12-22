@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Compare two local models on coding (OpenCode agent) and logic puzzles.
+"""Compare two local models as OpenCode agents on a set of everyday tasks.
 
-    ./run.py verify                     check tasks and puzzles, no model needed
-    ./run.py run [--out DIR] [...]      run both models; DIR resumes a stopped run
+    ./run.py verify                     check the tasks, no model needed
+    ./run.py run [--out DIR] [...]      run the models; DIR resumes a stopped run
     ./run.py report DIR                 summarise a run
 """
 
@@ -10,35 +10,27 @@ import argparse
 import json
 import os
 import shutil
-import statistics
 import subprocess
 import tempfile
 import time
 import urllib.request
 from pathlib import Path
 
-import puzzles
-
 HERE = Path(__file__).resolve().parent
 TASKS = HERE / "tasks"
 MODELS = {"qwen4": "qwen4-35b", "nano": "mistral-5-nano-ultra"}
-# Each model's highest thinking level ("high" is one step below it on both).
+# Each model's highest thinking level, set in opencode.json.
 EFFORT = {"qwen4": "xhigh", "nano": "max"}
-# Per reply, the same for both. Thinking counts against the output limit, so Strata
-# closes it at the budget and leaves the rest for the code or the answer.
-MAX_TOKENS = 16384
-THINKING_BUDGET = 12288
-# --quick: small rounds that alternate between the models, so that whenever the
-# run stops, both have done the same work. Hardest coding tasks and smaller puzzles.
-QUICK = [
-    ("spreadsheet", "logic-01-5x5"),
-    ("regex", "logic-07-5x6"),
-    ("recurrence", "logic-02-5x5"),
-    ("config-loader", "logic-08-5x6"),
-    ("calc", "logic-03-5x5"),
-    ("loggroup", "logic-09-5x6"),
-]
-IMAGE = "strata-eval:1"
+# Seconds per task. Nano writes about 2.3 to 2.5 times slower than Qwen here.
+LIMITS = {"qwen4": 600, "nano": 1500}
+# Per reply, the same for both, and generous: neither maker advises a tight limit
+# or a thinking budget. Sampling is left to Strata, which applies each model card's
+# own values to a request that names none.
+MAX_TOKENS = 65536
+# The order in which they run; a mix of lighter and heavier ones.
+SUITE = ["compose", "outage", "shop", "advisories", "runner",
+         "energy", "rotate", "trace", "migrator", "resolver"]
+IMAGE = "strata-eval:2"
 NETWORK = "strata-eval"
 PROXY = "strata-eval-proxy"
 LITELLM_URL = "http://127.0.0.1:4000/v1/chat/completions"
@@ -93,7 +85,7 @@ def start_network():
         "--network", "litellm_default",
         "-v", f"{HERE / 'proxy.py'}:/proxy.py:ro",
         "-v", f"{KEY_FILE}:/run/litellm.key:ro",
-        IMAGE, "python", "-I", "/proxy.py", str(MAX_TOKENS), str(THINKING_BUDGET),
+        IMAGE, "python", "-I", "/proxy.py", str(MAX_TOKENS),
         *MODELS.values(),
     )
     checked("network", "connect", "--alias", "proxy", NETWORK, PROXY)
@@ -204,17 +196,10 @@ def run_coding(model, task, folder, limit):
     }
 
 
-def chat(model, text, max_tokens=MAX_TOKENS, effort=None, limit=None):
-    """One streamed request through LiteLLM, sampling left at its default."""
-    body = {
-        "model": MODELS[model],
-        "messages": [{"role": "user", "content": text}],
-        "max_tokens": max_tokens,
-        "reasoning_budget_tokens": THINKING_BUDGET,
-        "reasoning_effort": effort or EFFORT[model],
-        "stream": True,
-        "stream_options": {"include_usage": True},
-    }
+def warm_up(model):
+    """Makes LiteLLM load the model before the first task's clock starts."""
+    body = {"model": MODELS[model], "max_tokens": 16, "reasoning_effort": "low",
+            "messages": [{"role": "user", "content": "Reply with OK."}]}
     request = urllib.request.Request(
         LITELLM_URL,
         json.dumps(body).encode(),
@@ -223,38 +208,8 @@ def chat(model, text, max_tokens=MAX_TOKENS, effort=None, limit=None):
             "Authorization": f"Bearer {KEY_FILE.read_text().strip()}",
         },
     )
-    started = time.monotonic()
-    answer, finish, usage = [], None, {}
-    with urllib.request.urlopen(request, timeout=3600) as response:
-        for raw in response:
-            if limit and time.monotonic() - started > limit:
-                finish = "timeout"
-                break
-            line = raw.decode("utf-8", "replace").strip()
-            if not line.startswith("data:") or line.endswith("[DONE]"):
-                continue
-            chunk = json.loads(line[5:])
-            usage = chunk.get("usage") or usage
-            for choice in chunk.get("choices") or []:
-                answer.append(choice.get("delta", {}).get("content") or "")
-                finish = choice.get("finish_reason") or finish
-    return {
-        "answer": "".join(answer),
-        "finish": finish,
-        "seconds": round(time.monotonic() - started),
-        "output_tokens": usage.get("completion_tokens"),
-        "thinking_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
-    }
-
-
-def run_logic(model, puzzle, folder, limit):
-    reply = chat(model, puzzles.prompt(puzzle), limit=limit)
-    folder.mkdir(parents=True, exist_ok=True)
-    answer = reply.pop("answer")
-    (folder / "answer.txt").write_text(answer)
-    cells = puzzles.score(puzzle, answer)
-    return {**reply, "timed_out": reply["finish"] == "timeout",
-            "cells": round(cells, 3), "solved": cells == 1.0}
+    with urllib.request.urlopen(request, timeout=900) as response:
+        response.read()
 
 
 def load_results(out):
@@ -276,90 +231,71 @@ def run(args):
     out = Path(args.out or HERE / "results" / time.strftime("%Y%m%dT%H%M%S")).resolve()
     out.mkdir(parents=True, exist_ok=True)
     done = {(r["model"], r["id"]) for r in load_results(out) if "error" not in r}
-    tasks = sorted(p for p in TASKS.iterdir() if p.is_dir())
-    grids = puzzles.all_puzzles() if "logic" in args.parts else []
-    if "coding" not in args.parts:
-        tasks = []
-    if args.only:
-        tasks = [t for t in tasks if t.name in args.only]
-        grids = [g for g in grids if g["id"] in args.only]
-
+    names = [n for n in SUITE if not args.only or n in args.only]
     deadline = next_time(args.until)
     build_image()
     try:
-        if tasks:
-            start_network()
-        everything = [("coding", t.name, t) for t in tasks] + [
-            ("logic", g["id"], g) for g in grids
-        ]
-        batches = [everything]
-        if args.quick:
-            by_id = {item[1]: item for item in everything}
-            batches = [[by_id[i] for i in ids if i in by_id] for ids in QUICK]
-        for batch in batches:
-            for model in args.models:
-                todo = [item for item in batch if (model, item[1]) not in done]
-                if not todo or time.time() >= deadline:
-                    continue
-                print(f"loading {model}", flush=True)
-                chat(model, "Reply with OK.", max_tokens=16, effort="low")
-                for part, ident, subject in todo:
-                    if time.time() >= deadline:
-                        break
-                    folder = out / model / ident
-                    try:
-                        if part == "coding":
-                            result = run_coding(model, subject, folder, args.limit)
-                        else:
-                            result = run_logic(model, subject, folder, args.puzzle_limit)
-                    except Exception as error:  # record it and carry on
-                        result = {"error": f"{type(error).__name__}: {error}", "solved": False}
-                    record = {"model": model, "part": part, "id": ident,
-                              "effort": EFFORT[model], **result}
-                    with open(out / "results.jsonl", "a") as handle:
-                        handle.write(json.dumps(record) + "\n")
-                    print(time.strftime("%T"), json.dumps(record), flush=True)
+        start_network()
+        for model in args.models:
+            todo = [n for n in names if (model, n) not in done]
+            if not todo or time.time() >= deadline:
+                continue
+            print(f"loading {model}", flush=True)
+            warm_up(model)
+            for name in todo:
+                if time.time() >= deadline:
+                    break
+                limit = args.limit or LIMITS[model]
+                try:
+                    result = run_coding(model, TASKS / name, out / model / name, limit)
+                except Exception as error:  # record it and carry on
+                    result = {"error": f"{type(error).__name__}: {error}", "solved": False}
+                record = {"model": model, "id": name, "effort": EFFORT[model],
+                          "limit": limit, **result}
+                with open(out / "results.jsonl", "a") as handle:
+                    handle.write(json.dumps(record) + "\n")
+                print(time.strftime("%T"), json.dumps(record), flush=True)
         if time.time() >= deadline:
             print(f"stopped at {args.until}; resume with --out {out}", flush=True)
     finally:
+        with open(out / "proxy.log", "a") as handle:  # what reached the models
+            handle.write(docker("logs", PROXY).stdout)
         stop_network()
     report(out)
 
 
 def report(out):
     latest = {(r["model"], r["id"]): r for r in load_results(out)}
-    print(f"\nResults in {out}")
-    # Compare like with like: only what every model in the run has attempted.
-    models = {m for m, _ in latest}
-    shared = [i for i in {i for _, i in latest} if all((m, i) in latest for m in models)]
-    unpaired = len(latest) - len(shared) * len(models)
-    latest = {(m, i): r for (m, i), r in latest.items() if i in shared}
-    if unpaired:
-        print(f"{unpaired} result(s) left out: the other model has not done them yet")
-    print(f"{'part':8} {'model':6} {'solved':>9} {'partial':>8} {'median s':>9} "
-          f"{'total min':>10} {'timeouts':>8} {'errors':>7}")
-    for part in ("coding", "logic"):
-        for model in MODELS:
-            rows = [r for (m, _), r in latest.items() if m == model and r["part"] == part]
-            if not rows:
-                continue
-            good = [r for r in rows if "error" not in r]
-            if part == "coding":
-                partial = [r["passed"] / r["total"] if r["total"] else 0 for r in good]
+    models = [m for m in MODELS if any(key[0] == m for key in latest)]
+    print(f"\nResults in {out}\n")
+    print(f"{'task':12}" + "".join(f"  {m + ' tests':>12} {'min':>5}" for m in models))
+    for name in SUITE:
+        line = f"{name:12}"
+        for model in models:
+            r = latest.get((model, name))
+            if r is None:
+                line += f"  {'-':>12} {'':>5}"
+            elif "error" in r:
+                line += f"  {'error':>12} {'':>5}"
             else:
-                partial = [r["cells"] for r in good]
-            seconds = [r["seconds"] for r in good] or [0]
-            print(f"{part:8} {model:6} {sum(r['solved'] for r in rows):>4}/{len(rows):<4} "
-                  f"{sum(partial) / len(rows):>8.0%} {statistics.median(seconds):>9.0f} "
-                  f"{sum(seconds) / 60:>10.0f} {sum(r.get('timed_out', False) for r in good):>8} "
-                  f"{len(rows) - len(good):>7}")
+                tests = f"{r['passed']}/{r['total']}" + (" *" if r["timed_out"] else "  ")
+                line += f"  {tests:>12} {r['seconds'] / 60:>5.1f}"
+        print(line)
+    for model in models:
+        rows = [r for (m, _), r in latest.items() if m == model and "error" not in r]
+        partial = sum(r["passed"] / r["total"] for r in rows if r["total"])
+        print(f"{model}: {sum(r['solved'] for r in rows)} of {len(rows)} tasks fully solved, "
+              f"{partial / max(len(rows), 1):.0%} of tests, "
+              f"{sum(r['seconds'] for r in rows) / 60:.0f} min")
+    print("* stopped at the time limit; the code on disk was still tested")
 
 
 def verify():
     """Every task: hidden tests must fail on the start code and pass on the solution."""
     build_image()
-    ok = True
-    for task in sorted(p for p in TASKS.iterdir() if p.is_dir()):
+    ok = sorted(p.name for p in TASKS.iterdir() if p.is_dir()) == sorted(SUITE)
+    for name in SUITE:
+        task = TASKS / name
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary) / "work"
             shutil.copytree(task / "repo", work)
@@ -368,14 +304,10 @@ def verify():
             after, after_total, output = grade(work, task)
         good = after_total > 0 and after == after_total and before < after_total
         ok &= good
-        print(f"{'ok ' if good else 'BAD'} {task.name:16} start {before}/{before_total}  "
+        print(f"{'ok ' if good else 'BAD'} {name:12} start {before}/{before_total}  "
               f"solution {after}/{after_total}")
         if not good:
             print(output[-3000:])
-    grids = puzzles.all_puzzles()
-    for grid in grids:
-        ok &= puzzles.score(grid, json.dumps({"houses": grid["solution"]})) == 1.0
-    print(f"{len(grids)} puzzles, clues per puzzle: {[len(g['clues']) for g in grids]}")
     raise SystemExit(0 if ok else 1)
 
 
@@ -386,13 +318,8 @@ def main():
     runner = commands.add_parser("run")
     runner.add_argument("--out")
     runner.add_argument("--models", nargs="+", choices=MODELS, default=list(MODELS))
-    runner.add_argument("--parts", nargs="+", choices=["coding", "logic"],
-                        default=["coding", "logic"])
-    runner.add_argument("--only", nargs="+", help="task or puzzle ids")
-    runner.add_argument("--limit", type=int, default=3600, help="seconds per coding task")
-    runner.add_argument("--quick", action="store_true",
-                        help="alternating rounds of one coding task and one puzzle")
-    runner.add_argument("--puzzle-limit", type=int, default=3600, help="seconds per puzzle")
+    runner.add_argument("--only", nargs="+", choices=SUITE, help="tasks to run")
+    runner.add_argument("--limit", type=int, help="seconds per task, instead of LIMITS")
     runner.add_argument("--until", default="05:30",
                         help="start nothing new after this time (the 07:00 job needs the GPU)")
     summary = commands.add_parser("report")

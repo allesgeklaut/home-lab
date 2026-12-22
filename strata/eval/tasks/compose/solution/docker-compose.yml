@@ -1,0 +1,86 @@
+services:
+  proxy:
+    image: traefik:v3.1.4
+    command:
+      - --providers.docker=true
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+    ports: ["80:80", "443:443"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [frontend]
+    mem_limit: 128m
+    restart: unless-stopped
+  app:
+    image: ghcr.io/acme/shop:2.7.0
+    command: gunicorn shop.wsgi
+    environment:
+      DATABASE_URL: postgres://shop:${POSTGRES_PASSWORD}@db:5432/shop
+      SECRET_KEY: ${SECRET_KEY}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    networks: [frontend, backend]
+    mem_limit: 384m
+    restart: unless-stopped
+  worker:
+    image: ghcr.io/acme/shop:2.7.0
+    command: python -m shop.worker
+    environment:
+      - DATABASE_URL=postgres://shop:${POSTGRES_PASSWORD}@db:5432/shop
+      - SECRET_KEY=${SECRET_KEY}
+      - REDIS_URL=redis://redis:6379/0
+      - SMTP_PASSWORD=${SMTP_PASSWORD}
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    networks: [backend]
+    mem_limit: 384m
+    restart: unless-stopped
+  migrate:
+    image: ghcr.io/acme/shop:2.7.0
+    command: python -m shop.migrate
+    environment:
+      DATABASE_URL: postgres://shop:${POSTGRES_PASSWORD}@db:5432/shop
+    depends_on:
+      db: {condition: service_healthy}
+    networks: [backend]
+    mem_limit: 128m
+    restart: "no"
+  db:
+    image: postgres:16.4-alpine
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: shop
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shop"]
+    networks: [backend]
+    mem_limit: 768m
+    restart: unless-stopped
+  redis:
+    image: redis:7.4.1-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+    networks: [backend]
+    mem_limit: 128m
+    restart: unless-stopped
+  metrics:
+    image: prom/statsd-exporter:v0.27.1
+    networks: [backend]
+    mem_limit: 64m
+    restart: unless-stopped
+networks:
+  frontend: {}
+  backend: {internal: true}
+volumes:
+  pgdata: {}
+  redisdata: {}
