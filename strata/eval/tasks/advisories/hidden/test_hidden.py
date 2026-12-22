@@ -23,7 +23,12 @@ def test_upgrade_binaries():
 
 
 def test_kernel_upgrade():
-    assert {k: v for k, v in upgrade().items() if k in KERNEL} == {k: v for k, v in UPGRADE.items() if k in KERNEL}
+    got = {k: v for k, v in upgrade().items() if k in KERNEL}
+    # The installed, not running 6.8.0-52 image is older than the fix as well.
+    # README rules 3 and 5 allow listing it or leaving it out.
+    spare = "linux-image-6.8.0-52-generic"
+    got = {k: [b for b in v if b != spare] for k, v in got.items()}
+    assert got == {k: v for k, v in UPGRADE.items() if k in KERNEL}
 
 
 def test_reboot():

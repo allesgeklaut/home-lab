@@ -8,6 +8,7 @@
 
 import argparse
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -123,23 +124,19 @@ def grade(work, task):
             "-v", f"{task / 'hidden'}:/hidden:ro",
             IMAGE, "sh", "-c",
             "cp -r /work /tmp/g && cp /hidden/*.py /tmp/g/ && cd /tmp/g && "
-            "timeout 90 python -m pytest -q --noconftest -c /dev/null --rootdir . "
+            "timeout 90 python -m pytest -v --noconftest -c /dev/null --rootdir . "
             "-p no:cacheprovider test_hidden.py 2>&1 || true",
             timeout=150,
         )
     except subprocess.TimeoutExpired:
         pass
     text = result.stdout if result else ""
-    counts = {"passed": 0, "failed": 0, "errors": 0, "error": 0}
-    for line in reversed(text.strip().splitlines()):
-        words = line.replace(",", " ").split()
-        found = {w: int(words[i - 1]) for i, w in enumerate(words)
-                 if w in counts and i and words[i - 1].isdigit()}
-        if found:
-            counts.update(found)
-            break
-    total = sum(counts.values())
-    return counts["passed"], total, text
+    # Counted per test, not from the summary line: a test that hangs gets
+    # pytest killed before it prints one, and the earlier passes still count.
+    collected = re.search(r"collected (\d+) items?", text)
+    total = int(collected.group(1)) if collected else 0
+    passed = len(re.findall(r"^test_hidden\.py::.* PASSED\b", text, re.MULTILINE))
+    return passed, total, text
 
 
 def tool_stats(events):
