@@ -1,0 +1,75 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "local": {
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "name": "LiteLLM through the eval proxy",
+      "settings": {
+        "baseURL": "http://proxy:4000/v1",
+        "apiKey": "added-by-proxy"
+      },
+      "models": {
+        "qwen4-35b": {
+          "name": "qwen4-35b",
+          "limit": {
+            "context": 196608,
+            "input": 131072,
+            "output": 65536
+          },
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "settings": {
+            "reasoningEffort": "xhigh"
+          }
+        },
+        "mistral-5-nano-ultra": {
+          "name": "mistral-5-nano-ultra",
+          "limit": {
+            "context": 196608,
+            "input": 131072,
+            "output": 65536
+          },
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "settings": {
+            "reasoningEffort": "max"
+          }
+        }
+      }
+    }
+  },
+  "permissions": [
+    {
+      "action": "*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "webfetch",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "websearch",
+      "resource": "*",
+      "effect": "deny"
+    }
+  ]
+}
