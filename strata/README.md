@@ -97,6 +97,14 @@ into the shared data volume on first launch. Allow about 54 GB of disk space.
 The HIP engine reads `.strata` packs; leave `MODEL_PATH` unset. Ultra averages
 4.26 bits/parameter, with 4.02-bit routed experts and a 16-bit router.
 
+`NCX_CPU_EXPERTS=6` in `.env-nano` computes missed experts on the CPU during
+decode. Strata turns that off by itself here (pinned host link 28.2 GB/s,
+its cutoff is 20), but on 2026-12-22 the same five requests through LiteLLM
+decoded at 34.8 tok/s without it and 38.3 tok/s with it (engine 0.1.88, one
+run each). Prefill did not change (630 / 629 tok/s cold). Eight threads gave
+38.5 tok/s, so six stays. CPU temperature averaged 58 C without, 65 C with
+six. Answer quality was not compared.
+
 ## Second tenant: Qwen4-35B-A3B on the same stack
 
 `strata-qwen4` is the same image and the same shape as the other managed GPU
@@ -198,6 +206,21 @@ the data volume, so run it deliberately, not on every start.
 | Route | `qwen4-35b` → `http://<lan>:8091/v1`; the route and the idle alias keep the pack-agnostic `qwen4-35b-a3b`, the *served* id is build-specific (`qwen4-35b-a3b-ud-q4_k_xl`); OpenCode lists only this one |
 | Vision | on — CPU reader tower, works on the serve path (the 0.2.29 app picture UI is NVIDIA-only) |
 | Idle management | its own `MODEL_CONTAINERS` entry, `boot_timeout` 1800 (first start downloads ~37.1 GB) |
+
+**The draft vocabulary has to be copied by hand.** With Strata 0.2.37 the
+prepared `mtp-rt` folder of this build has no `draft_vocab.bin`, the engine
+log says `strata mtp: cannot open .../draft_vocab.bin`, and drafting searches
+the full vocabulary. Copy the shipped list from the running container, then
+restart it:
+
+```bash
+docker exec strata-qwen4 cp /opt/strata/terminal/data/draft_vocab.bin \
+  /data/Strata-data/models/qwen4-35b-a3b/mtp-rt/draft_vocab.bin
+```
+
+Repeat this if `mtp-rt` is ever prepared again. On 2026-12-22, eight requests
+went from 73.8 to 77.9 tok/s with it (one run each), with 86 fewer experts
+cached in VRAM.
 
 All four tenants share the pin `STRATA_IMAGE_TAG=0.2.37-rocm-gfx120x`. Upstream does
 not build every release for every flavor (several recent tags have no
