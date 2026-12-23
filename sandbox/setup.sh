@@ -30,7 +30,7 @@ install_all() {
 
     mkdir -p "$lib/shims" "$units" "$HOME/.local/bin"
     mkdir -p -m 700 "$state" "$state/run" "$(dirname "$key")"
-    install -m 755 "$here/agentbox" "$here/deploy.py" "$here/drafts.py" "$here/repos.py" "$lib/"
+    install -m 755 "$here/agentbox" "$here/deploy.py" "$here/drafts.py" "$lib/"
     install -m 644 "$here/agentbox.toml" "$here/ssh_config" "$lib/"
     install -m 755 "$here/shims/docker" "$lib/shims/"
     ln -sfn docker "$lib/shims/docker-compose"
@@ -42,7 +42,7 @@ install_all() {
         say "Made an SSH key for the agents."
     fi
     if [ ! -e "$state/baseline" ]; then
-        say "Approving your compose projects and git settings as they are now:"
+        say "Approving your compose projects as they are now:"
         "$lib/agentbox" baseline
     fi
 
@@ -95,7 +95,7 @@ check() {
         grep -qF "\"$file\"" "$lib/agentbox.toml" \
             || result 1 "opencode.json reads $file, which agentbox.toml does not list"
     done
-    for file in agentbox deploy.py drafts.py repos.py agentbox.toml ssh_config shims/docker; do
+    for file in agentbox deploy.py drafts.py agentbox.toml ssh_config shims/docker; do
         cmp -s "$here/$file" "$lib/$file" || result 1 "$file differs from the installed copy"
     done
     [ -d "$lib/bin" ] && say "switched on: claude and opencode start in the sandbox" \

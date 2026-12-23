@@ -72,8 +72,9 @@ Agents work on a copy of these folders, at the usual path. They can edit, run an
 This machine keeps using your version until you run `agentbox approve`, look at the
 difference and answer `y`. `d` throws the agent's version away.
 
-- **Your own edits** go into the draft within seconds, or when the next agent starts. If you and an agent changed the same
-  file, `approve` shows both and asks which to keep.
+- **Your own edits** go into the draft when an agent starts, and when you run
+  `agentbox pending` or `approve`. If you and an agent changed the same file, `approve` shows
+  both and asks which to keep.
 - **Git** has one history for both sides. If an agent commits a draft, `git status` outside
   shows the file as modified until you approve. **Approve before you use `git commit -a`,**
   or you commit the old version again.
@@ -91,12 +92,6 @@ difference and answer `y`. `d` throws the agent's version away.
 - **Git config and hooks** of every repository that exists when an agent starts are read-only
   for it, so `git push -u` fails in the sandbox. Plain `git push` works. The sandbox never
   writes to a `.git` folder itself.
-- **A redirect** (`.git/commondir`), which points git to settings elsewhere, cannot be blocked
-  that way. The deploy helper looks for one every 20 seconds while a sandbox runs, and
-  `agentbox pending` lists it.
-- **New repositories** that an agent makes or clones are its own until its next start. When
-  one has settings or hooks that run programs, `agentbox pending` lists it and `approve`
-  shows them. **Look there before you use git in a new repository.**
 - **Memory**: one sandbox may use 60 GB (`memory` in `agentbox.toml`). Containers do not count.
 - **Claude Code's own state** (`.claude.json`: trusted folders, MCP servers) is a copy in
   `~/.claude`, made at the first start. Without the sandbox, Claude Code uses the original in
@@ -117,8 +112,9 @@ difference and answer `y`. `d` throws the agent's version away.
 - Secrets they need: the listed files in `/opt/secrets`, their own logins, and secrets in
   containers they can enter. opencode also sees Claude's login, for its Claude Agent
   provider.
-- Your git commands in a repository an agent has just made, see above, or in a folder that it
-  laid out like a bare repository.
+- Your own git commands where an agent tampered with git. Only the config and hooks of
+  repositories that existed when it started are read-only. In a new one, or with a file like
+  `.git/commondir`, an agent could make git run its program. Nothing warns you about that.
 - The network: data can leave, and services on the LAN can be reached.
 - `dashboard/.env`: `desktop-power-handler.sh` passes its `DESKTOP_SSH` to `ssh` outside
   the sandbox. This is a known and accepted gap.

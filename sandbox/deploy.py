@@ -32,7 +32,6 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import drafts  # noqa: E402
-import repos  # noqa: E402
 
 HOME = Path.home()
 STATE = Path(os.environ.get("AGENTBOX_STATE", HOME / ".local/state/agentbox"))
@@ -932,52 +931,10 @@ def load_settings():
     return tomllib.loads(Path(file).read_text())
 
 
-def sandbox_runs():
-    """Whether one runs now. Seen from outside, so an agent cannot hide its own."""
-    for folder in Path("/proc").glob("[0-9]*"):
-        with contextlib.suppress(OSError):
-            if ((folder / "comm").read_text() == "bwrap\n"
-                    and b"\0/run/agentbox/run\0" in (folder / "cmdline").read_bytes()):
-                return True
-    return False
-
-
-def follow_owner():
-    """Keeps taking the owner's own changes into the drafts, and looks at new repositories.
-
-    Only while a sandbox runs, and once more after the last one. Starting a sandbox and
-    `agentbox pending` look for themselves.
-    """
-    told, before = {}, False
-    while True:
-        now = sandbox_runs()
-        if not now and not before:
-            time.sleep(20)
-            continue
-        before = now
-        try:
-            settings = load_settings()
-            for folder in drafts.folders(settings):
-                try:
-                    folder.sync()
-                except (OSError, ValueError, drafts.Problem) as error:
-                    print(f"drafts: {error}", flush=True)
-            found = repos.waiting(settings)
-            for path in found:
-                if told.get(path) != found[path]:
-                    print(f"git settings that run programs, see `agentbox approve`: {path!r}",
-                          flush=True)
-            told = found
-        except (OSError, ValueError) as error:
-            print(f"follow_owner: {error}", flush=True)
-        time.sleep(20)
-
-
 def serve():
     SOCKET.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     SOCKET.unlink(missing_ok=True)
     os.umask(0o077)
-    threading.Thread(target=follow_owner, daemon=True).start()
     with Server(str(SOCKET), Handler) as server:
         server.serve_forever()
 
@@ -1049,17 +1006,14 @@ def command_line(settings, command, arguments):
         sys.exit("agentbox: this works only outside the sandbox")
     if command == "baseline":
         baseline(settings)
-        repos.trust(repos.everything(settings))
         (STATE / "baseline").touch()
         return
     files = sorted((STATE / "pending").glob("*.json"), key=lambda f: f.stat().st_mtime)
     changed, broken = drafts_waiting(settings)
-    git = repos.waiting(settings)
     if command == "pending":
         lines = [f"{f.stem}  {json.loads(f.read_text())['title']}" for f in files]
         lines += [drafts.summary(f) for f in changed]
         lines += [f"{f.title}  draft cannot be read: {error}" for f, error in broken]
-        lines += [f"{path}  git settings that run programs" for path in git]
         for line in lines or ["Nothing is waiting."]:
             print(drafts.printable(line))
         return
@@ -1068,8 +1022,7 @@ def command_line(settings, command, arguments):
         files = [f for f in files if f.stem == name]
         changed = [f for f in changed if f.title == name]
         broken = [(f, error) for f, error in broken if f.title == name]
-        git = {path: found for path, found in git.items() if path == name}
-    if not (files or changed or broken or git):
+    if not (files or changed or broken):
         sys.exit("Nothing is waiting under that name." if arguments else "Nothing is waiting.")
     for file in files:
         approve(file)
@@ -1077,8 +1030,6 @@ def command_line(settings, command, arguments):
         drafts.approve(folder)
     for folder, error in broken:
         drafts.discard(folder, error)
-    for path, found in git.items():
-        repos.approve(path, found)
 
 
 if __name__ == "__main__":

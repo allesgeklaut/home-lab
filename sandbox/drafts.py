@@ -1,8 +1,9 @@
 """Drafts: agents edit a copy of the folders this machine runs files from.
 
-In the sandbox the copy appears in place of the folder. Changes the owner makes to
-the folder go into the draft by themselves; changes agents make to the draft wait for
-`agentbox approve`. The record says what both looked like when they were last equal.
+In the sandbox the copy appears in place of the folder. Changes the owner makes to the
+folder go into the draft when an agent starts, and on `agentbox pending` or `approve`.
+Changes agents make to the draft wait for `agentbox approve`. The record says what both
+looked like when they were last equal.
 
 Agents control everything in a draft, so nothing here follows a link in it.
 """

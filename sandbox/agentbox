@@ -5,7 +5,7 @@
     agentbox shell claude|opencode    a shell that sees what the agent sees
     agentbox pending              requests and drafts that wait for you
     agentbox approve [NAME]       look at them and decide
-    agentbox baseline             allow all compose projects and git settings as they are now
+    agentbox baseline             allow every compose project as it is now
 
 The lists of folders are in agentbox.toml, next to this file.
 """
@@ -22,7 +22,6 @@ from pathlib import Path
 LIB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LIB))
 import drafts  # noqa: E402
-import repos  # noqa: E402
 
 HOME = Path.home()
 STATE = HOME / ".local/state/agentbox"
@@ -48,18 +47,28 @@ def is_plain(path):
     return os.path.realpath(path) == str(path)
 
 
-def protect_repository(git):
-    """The paths in a repository that agents may only read.
+def repositories(root):
+    """Every .git folder below a folder."""
+    for folder, names, _ in os.walk(root):
+        if ".git" in names:
+            yield Path(folder) / ".git"
+        names[:] = [n for n in names if n not in (".git", "node_modules", ".venv")]
 
-    Only what is there: nothing is ever written to a .git folder. What an agent adds, such
-    as a missing hooks folder or a commondir, is found by repos.py.
+
+def protect_repository(git):
+    """The paths in a repository that agents may only read: what makes git run programs.
+
+    Nothing is ever written to a .git folder, so only what is there can be protected.
     """
     if not is_plain(git):
         raise OSError(0, "it is reached through a link")
-    paths = [git / "config", git / "hooks", git / "commondir"]
-    hooks = repos.hook_folder(git, git.parent)
-    if hooks and hooks.is_dir() and git.parent in hooks.parents:
-        paths.append(hooks)
+    paths = [git / "config", git / "hooks"]
+    hooks = subprocess.run(["git", "config", "--file", git / "config", "core.hooksPath"],
+                           capture_output=True, text=True, cwd="/").stdout.rstrip("\n")
+    if hooks:
+        hooks = Path(os.path.normpath(git.parent / os.path.expanduser(hooks)))
+        if git.parent in hooks.parents:
+            paths.append(hooks)
     for path in paths:
         if path.exists():
             if not is_plain(path):
@@ -91,9 +100,7 @@ def mounts(settings, profile):
 
     protected, pinned = [], set()
     for root in map(expand, common["write"]):
-        for git in repos.find(root):
-            if git.is_file():
-                continue
+        for git in repositories(root):
             try:
                 protected += protect_repository(git)
             except OSError as error:
@@ -111,8 +118,6 @@ def mounts(settings, profile):
         result[folder.real] = ["--bind", str(folder.draft)]
         for path in folder.layer_folders():
             result[path] = ["--overlay-src", str(path), "--tmp-overlay"]
-    for path in repos.waiting(settings):
-        warn(f"git settings that run programs, see `agentbox approve`: {drafts.printable(path)}")
     for path in pinned_folders():
         if path.exists() and is_plain(path):
             pinned.add(path)
