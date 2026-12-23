@@ -99,8 +99,18 @@ check() {
     for file in agentbox deploy.py drafts.py agentbox.toml ssh_config shims/docker; do
         cmp -s "$here/$file" "$lib/$file" || result 1 "$file differs from the installed copy"
     done
-    [ -d "$lib/bin" ] && say "switched on: claude and opencode start in the sandbox" \
-        || say "not switched on yet: run ./setup.sh switch"
+    if [ -d "$lib/bin" ]; then
+        say "switched on"
+        for file in claude opencode; do
+            for unit in -ic -lic; do  # a new terminal, and a login as in tmux or over SSH
+                [ "$(env -i HOME="$HOME" TERM=dumb bash "$unit" "command -v $file" 2>/dev/null)" = "$lib/bin/$file" ] \
+                    && result 0 "$file starts in the sandbox (bash $unit)" \
+                    || result 1 "$file starts outside the sandbox (bash $unit)"
+            done
+        done
+    else
+        say "not switched on yet: run ./setup.sh switch"
+    fi
     file=$(outside)
     if [ -n "$file" ]; then say "running outside the sandbox:"; say "$file"; fi
     return $bad
