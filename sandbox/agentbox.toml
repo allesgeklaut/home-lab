@@ -74,7 +74,8 @@ env = [
 [claude]
 program = "~/.local/bin/claude"
 write = ["~/.claude", "~/.local/state/claude"]
-read = ["~/.local/share/claude"]
+# ~/.opencode/bin: strata/eval runs opencode as the agent under test.
+read = ["~/.local/share/claude", "~/.opencode/bin"]
 # These only make sense outside: they replace the program itself.
 outside = ["update", "upgrade", "install"]
 

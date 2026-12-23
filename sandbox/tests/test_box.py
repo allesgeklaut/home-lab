@@ -96,6 +96,9 @@ class Box(unittest.TestCase):
                                      "mv entrypoint.sh x-moved 2>/dev/null && echo moved && "
                                      "mv x-moved entrypoint.sh"), ["writable"])
 
+    def test_eval_can_start_its_agent(self):
+        self.assertEqual(self.inside("test -x ~/.opencode/bin/opencode && echo yes"), ["yes"])
+
     def test_agents_own_tools(self):
         self.assertEqual(self.inside("command -v docker git-ssh; echo $AGENTBOX")[-1], self.tool)
 
