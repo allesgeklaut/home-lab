@@ -135,6 +135,12 @@ UNIT
         printf '#!/bin/sh\nexec "%s/agentbox" %s "$@"\n' "$lib" "$name" > "$lib/bin/$name"
         chmod 755 "$lib/bin/$name"
     done
+    if curl -s -o /dev/null --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:4096/; then
+        say "The web service answers, now from inside the sandbox."
+    else
+        say "PROBLEM: the web service does not answer, see: journalctl -u opencode-web -n 30"
+        say "To go back: ./setup.sh unswitch"
+    fi
     say "Done. Open a new shell, and restart any claude or opencode still listed here:"
     outside
 }
