@@ -154,8 +154,6 @@ uninstall() {
     rm -f "$units"/agentbox-{deploy,ssh-agent}.service "$HOME/.local/bin/agentbox"
     systemctl --user daemon-reload
     rm -rf "${lib:?}"
-    # See seal() in agentbox.
-    find /opt/stacks "$HOME/projects" -path '*/.git/commondir' -size -3c -delete 2>/dev/null || true
     say "Removed. Approvals stay in $state, drafts and the SSH key in $(dirname "$key")."
 }
 

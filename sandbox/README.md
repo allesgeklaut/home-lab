@@ -89,9 +89,10 @@ difference and answer `y`. `d` throws the agent's version away.
 - **opencode's own window** (`opencode`) has a private server that ends with it. For work
   that should go on, use `oc` or the web interface.
 - **Git config and hooks** of every repository that exists when an agent starts are read-only
-  for it, so `git push -u` fails in the sandbox. Plain `git push` works. Each `.git` gets a
-  file `commondir` with a dot in it. It changes nothing for an ordinary repository, but keeps
-  agents from pointing git to settings elsewhere.
+  for it, so `git push -u` fails in the sandbox. Plain `git push` works. The sandbox never
+  writes to a `.git` folder itself.
+- **A redirect** (`.git/commondir`), which points git to settings elsewhere, cannot be blocked
+  that way. The deploy helper looks for one every 20 seconds, and `agentbox pending` lists it.
 - **New repositories** that an agent makes or clones are its own until its next start. When
   one has settings or hooks that run programs, `agentbox pending` lists it and `approve`
   shows them. **Look there before you use git in a new repository.**

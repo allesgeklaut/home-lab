@@ -48,29 +48,14 @@ def is_plain(path):
     return os.path.realpath(path) == str(path)
 
 
-def seal(git):
-    """Keeps git from taking its settings from elsewhere, where agents could change them.
-
-    A repository may name another folder for them in `commondir`. Naming itself changes
-    nothing for git, and gives the sandbox a file to keep read-only. The exceptions are
-    bare repositories and those with a work tree elsewhere: git would forget about that.
-    """
-    file = git / "commondir"
-    if repos.setting(git, "core.bare") == "true" or repos.setting(git, "core.worktree"):
-        if repos.read(file).strip() == b".":
-            file.unlink()
-        warn(f"{git} has an unusual layout, agents could point it to other settings")
-    elif repos.read(file).strip() != b".":
-        drafts.write(git, file.name, (b".\n", False))
-
-
 def protect_repository(git):
-    """The paths in a repository that agents may only read."""
+    """The paths in a repository that agents may only read.
+
+    Only what is there: nothing is ever written to a .git folder. What an agent adds, such
+    as a missing hooks folder or a commondir, is found by repos.py.
+    """
     if not is_plain(git):
         raise OSError(0, "it is reached through a link")
-    seal(git)
-    if not os.path.lexists(git / "hooks"):
-        (git / "hooks").mkdir()
     paths = [git / "config", git / "hooks", git / "commondir"]
     hooks = repos.hook_folder(git, git.parent)
     if hooks and hooks.is_dir() and git.parent in hooks.parents:

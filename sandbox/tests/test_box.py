@@ -24,7 +24,7 @@ agentbox = module_from_spec(spec_from_loader("agentbox", loader))
 loader.exec_module(agentbox)
 
 BOX = Path(__file__).resolve().parent.parent / "agentbox"
-READ_ONLY = [".git/config", ".git/hooks", ".git/commondir", "dashboard/.git/config"]
+READ_ONLY = [".git/config", ".git/hooks", "dashboard/.git/config"]
 DRAFTS = ["scripts", "security-watch-agent", "dashboard/host", "hooks", "dotfiles", "vibe",
           "webui/hooks", "trade-sentinel/hooks"]
 WRITABLE = [*DRAFTS, "scripts/server-health.sh", "dotfiles/bashrc", "security-watch-agent/.venv",
@@ -52,7 +52,7 @@ class Box(unittest.TestCase):
 
     def test_read_only_folders_cannot_be_moved_away(self):
         self.assertEqual(self.inside(
-            "for p in dashboard dashboard/host .git .git/commondir scripts dashboard/.git; do "
+            "for p in dashboard dashboard/host .git scripts dashboard/.git; do "
             "mv -T $p $p.moved 2>/dev/null && mv -T $p.moved $p && echo $p; done"), [], "moved")
 
     def test_drafts_do_not_reach_the_host(self):
@@ -66,12 +66,12 @@ class Box(unittest.TestCase):
         finally:
             self.inside(f"rm -f {names}")
 
-    def test_every_repository_is_sealed(self):
+    def test_every_repository_is_protected(self):
         repositories = [str(p) for root in ("/opt/stacks", Path.home() / "projects")
                         for p in repos.find(root) if p.is_dir()]
         self.assertGreater(len(repositories), 10)
         self.assertEqual(self.inside("for g in " + " ".join(repositories) + "; do for f in "
-                                     "config hooks commondir; do [ -w $g/$f ] && echo $g/$f; "
+                                     "config hooks; do [ -w $g/$f ] && echo $g/$f; "
                                      "done; done"), [], "writable")
 
     def test_docker_leaves_input_alone(self):
@@ -112,15 +112,11 @@ class Start(unittest.TestCase):
         subprocess.run(["git", "-C", self.git.parent, *arguments], check=True,
                        capture_output=True)
 
-    def test_seal(self):
-        agentbox.seal(self.git)
-        self.assertEqual((self.git / "commondir").read_text(), ".\n")
-        self.config("status")
-        for key, value in ("core.worktree", "/elsewhere"), ("core.bare", "true"):
-            subprocess.run(["git", "config", "--file", self.git / "config", key, value], check=True)
-            with contextlib.redirect_stderr(io.StringIO()):
-                agentbox.seal(self.git)
-            self.assertFalse((self.git / "commondir").exists())
+    def test_git_folders_are_left_alone(self):
+        (self.git / "hooks").rename(self.git / "old")
+        before = sorted(self.git.rglob("*"))
+        self.assertEqual(list(agentbox.protect_repository(self.git)), [self.git / "config"])
+        self.assertEqual(sorted(self.git.rglob("*")), before)
 
     def test_hooks_elsewhere_are_protected(self):
         (self.git.parent / ".githooks").mkdir()
