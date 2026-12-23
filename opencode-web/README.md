@@ -22,6 +22,12 @@ is kept as a second layer; the web UI signs in once per device and keeps
 a session cookie for 30 days (no repeated password prompts like v1's
 HTTP Basic Auth).
 
+## Sandbox
+
+After `sandbox/setup.sh switch`, the service runs in the sandbox described in
+[`sandbox/README.md`](../sandbox/README.md). The switch adds a systemd drop-in
+(`opencode-web.service.d/agentbox.conf`), so running `install.sh` again keeps it.
+
 ## Requirements
 
 - Linux with systemd

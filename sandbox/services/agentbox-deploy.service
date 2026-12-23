@@ -1,0 +1,11 @@
+[Unit]
+Description=Deploy helper for agents in the sandbox (Docker and git push)
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/.local/lib/agentbox/deploy.py serve
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

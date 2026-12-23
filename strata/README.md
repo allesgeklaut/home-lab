@@ -32,7 +32,7 @@ Wiring, all in `litellm/`:
 
 | What | Where |
 | --- | --- |
-| Route `qwen3.8-flash-next` → `http://<lan>:8090/v1` | `litellm/config.yaml` |
+| Route `qwen3.8-flash-next` → `http://<lan>:8090/v1` | `litellm/config/config.yaml` |
 | Idle management of the `strata` container | `litellm/compose.yml` → `MODEL_CONTAINERS` |
 | Stopped before ComfyUI starts | `litellm/compose.yml` → `GPU_CONTAINERS` (comfyui-proxy) |
 | LiteLLM allowed to start/stop the containers | `portainer/lifecycle/policy.example.json` → `gpu_containers` (live copy: `/opt/secrets/lifecycle-policy.json`) |
@@ -239,7 +239,7 @@ llama.cpp:
 1. **Metrics dialect.** Strata publishes vLLM's metric names
    (`vllm:num_requests_running`, `vllm:num_requests_waiting`) instead of
    llama.cpp's `requests_processing`/`requests_deferred`. `IDLE_GAUGE_FAMILIES`
-   in `litellm/custom_callbacks.py` accepts both; llama.cpp's gauges win when a
+   in `litellm/config/custom_callbacks.py` accepts both; llama.cpp's gauges win when a
    backend offers both, so the existing slots are unchanged.
 2. **The text body.** `/metrics` answers JSON to a plain request (the web
    monitor reads it) and Prometheus text only for `?format=prometheus` — hence
@@ -398,7 +398,7 @@ KEY=$(docker exec strata strata launch --show-key --preset docker)
    `released … reason=post_call_success` for a real request.
 2. **Model id.** `curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8090/v1/models | jq -r '.data[].id'`
    lists the family **plus the size**: measured `qwen3.8-flash-next-iq3_s` on
-   this host, which is why `litellm/config.yaml` names that id upstream and
+   this host, which is why `litellm/config/config.yaml` names that id upstream and
    `MODEL_CONTAINERS` carries it under `aliases` (the idle timer resolves the
    upstream name from the logs). Strata answers to any name unless started with
    `--strict-model`, so a mismatch would not 400 — it would only make responses
@@ -433,7 +433,7 @@ curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8091/v1/models | jq -r 
 ```
 
 The route and the idle alias keep the pack-agnostic `qwen4-35b-a3b`
-(`litellm/config.yaml`, `MODEL_CONTAINERS`); Strata answers to any name,
+(`litellm/config/config.yaml`, `MODEL_CONTAINERS`); Strata answers to any name,
 so requests work regardless of the build. The *served* id
 (`GET /v1/models`, and the label on the metrics gauges) is
 build-specific — `qwen4-35b-a3b-ud-q4_k_xl` on this build,
@@ -462,7 +462,7 @@ Remove the Qwen4 tenant:
 
 ```sh
 cd /opt/stacks/strata && docker compose stop strata-qwen4 && docker compose rm -f strata-qwen4
-# then drop: the qwen4-35b entry in litellm/config.yaml, its
+# then drop: the qwen4-35b entry in litellm/config/config.yaml, its
 # MODEL_CONTAINERS entry, STRATA_QWEN4_API_BASE, strata-qwen4 from
 # GPU_CONTAINERS (comfyui-proxy), strata-qwen4 from
 # scripts/server-health.sh ALLOW_STOPPED, `strata-qwen4` from the lifecycle

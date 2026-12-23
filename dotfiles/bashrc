@@ -166,3 +166,9 @@ export ENGRAM_CLOUD_TOKEN="$(cat /opt/secrets/engram-cloud.token)"
 # bun
 export BUN_INSTALL="$HOME/.bun"
 export PATH="$BUN_INSTALL/bin:$PATH"
+
+# claude and opencode start in the sandbox, once `sandbox/setup.sh switch` has made
+# this folder. Must come last so that it wins over the real programs.
+if [ -d "$HOME/.local/lib/agentbox/bin" ]; then
+    export PATH="$HOME/.local/lib/agentbox/bin:$PATH"
+fi

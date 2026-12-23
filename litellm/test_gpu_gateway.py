@@ -5,7 +5,7 @@ import sys
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "config"))
 from gpu_containers import PortainerContainers
 
 

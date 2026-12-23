@@ -20,11 +20,23 @@ When merging a feature branch into `main`, create a merge commit
 (`git merge --no-ff <branch>`) instead of a fast-forward, so the branch's
 history is preserved as a distinct unit.
 
+## Sandbox — when `$AGENTBOX` is set
+
+You run in the sandbox described in `/opt/stacks/sandbox/README.md`.
+
+* `scripts/`, `dotfiles/`, `vibe/`, `security-watch-agent/`, `dashboard/host/`
+  and the `hooks/` folders are drafts: edit, run and commit them as usual, but this machine uses
+  your version only after the user runs `agentbox approve` in their own terminal.
+  When you are done with such a change, run `request-approval`, which sends them a
+  message, and mention it in your answer.
+* `docker` goes through a helper. When it asks for approval, pass that on to the
+  user and repeat the command afterwards; do not look for a way around it.
+
 ## Playwright (browser testing) — applies to all projects
 
 * Screenshots, page snapshots, console logs — every artifact goes to
-  `/opt/stacks/.playwright-out/` (configured via `--output-dir` on the
-  playwright MCP server in this repo's `opencode.json`). Read them from
+  `/opt/stacks/.playwright-out/` (configured via `--output-dir` of the shared
+  playwright MCP server in `playwright-mcp/compose.yml`). Read them from
   there directly — never `find /` for them. Add the folder to the repo's
   `.gitignore` when testing a repo that tracks it.
 * `filename` on `browser_take_screenshot` MUST be an absolute path under

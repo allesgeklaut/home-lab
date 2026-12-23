@@ -1,0 +1,5 @@
+# The agents' ~/.ssh/config. They use their own key, held by an ssh-agent outside.
+Host *
+    IdentityAgent /run/agentbox/run/ssh-agent.sock
+    UserKnownHostsFile ~/.ssh/known_hosts ~/.ssh/known_hosts2
+    StrictHostKeyChecking accept-new

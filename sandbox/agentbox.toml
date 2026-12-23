@@ -1,0 +1,121 @@
+# What the agents see. Everything not listed here does not exist for them.
+# Changes take effect after `./setup.sh install` and a restart of the agent.
+
+memory = "60G"      # for one sandbox and everything in it, but not for containers
+processes = 4000
+
+[common]
+# Read and write.
+write = [
+    "/opt/stacks",
+    "~/projects",
+    "~/.engram",
+]
+# Read only.
+read = [
+    "~/.local/bin",
+    "~/.local/lib",
+    "~/.local/share/uv",
+    "~/.bun",
+    "~/.agents",
+    "~/.gitconfig",
+    "~/.config/nvim",
+    "/opt/nvim-linux-x86_64",
+    "~/.local/state/security-watch",
+    "~/.local/state/server-health",
+    "~/.homelab-ctrl",
+]
+# Agents get a draft of these folders, because this host runs files from them, or
+# reads settings from them, outside the sandbox. `agentbox approve` takes a draft
+# over. The git config and hooks of every repository are read only.
+drafts = [
+    "/opt/stacks/scripts",                # cron: server-health.sh
+    "/opt/stacks/security-watch-agent",   # cron
+    "/opt/stacks/dashboard/host",         # systemd: homelab-stream, homelab-desktop
+    "/opt/stacks/hooks",                  # git hooks, here and in the next two
+    "/opt/stacks/webui/hooks",
+    "/opt/stacks/trade-sentinel/hooks",
+    "/opt/stacks/dotfiles",               # ~/.bashrc, ~/.profile, ~/.gitconfig, nvim
+    "/opt/stacks/vibe",                   # ~/.vibe: starts MCP servers
+]
+# In the drafts, folders with these names are the real ones. What agents write to them
+# goes into a layer that is gone when their sandbox ends.
+layers = [".venv", "node_modules", ".state"]
+# Empty although their folder is visible.
+hide = [
+    "~/.homelab-ctrl/desktop-spool",      # wakes or powers off the desktop
+    "~/.homelab-ctrl/stream-spool",
+]
+# The files opencode.json and its plugins read. Agents can read these too.
+secrets = [
+    "/opt/secrets/litellm.key",
+    "/opt/secrets/github.token",
+    "/opt/secrets/trilium.token",
+    "/opt/secrets/deep-research.token",
+    "/opt/secrets/dr-research-url",
+    "/opt/secrets/comfyui-mcp.url",
+    "/opt/secrets/ntfy-backup.token",
+]
+# Caches of the sandbox's own, kept between runs.
+keep = [
+    "~/.cache/uv",
+    "~/.cache/pip",
+    "~/.npm",
+    "~/.cargo",
+    "~/.local/share/godot",
+]
+# Environment variables that are passed on; * matches the rest of a name.
+env = [
+    "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "NO_COLOR",
+    "LANG", "LC_*", "TZ", "EDITOR", "VISUAL",
+    "OPENCODE_*", "CLAUDE_*", "ANTHROPIC_*", "ENGRAM_*",
+]
+
+[claude]
+program = "~/.local/bin/claude"
+write = ["~/.claude", "~/.local/state/claude"]
+# ~/.opencode/bin: strata/eval runs opencode as the agent under test.
+read = ["~/.local/share/claude", "~/.opencode/bin"]
+# These only make sense outside: they replace the program itself.
+outside = ["update", "upgrade", "install"]
+
+[opencode]
+program = "~/.opencode/bin/opencode"
+# ~/.claude is here because opencode's Claude Agent provider runs Claude Code.
+write = [
+    "~/.local/share/opencode",
+    "~/.local/state/opencode",
+    "~/.cache/opencode",
+    "~/.claude",
+    "~/.local/state/claude",
+]
+read = ["~/.opencode", "~/.config/opencode", "~/.local/share/claude"]
+outside = ["upgrade", "update", "uninstall"]
+
+# Where the owner hears that something waits for approval. The same channel as in
+# opencode.json, but not read from there: agents could send the token elsewhere.
+[notify]
+server = "https://ntfy.johannesnetwork.org"
+topic = "opencode"
+token_file = "/opt/secrets/ntfy-backup.token"
+
+[deploy]
+# Containers an agent may not enter or inspect, and whose projects always ask.
+# Anything with the Docker socket or full privileges is treated the same way.
+blocked = ["portainer", "watchtower", "lifecycle-gateway"]
+# Entering or deploying these asks every time. So does anything that sees the host's processes.
+ask = ["homelab-ctrl"]
+
+# Projects that may change their image version without asking.
+# start = false: `up` only prepares the container, LiteLLM starts it on demand.
+[deploy.projects."/opt/stacks/strata"]
+free_version = true
+start = false
+
+# Variables these projects need besides their own .env.
+[deploy.projects."/opt/stacks/webui"]
+env_files = ["/opt/secrets/webui.env", "/opt/secrets/trainlocks.env"]
+variables.TAILSCALE_IP = { file = "/opt/secrets/dr-research-url", pattern = '^https?://([0-9.]+)' }
+
+[deploy.projects."/opt/stacks/portainer/lifecycle"]
+env_files = ["/opt/stacks/portainer/.env"]

@@ -1,0 +1,14 @@
+[Unit]
+Description=Holds the agents' SSH key, which they can use but not read
+
+[Service]
+Environment=SSH_AUTH_SOCK=%h/.local/state/agentbox/run/ssh-agent.sock
+ExecStartPre=/bin/rm -f %h/.local/state/agentbox/run/ssh-agent.sock
+# -P none: otherwise an agent could have it load libraries, which run out here.
+ExecStart=/usr/bin/ssh-agent -D -P none -a %h/.local/state/agentbox/run/ssh-agent.sock
+ExecStartPost=/bin/sh -c 'until [ -S "$SSH_AUTH_SOCK" ]; do sleep 0.1; done; exec ssh-add -q %h/.local/share/agentbox/ssh_key'
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

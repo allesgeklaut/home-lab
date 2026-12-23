@@ -77,7 +77,7 @@ _install_stubs()
 os.environ.setdefault(
     "OPENCODE_GO_MODELS", "deepseek-v4.1-flash,mimo-v2.6-flash"
 )
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "config"))
 
 import custom_callbacks as cc  # noqa: E402
 
@@ -1640,7 +1640,7 @@ class TestProcessSingleton(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def _load_dynamic(name):
         spec = importlib.util.spec_from_file_location(
-            name, ROOT / "custom_callbacks.py"
+            name, ROOT / "config/custom_callbacks.py"
         )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
