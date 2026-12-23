@@ -5,18 +5,21 @@ It passes chat requests for the two models under test, adds the API key itself
 gets a 403. Each request's settings (not its text) are logged, to show what
 actually reaches the model.
 
-    proxy.py MAX_TOKENS MODEL...
+It listens on a Unix socket, because the sandboxes have no network.
+
+    proxy.py LITELLM_HOST:PORT MAX_TOKENS MODEL...
 """
 
 import http.client
 import json
+import socketserver
 import sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
-UPSTREAM = ("litellm", 4000)
+UPSTREAM = sys.argv[1]
 KEY = open("/run/litellm.key").read().strip()
-MAX_TOKENS = int(sys.argv[1])
-ALLOWED = set(sys.argv[2:])
+MAX_TOKENS = int(sys.argv[2])
+ALLOWED = set(sys.argv[3:])
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -40,7 +43,7 @@ class Handler(BaseHTTPRequestHandler):
         request.pop("max_completion_tokens", None)
         request["max_tokens"] = MAX_TOKENS
         body = json.dumps(request).encode()
-        upstream = http.client.HTTPConnection(*UPSTREAM, timeout=3600)
+        upstream = http.client.HTTPConnection(UPSTREAM, timeout=3600)
         upstream.request(
             "POST",
             self.path,
@@ -61,5 +64,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_error(403)
 
+    def log_message(self, *_):  # the default expects a network address
+        pass
 
-ThreadingHTTPServer(("0.0.0.0", 4000), Handler).serve_forever()
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+Server("/run/proxy/proxy.sock", Handler).serve_forever()

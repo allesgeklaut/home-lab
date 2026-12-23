@@ -5,7 +5,7 @@
       "package": "aisdk:@ai-sdk/openai-compatible",
       "name": "LiteLLM through the eval proxy",
       "settings": {
-        "baseURL": "http://proxy:4000/v1",
+        "baseURL": "http://127.0.0.1:4000/v1",
         "apiKey": "added-by-proxy"
       },
       "models": {

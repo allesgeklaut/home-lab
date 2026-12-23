@@ -7,15 +7,20 @@
 """
 
 import argparse
+import contextlib
+import functools
+import hashlib
+import io
 import json
 import re
-import os
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import time
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 TASKS = HERE / "tasks"
@@ -31,102 +36,147 @@ LIMITS = {"qwen4": 600, "nano": 1320}
 MAX_TOKENS = 65536
 # The order in which they run.
 SUITE = ["runner", "cache", "rotate", "cron", "migrator", "leases", "resolver"]
-IMAGE = "strata-eval:2"
-NETWORK = "strata-eval"
-PROXY = "strata-eval-proxy"
 LITELLM_URL = "http://127.0.0.1:4000/v1/chat/completions"
 KEY_FILE = Path("/opt/secrets/litellm.key")
 OPENCODE = Path.home() / ".opencode/bin/opencode"
-USER = f"{os.getuid()}:{os.getgid()}"
 
-# Every container we start: no privileges, nothing writable except what we mount.
-CONFINED = [
-    "--rm",
-    "--user", USER,
-    "--read-only",
-    "--cap-drop", "ALL",
-    "--security-opt", "no-new-privileges",
-    "--pids-limit", "256",
-    "--memory", "1536m",
-    "--memory-swap", "1536m",
-    "--cpus", "4",
-    "--tmpfs", "/tmp:exec,size=256m,mode=1777",
+# What the sandboxes get on top of the host's /usr, at fixed versions.
+TOOLS = HERE / ".tools"
+PACKAGES = ["pytest==8.3.4", "pyyaml==6.0.2"]
+RIPGREP = "ripgrep-14.1.1-x86_64-unknown-linux-musl"
+RIPGREP_URL = f"https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/{RIPGREP}.tar.gz"
+RIPGREP_SHA256 = "4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e"
+
+MIB = 1024 * 1024
+# bwrap cannot limit resources, so systemd does it for each sandbox.
+CAPS = [
+    "systemd-run", "--user", "--scope", "--quiet", "--collect",
+    "-p", "MemoryMax=1536M", "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue",
+    "-p", "TasksMax=256", "-p", "CPUQuota=400%",
 ]
 
 
-def docker(*args, **kwargs):
-    return subprocess.run(["docker", *args], capture_output=True, text=True, **kwargs)
-
-
-def checked(*args):
-    result = docker(*args)
-    if result.returncode:
-        raise SystemExit(f"docker {args[0]} failed: {result.stderr.strip()}")
-    return result.stdout
-
-
-def build_image():
-    if docker("image", "inspect", IMAGE).returncode == 0:
+def install_tools():
+    """Python with pytest, and ripgrep. Kept until a version above changes."""
+    stamp = TOOLS / "installed"
+    version = subprocess.run(["/usr/bin/python3", "--version"], capture_output=True,
+                             text=True, check=True).stdout.strip()
+    wanted = "\n".join([version, *PACKAGES, RIPGREP_SHA256])
+    if stamp.exists() and stamp.read_text() == wanted:
         return
-    with tempfile.TemporaryDirectory() as context:
-        shutil.copy(HERE / "Dockerfile", context)
-        checked("build", "-t", IMAGE, context)
+    print("installing the tools", flush=True)
+    subprocess.run(["/usr/bin/python3", "-m", "venv", "--clear", TOOLS], check=True)
+    subprocess.run([TOOLS / "bin/python", "-m", "pip", "install", "--quiet",
+                    "--disable-pip-version-check", *PACKAGES], check=True)
+    # Sandboxes see this folder as /tools, so commands like pytest must point there.
+    for script in (TOOLS / "bin").iterdir():
+        if script.is_file() and not script.is_symlink():
+            script.write_bytes(script.read_bytes().replace(
+                f"#!{TOOLS}/".encode(), b"#!/tools/", 1))
+    with urllib.request.urlopen(RIPGREP_URL, timeout=60) as response:
+        archive = response.read()
+    if hashlib.sha256(archive).hexdigest() != RIPGREP_SHA256:
+        raise SystemExit("ripgrep: the download does not match its checksum")
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        (TOOLS / "bin/rg").write_bytes(tar.extractfile(f"{RIPGREP}/rg").read())
+    (TOOLS / "bin/rg").chmod(0o755)
+    (TOOLS / "hosts").write_text("127.0.0.1 localhost\n")
+    stamp.write_text(wanted)
 
 
-def start_network():
-    """An internal network whose only other member is the proxy."""
-    stop_network()
-    checked(
-        "network", "create", "--internal",
-        "-o", "com.docker.network.bridge.gateway_mode_ipv4=isolated",
-        NETWORK,
-    )
-    checked(
-        "run", "-d", "--name", PROXY, *CONFINED,
-        "--network", "litellm_default",
-        "-v", f"{HERE / 'proxy.py'}:/proxy.py:ro",
-        "-v", f"{KEY_FILE}:/run/litellm.key:ro",
-        IMAGE, "python", "-I", "/proxy.py", str(MAX_TOKENS),
-        *MODELS.values(),
-    )
-    checked("network", "connect", "--alias", "proxy", NETWORK, PROXY)
-    time.sleep(1)
+@functools.cache
+def caps():
+    if shutil.which("systemd-run") and subprocess.run(
+            [*CAPS, "true"], capture_output=True).returncode == 0:
+        return CAPS
+    print("systemd is out of reach: sandboxes run without limits of their own", flush=True)
+    return []
 
 
-def stop_network():
-    docker("rm", "-f", PROXY)
-    docker("network", "rm", NETWORK)
+def sandbox(mounts, command, network=False):
+    """A command that sees the system's programs and the mounts, and nothing else.
+
+    No network unless asked for, an empty environment, no privileges, and nothing
+    writable except /tmp and what the mounts allow.
+    """
+    return [str(part) for part in [
+        *caps(),
+        "bwrap", "--unshare-all", *(["--share-net"] if network else []),
+        "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
+        "--hostname", "sandbox", "--clearenv",
+        "--setenv", "PATH", "/tools/bin:/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
+        "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
+        "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+        "--ro-bind", "/etc/alternatives", "/etc/alternatives",
+        "--ro-bind", TOOLS, "/tools", "--ro-bind", TOOLS / "hosts", "/etc/hosts",
+        "--proc", "/proc", "--dev", "/dev",
+        "--size", 256 * MIB, "--tmpfs", "/tmp",
+        *mounts, "--remount-ro", "/", "--", *command,
+    ]]
 
 
-def sandbox_args(work):
+@contextlib.contextmanager
+def proxy(log):
+    """Runs proxy.py and gives the folder with its socket, a sandbox's only way out."""
+    with tempfile.TemporaryDirectory() as folder, open(log, "a") as handle:
+        process = subprocess.Popen(
+            sandbox(
+                ["--bind", folder, "/run/proxy",
+                 "--ro-bind", HERE / "proxy.py", "/proxy.py",
+                 "--ro-bind", KEY_FILE, "/run/litellm.key"],
+                ["python", "-I", "/proxy.py", urlsplit(LITELLM_URL).netloc, MAX_TOKENS,
+                 *MODELS.values()],
+                network=True,
+            ),
+            stdin=subprocess.DEVNULL, stdout=handle,
+        )
+        try:
+            for _ in range(100):
+                if (Path(folder) / "proxy.sock").exists():
+                    break
+                if process.poll() is not None:
+                    raise SystemExit("the proxy stopped at once")
+                time.sleep(0.1)
+            else:
+                raise SystemExit("the proxy did not start")
+            yield folder
+        finally:
+            process.kill()
+            process.wait()
+
+
+def agent_command(work, socket, *arguments):
+    """OpenCode in a sandbox whose port 4000 leads to the proxy's socket."""
     home = "/home/agent"
-    return [
-        *CONFINED,
-        "--network", NETWORK,
-        "--tmpfs", f"{home}:exec,size=256m,uid={os.getuid()},gid={os.getgid()}",
-        # OpenCode writes its own state next to its config; all of it is thrown away.
-        "--tmpfs", f"{home}/.config/opencode:size=16m,uid={os.getuid()},gid={os.getgid()}",
-        "-e", f"HOME={home}",
-        "-v", f"{OPENCODE}:/usr/local/bin/opencode:ro",
-        "-v", f"{HERE / 'opencode.json'}:{home}/.config/opencode/opencode.json:ro",
-        "-v", f"{work}:/work",
-        "-w", "/work",
-    ]
+    config = f"{home}/.config/opencode"
+    return sandbox(
+        ["--size", 256 * MIB, "--tmpfs", home, "--setenv", "HOME", home,
+         # OpenCode writes its own state next to its config; all of it is thrown away.
+         "--size", 16 * MIB, "--tmpfs", config,
+         "--ro-bind", HERE / "opencode.json", f"{config}/opencode.json",
+         "--ro-bind", OPENCODE, "/opencode",
+         "--ro-bind", socket, "/run/proxy",
+         "--bind", work, "/work", "--chdir", "/work"],
+        ["sh", "-c",
+         "socat TCP-LISTEN:4000,bind=127.0.0.1,reuseaddr,fork "
+         "UNIX-CONNECT:/run/proxy/proxy.sock & exec \"$@\"",
+         "sh", "/opencode", *arguments],
+    )
 
 
 def grade(work, task):
-    """Run the hidden tests on a copy, in a container with no network at all."""
+    """Run the hidden tests on a copy, in a sandbox with no network at all."""
     result = None
     try:
-        result = docker(
-            "run", *CONFINED, "--network", "none",
-            "-v", f"{work}:/work:ro",
-            "-v", f"{task / 'hidden'}:/hidden:ro",
-            IMAGE, "sh", "-c",
-            "cp -r /work /tmp/g && cp /hidden/*.py /tmp/g/ && cd /tmp/g && "
-            "timeout 90 python -m pytest -v --noconftest -c /dev/null --rootdir . "
-            "-p no:cacheprovider test_hidden.py 2>&1 || true",
-            timeout=150,
+        result = subprocess.run(
+            sandbox(
+                ["--ro-bind", work, "/work", "--ro-bind", task / "hidden", "/hidden"],
+                ["sh", "-c",
+                 "cp -r /work /tmp/g && cp /hidden/*.py /tmp/g/ && cd /tmp/g && "
+                 "timeout 90 python -m pytest -v --noconftest -c /dev/null --rootdir . "
+                 "-p no:cacheprovider test_hidden.py 2>&1 || true"],
+            ),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, timeout=150,
         )
     except subprocess.TimeoutExpired:
         pass
@@ -153,16 +203,14 @@ def tool_stats(events):
     return calls, failed
 
 
-def run_coding(model, task, folder, limit):
+def run_coding(model, task, folder, limit, socket):
     work = folder / "work"
     shutil.rmtree(folder, ignore_errors=True)
     shutil.copytree(task / "repo", work)
-    name = f"strata-eval-agent-{os.getpid()}"
-    command = [
-        "docker", "run", "--name", name, *sandbox_args(work), IMAGE,
-        "opencode", "run", "--standalone", "--auto", "--format", "json",
+    command = agent_command(
+        work, socket, "run", "--standalone", "--auto", "--format", "json",
         "-m", f"local/{MODELS[model]}", (task / "prompt.md").read_text(),
-    ]
+    )
     started = time.monotonic()
     timed_out = False
     with open(folder / "events.jsonl", "w") as out, open(folder / "stderr.log", "w") as err:
@@ -175,7 +223,7 @@ def run_coding(model, task, folder, limit):
             timed_out = True
         finally:
             if process.poll() is None:
-                docker("kill", name)
+                process.kill()  # takes everything in the sandbox with it
                 process.wait(timeout=60)
     seconds = time.monotonic() - started
     passed, total, output = grade(work, task)
@@ -230,9 +278,8 @@ def run(args):
     done = {(r["model"], r["id"]) for r in load_results(out) if "error" not in r}
     names = [n for n in SUITE if not args.only or n in args.only]
     deadline = next_time(args.until)
-    build_image()
-    try:
-        start_network()
+    install_tools()
+    with proxy(out / "proxy.log") as socket:  # logs what reached the models
         for model in args.models:
             todo = [n for n in names if (model, n) not in done]
             if not todo or time.time() >= deadline:
@@ -244,7 +291,8 @@ def run(args):
                     break
                 limit = args.limit or LIMITS[model]
                 try:
-                    result = run_coding(model, TASKS / name, out / model / name, limit)
+                    result = run_coding(model, TASKS / name, out / model / name, limit,
+                                        socket)
                 except Exception as error:  # record it and carry on
                     result = {"error": f"{type(error).__name__}: {error}", "solved": False}
                 record = {"model": model, "id": name, "effort": EFFORT[model],
@@ -252,12 +300,8 @@ def run(args):
                 with open(out / "results.jsonl", "a") as handle:
                     handle.write(json.dumps(record) + "\n")
                 print(time.strftime("%T"), json.dumps(record), flush=True)
-        if time.time() >= deadline:
-            print(f"stopped at {args.until}; resume with --out {out}", flush=True)
-    finally:
-        with open(out / "proxy.log", "a") as handle:  # what reached the models
-            handle.write(docker("logs", PROXY).stdout)
-        stop_network()
+    if time.time() >= deadline:
+        print(f"stopped at {args.until}; resume with --out {out}", flush=True)
     report(out)
 
 
@@ -290,7 +334,7 @@ def report(out):
 
 def verify():
     """Every task: hidden tests must fail on the start code and pass on the solution."""
-    build_image()
+    install_tools()
     ok = sorted(p.name for p in TASKS.iterdir() if p.is_dir()) == sorted(SUITE)
     for name in SUITE:
         task = TASKS / name

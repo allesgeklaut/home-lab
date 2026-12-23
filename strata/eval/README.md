@@ -46,13 +46,24 @@ during a run swaps the tested one out, so leave the GPU alone.
 
 ## Sandbox
 
-Agents and the grading of their code run in containers with a read-only file
-system, no capabilities, a non-root user and memory and process limits.
+Agents and the grading of their code run in `bwrap` sandboxes. These see the
+system's programs (`/usr`), the tools in `.tools/` and their task, not the rest of
+the machine: no home folder, no repo, no secrets, an empty environment and no
+privileges.
 
 - An agent can write only its own copy of the task (`/work`) and throwaway temp
-  space. Its only network peer is `proxy.py`, which passes chat requests for the
-  two models to LiteLLM and adds the key, so the key never enters the sandbox.
-- Grading has no network at all.
+  space. It has no network, only a socket to `proxy.py`, which passes chat requests
+  for the two models to LiteLLM and adds the key, so the key never enters the sandbox.
+- Grading has no network and no socket.
+- `systemd-run` limits each sandbox to 1.5 GB of memory, 256 processes and 4 CPUs.
+  Without a user systemd (say, inside another sandbox) `run.py` says so and runs
+  without these limits.
+
+Needs `bwrap`, `socat` and Python's `venv` on the host. The first run downloads
+pytest, PyYAML and ripgrep at fixed versions into `.tools/`.
+
+Runs from before 2026-12-23 used Docker with other versions of Python and git. Do not
+compare them with newer ones.
 
 ## Reading the results
 
