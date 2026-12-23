@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import urllib.request
 from collections import deque
 from pathlib import Path
 
@@ -48,6 +49,14 @@ GRANT_SECONDS = 3600
 
 class Refused(Exception):
     """The answer is no; the text tells the agent why."""
+
+
+class NeedsOwner(Refused):
+    """Not without the owner. `news` is what to send them, if they do not know yet."""
+
+    def __init__(self, text, news=None):
+        super().__init__(text)
+        self.news = news
 
 
 # --- what the owner approved ----------------------------------------------------------
@@ -77,12 +86,43 @@ def approved_file(folder):
 def ask_owner(kind, title, key, **details):
     """Leaves a request for `agentbox approve` and tells the agent to wait."""
     name = key[:6]
+    known = (STATE / "pending" / f"{name}.json").exists()
     write_json(STATE / "pending" / f"{name}.json",
                {"kind": kind, "title": title, "key": key, "time": time.time(), **details})
-    raise Refused(
+    raise NeedsOwner(
         f"This needs the owner's approval: {title}\n"
         f"Ask them to run `agentbox approve {name}` in a terminal outside the sandbox, "
-        "then repeat this command.")
+        "then repeat this command.",
+        None if known else f"{title}\nagentbox approve {name}")
+
+
+def announce_drafts(settings):
+    """For an agent that has finished a change to the drafts."""
+    changed, _ = drafts_waiting(settings)
+    if not changed:
+        raise Refused("No draft has changes that wait for the owner.")
+    raise NeedsOwner("The owner has been told. They decide with `agentbox approve`.",
+                     "\n".join([*map(drafts.summary, changed), "agentbox approve"]))
+
+
+def notify(settings, agent, news):
+    """Sends the owner a message through ntfy. Failing to do so stops nothing."""
+    target = settings.get("notify")
+    if not target:
+        return
+    agent = {"claude": "Claude Code", "opencode": "opencode"}.get(agent, "an agent")
+    try:
+        body = {"topic": target["topic"], "title": f"Approval needed · {agent}", "priority": 4,
+                "tags": ["🔐"], "message": "\n".join(
+                    drafts.printable(line)[:300] for line in news.split("\n")[:8])}
+        token = Path(target["token_file"]).read_text().strip()
+        urllib.request.urlopen(urllib.request.Request(
+            target["server"], json.dumps(body).encode(),
+            {"Content-Type": "application/json", "Authorization": f"Bearer {token}",
+             "User-Agent": "agentbox"}),  # Cloudflare refuses Python's own name
+            timeout=10).close()
+    except (OSError, ValueError, KeyError) as error:
+        print(f"ntfy: {type(error).__name__} {getattr(error, 'code', '')}", flush=True)
 
 
 used = threading.local()  # the grants of the command at hand
@@ -853,12 +893,17 @@ class Handler(socketserver.StreamRequestHandler):
                     guard = PushFilter(lambda lines: check_push(settings, cwd, lines))
             elif request["kind"] == "docker":
                 command, project = docker_command(settings, cwd, list(map(str, request["argv"])))
+            elif request["kind"] == "drafts":
+                announce_drafts(settings)
             else:
                 raise Refused("unknown request")
             env = project.environment() if project else DOCKER_ENV
             code = self.run(command, lock, guard, None if request["kind"] == "git" else env)
         except Refused as reason:
             self.tell(lock, str(reason))
+            if getattr(reason, "news", None):
+                threading.Thread(target=notify, args=(
+                    settings, request.get("agent"), reason.news)).start()
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as error:  # say so instead of hanging up

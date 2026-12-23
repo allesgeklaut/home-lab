@@ -91,6 +91,13 @@ write = [
 read = ["~/.opencode", "~/.config/opencode", "~/.local/share/claude"]
 outside = ["upgrade", "update", "uninstall"]
 
+# Where the owner hears that something waits for approval. The same channel as in
+# opencode.json, but not read from there: agents could send the token elsewhere.
+[notify]
+server = "https://ntfy.johannesnetwork.org"
+topic = "opencode"
+token_file = "/opt/secrets/ntfy-backup.token"
+
 [deploy]
 # Containers an agent may not enter or inspect, and whose projects always ask.
 # Anything with the Docker socket or full privileges is treated the same way.

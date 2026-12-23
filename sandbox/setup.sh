@@ -35,6 +35,7 @@ install_all() {
     install -m 755 "$here/shims/docker" "$lib/shims/"
     ln -sfn docker "$lib/shims/docker-compose"
     ln -sfn docker "$lib/shims/git-ssh"
+    ln -sfn docker "$lib/shims/request-approval"
     ln -sfn "$lib/agentbox" "$HOME/.local/bin/agentbox"
 
     if [ ! -f "$key" ]; then

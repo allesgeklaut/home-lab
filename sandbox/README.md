@@ -39,7 +39,8 @@ a server that can itself log in here.
 `claude` and `opencode` work as before. To see what an agent sees:
 `agentbox shell opencode`.
 
-When an agent needs your approval, it says so. Then, in your own terminal:
+When an agent needs your approval, it says so, and you get a message in the same ntfy
+channel as from opencode. Then, in your own terminal:
 
 ```bash
 agentbox pending

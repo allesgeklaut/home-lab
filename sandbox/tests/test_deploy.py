@@ -71,6 +71,32 @@ class Compose(unittest.TestCase):
         self.refused("compose", "up", "-d", because="new project")
         self.assertEqual(len(list((self.root / "state/pending").iterdir())), 1)
 
+    def test_owner_hears_of_it_once(self):
+        news = []
+        for _ in range(2):
+            with self.assertRaises(deploy.NeedsOwner) as caught:
+                self.docker("compose", "up")
+            news.append(caught.exception.news)
+        self.assertIn(f"new project {self.app}\nagentbox approve ", news[0])
+        self.assertIsNone(news[1])
+
+    def test_message(self):
+        token = self.root / "token"
+        token.write_text("secret\n")
+        self.settings["notify"] = {"server": "http://ntfy.test", "topic": "t",
+                                   "token_file": str(token)}
+        with mock.patch.object(deploy.urllib.request, "urlopen") as send:
+            deploy.notify(self.settings, "claude", "one\x1b[2K\ntwo")
+            request = send.call_args[0][0]
+            send.side_effect = OSError
+            with mock.patch("builtins.print") as log:
+                deploy.notify(self.settings, "claude", "x")
+            self.assertNotIn("secret", str(log.call_args))
+        body = json.loads(request.data)
+        self.assertEqual((body["topic"], body["title"], body["message"]),
+                         ("t", "Approval needed · Claude Code", "one\\x1b[2K\ntwo"))
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+
     def test_code_and_environment_are_free(self):
         self.approve()
         (self.app / "Dockerfile").write_text("FROM scratch\nLABEL a=b\n")

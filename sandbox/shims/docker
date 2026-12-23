@@ -1,6 +1,8 @@
 #!/usr/bin/python3 -I
 """Stands in for docker (and, as git-ssh, for ssh to GitHub) inside the sandbox.
 
+As request-approval, it tells the owner that a draft is ready.
+
 It passes the command to the deploy helper outside and relays input and output.
 """
 
@@ -20,6 +22,8 @@ def request():
     arguments = sys.argv[1:]
     if name == "docker":
         return {"kind": "docker", "argv": arguments}
+    if name == "request-approval":
+        return {"kind": "drafts"}
     if name == "docker-compose":
         return {"kind": "docker", "argv": ["compose", *arguments]}
     # git-ssh: [options] host command
@@ -37,6 +41,8 @@ def reads_input(message):
     """Real docker leaves standard input alone, except for these."""
     if message["kind"] == "git":
         return True
+    if message["kind"] != "docker":
+        return False
     items = message["argv"]
     if items[:1] == ["compose"]:
         return "exec" in items
@@ -56,7 +62,7 @@ def reads_input(message):
 
 def main():
     connection = socket.socket(socket.AF_UNIX)
-    message = {**request(), "cwd": os.getcwd()}
+    message = {**request(), "cwd": os.getcwd(), "agent": os.environ.get("AGENTBOX")}
     try:
         connection.connect(SOCKET)
     except OSError:
