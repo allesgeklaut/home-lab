@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 import stat
 import sys
 from pathlib import Path
@@ -298,3 +299,13 @@ def approve(folder):
                      "Keep [m]ine, take the [a]gent's, [n]ot now:", "man")
         if answer != "n":
             folder.settle([name], answer == "a")
+
+
+def discard(folder, error):
+    """The way out when a draft cannot even be read, for example because it is too large."""
+    print(f"\n\033[1m{folder.title}\033[0m\nThe draft cannot be read: {printable(str(error))}")
+    print(f"It is in {folder.draft}. You can remove files there yourself, or start over.")
+    if ask("Throw away ALL changes in this draft? [y]es, [n]o:", "yn") == "y":
+        shutil.rmtree(folder.draft)
+        folder.sync()
+        print("The draft is a fresh copy again. Restart running agents, so that they see it.")

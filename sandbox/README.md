@@ -52,8 +52,10 @@ agentbox approve      # shows what changes and asks
 | see status and logs, restart, stop, `exec` | allowed |
 | change anything else in a compose file: image, mounts, ports, privileges, command | asks, once per change |
 | pull new versions of images without a version number, delete volumes | asks every time |
-| deploy, stop or restart `portainer`, `watchtower`, `lifecycle`; enter `homelab-ctrl` | asks every time |
+| deploy, stop or restart `portainer`, `watchtower`, `lifecycle` | asks every time |
+| deploy the dashboard or enter `homelab-ctrl`, which sees the host's processes | asks every time |
 | enter `portainer`, `watchtower`, `lifecycle-gateway` | refused |
+| use `provider`, `label_file` or `include` in a compose file | refused |
 | change files this machine runs, such as `scripts` or `dotfiles` | goes into a draft, see below |
 | `docker run`, `cp`, `compose run` and the like | refused |
 
@@ -86,8 +88,16 @@ difference and answer `y`. `d` throws the agent's version away.
   comes from `engram setup claude-code`.
 - **opencode's own window** (`opencode`) has a private server that ends with it. For work
   that should go on, use `oc` or the web interface.
-- **Every repository's git config and hooks** are read-only for agents, so `git push -u`
-  fails in the sandbox. Plain `git push` works.
+- **Git config and hooks** of every repository that exists when an agent starts are read-only
+  for it, so `git push -u` fails in the sandbox. Plain `git push` works. Each `.git` gets a
+  file `commondir` with a dot in it. It changes nothing for git, but keeps agents from
+  pointing git to settings elsewhere.
+- **New repositories** that an agent makes or clones are its own until its next start. When
+  one has settings or hooks that run programs, `agentbox pending` lists it and `approve`
+  shows them. **Look there before you use git in a new repository.**
+- **Memory**: one sandbox may use 60 GB (`memory` in `agentbox.toml`). Containers do not count.
+- **Claude Code's MCP servers** get their keys from the sandbox. A Claude Code started without
+  it shows some of them as failed; `./setup.sh unswitch` removes them.
 - **Updates**: `claude update` and `opencode upgrade` run outside. Automatic updates are off
   in the sandbox.
 - **`/tmp` and most of the home folder** are empty at every start.
@@ -102,6 +112,8 @@ difference and answer `y`. `d` throws the agent's version away.
 - Secrets they need: the listed files in `/opt/secrets`, their own logins, and secrets in
   containers they can enter. opencode also sees Claude's login, for its Claude Agent
   provider.
+- Your git commands in a repository an agent has just made, see above, or in a folder that it
+  laid out like a bare repository.
 - The network: data can leave, and services on the LAN can be reached.
 - `dashboard/.env`: `desktop-power-handler.sh` passes its `DESKTOP_SSH` to `ssh` outside
   the sandbox. This is a known and accepted gap.

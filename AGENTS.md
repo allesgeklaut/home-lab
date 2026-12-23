@@ -24,8 +24,8 @@ history is preserved as a distinct unit.
 
 You run in the sandbox described in `/opt/stacks/sandbox/README.md`.
 
-* `scripts/`, `dotfiles/`, `vibe/`, `security-watch-agent/`, `dashboard/host/` and
-  `hooks/` are drafts: edit, run and commit them as usual, but this machine uses
+* `scripts/`, `dotfiles/`, `vibe/`, `security-watch-agent/`, `dashboard/host/`
+  and the `hooks/` folders are drafts: edit, run and commit them as usual, but this machine uses
   your version only after the user runs `agentbox approve` in their own terminal.
   Tell them when you are done with such a change.
 * `docker` goes through a helper. When it asks for approval, pass that on to the

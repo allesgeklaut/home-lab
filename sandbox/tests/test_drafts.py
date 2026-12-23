@@ -147,6 +147,18 @@ class Drafts(unittest.TestCase):
         shown = self.approve("n")
         self.assertIn(r"rm x\r\x1b[2Kfine\u202e", shown)
 
+    def test_too_large_a_draft_can_be_dropped(self):
+        (self.draft / "big").write_bytes(b"x" * 3000)
+        with mock.patch.object(drafts, "MAX_TOTAL", 2000):
+            folder = drafts.folders(self.settings)[0]
+            with self.assertRaises(drafts.Problem) as caught:
+                folder.sync()
+            with mock.patch("builtins.input", return_value="y"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                drafts.discard(folder, caught.exception)
+        self.assertIsNone(drafts.summary(self.sync()))
+        self.assertTrue((self.real / "run.sh").exists())
+
     def test_lost_draft_deletes_nothing(self):
         import shutil
         shutil.rmtree(self.draft)

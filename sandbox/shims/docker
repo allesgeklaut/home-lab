@@ -33,6 +33,27 @@ def request():
     os.execvp("ssh", ["ssh", *arguments])
 
 
+def reads_input(message):
+    """Real docker leaves standard input alone, except for these."""
+    if message["kind"] == "git":
+        return True
+    items = message["argv"]
+    if items[:1] == ["compose"]:
+        return "exec" in items
+    if items[:1] == ["container"]:
+        items = items[1:]
+    if items[:1] != ["exec"]:
+        return False
+    items = items[1:]
+    while items and items[0].startswith("-"):
+        option = items.pop(0)
+        if option == "--interactive" or re.fullmatch(r"-[a-z]*i[a-z]*", option):
+            return True
+        if option in ("-e", "--env", "-u", "--user", "-w", "--workdir") and items:
+            items.pop(0)
+    return False
+
+
 def main():
     connection = socket.socket(socket.AF_UNIX)
     message = {**request(), "cwd": os.getcwd()}
@@ -45,7 +66,7 @@ def main():
 
     def feed():
         try:
-            while data := os.read(0, 65536):
+            while reads_input(message) and (data := os.read(0, 65536)):
                 connection.sendall(struct.pack("!BI", 0, len(data)) + data)
             connection.sendall(struct.pack("!BI", 0, 0))
         except OSError:

@@ -5,7 +5,7 @@
     agentbox shell claude|opencode    a shell that sees what the agent sees
     agentbox pending              requests and drafts that wait for you
     agentbox approve [NAME]       look at them and decide
-    agentbox baseline             allow every compose project as it is now
+    agentbox baseline             allow all compose projects and git settings as they are now
 
 The lists of folders are in agentbox.toml, next to this file.
 """
@@ -22,6 +22,7 @@ from pathlib import Path
 LIB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LIB))
 import drafts  # noqa: E402
+import repos  # noqa: E402
 
 HOME = Path.home()
 STATE = HOME / ".local/state/agentbox"
@@ -44,14 +45,14 @@ def is_plain(path):
     return os.path.realpath(path) == str(path)
 
 
-def repositories(root):
-    """Git folders up to four levels down."""
-    for folder, names, _ in os.walk(root):
-        depth = len(Path(folder).relative_to(root).parts)
-        if ".git" in names:
-            yield Path(folder) / ".git"
-        names[:] = [] if depth >= 3 else [
-            n for n in names if n not in (".git", "node_modules", ".venv", "data")]
+def seal(git):
+    """Keeps git from taking its settings from elsewhere, where agents could change them.
+
+    A repository may name another folder for them in `commondir`. Naming itself changes
+    nothing for git, and gives the sandbox a file to keep read-only.
+    """
+    if repos.read(git / "commondir").strip() != b".":
+        drafts.write(git, "commondir", (b".\n", False))
 
 
 def pinned_folders():
@@ -78,8 +79,15 @@ def mounts(settings, profile):
 
     protected, pinned = [], set()
     for root in map(expand, common["write"]):
-        for git in repositories(root):
-            for path in (git / "config", git / "hooks"):
+        for git in repos.find(root):
+            if git.is_file():
+                continue
+            try:
+                if is_plain(git):
+                    seal(git)
+            except OSError as error:
+                warn(f"cannot protect {git}: {error.strerror}")
+            for path in (git / "config", git / "hooks", git / "commondir"):
                 if path.exists() and is_plain(path):
                     protected.append(path)
                 elif path.name == "hooks" and is_plain(git) and not os.path.lexists(path):
@@ -90,14 +98,18 @@ def mounts(settings, profile):
     for path in protected:
         show("--ro-bind", path)
     for folder in drafts.folders(settings):
+        protected.append(folder.real)
         try:
             folder.sync()
-        except (OSError, drafts.Problem) as error:
-            sys.exit(f"agentbox: no draft of {folder.real}: {error}")
+        except (OSError, ValueError, drafts.Problem) as error:
+            warn(f"{folder.title} is read-only this time, see `agentbox approve`: {error}")
+            show("--ro-bind", folder.real)
+            continue
         result[folder.real] = ["--bind", str(folder.draft)]
         for path in folder.layer_folders():
             result[path] = ["--overlay-src", str(path), "--tmp-overlay"]
-        protected.append(folder.real)
+    for path in repos.waiting(settings):
+        warn(f"git settings that run programs, see `agentbox approve`: {drafts.printable(path)}")
     for path in pinned_folders():
         if path.is_dir() and is_plain(path):
             pinned.add(path)
@@ -134,8 +146,7 @@ def environment(settings, name):
         "UV_TOOL_DIR": f"{HOME}/.cache/uv/tools",
         "DISABLE_AUTOUPDATER": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1",
     })
-    if name == "claude":
-        env.update(secret_variables(settings))
+    env.update(secret_variables(settings))  # opencode can start Claude Code as well
     return env
 
 
@@ -263,6 +274,16 @@ def sync_claude(settings, box, env):
     record.write_text(json.dumps(sorted(wanted)))
 
 
+def forget_claude_servers(settings):
+    """Takes them out again. Without the sandbox, their secrets would be missing."""
+    record = STATE / "claude-servers.json"
+    if record.exists():
+        for name in json.loads(record.read_text()):
+            subprocess.run([str(expand(settings["claude"]["program"])), "mcp", "remove",
+                            "-s", "user", "--", name], capture_output=True)
+        record.unlink()
+
+
 def start(settings, name, arguments):
     profile = settings[name]
     program = str(expand(profile["program"]))
@@ -294,6 +315,8 @@ def main():
         rest = arguments[1:] or ["/bin/bash", "--norc"]
         full = [*limits(settings), *sandbox(settings, arguments[0]), "--", *rest]
         os.execvpe(full[0], full, environment(settings, arguments[0]))
+    elif command == "forget-claude-servers":  # for setup.sh
+        forget_claude_servers(settings)
     elif command in ("pending", "approve", "baseline"):
         import deploy
         deploy.command_line(settings, command, arguments)

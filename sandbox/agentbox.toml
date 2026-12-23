@@ -1,7 +1,7 @@
 # What the agents see. Everything not listed here does not exist for them.
 # Changes take effect after `./setup.sh install` and a restart of the agent.
 
-memory = "16G"      # for one sandbox and everything in it
+memory = "60G"      # for one sandbox and everything in it, but not for containers
 processes = 4000
 
 [common]
@@ -32,7 +32,9 @@ drafts = [
     "/opt/stacks/scripts",                # cron: server-health.sh
     "/opt/stacks/security-watch-agent",   # cron
     "/opt/stacks/dashboard/host",         # systemd: homelab-stream, homelab-desktop
-    "/opt/stacks/hooks",                  # git hooks of this repository
+    "/opt/stacks/hooks",                  # git hooks, here and in the next two
+    "/opt/stacks/webui/hooks",
+    "/opt/stacks/trade-sentinel/hooks",
     "/opt/stacks/dotfiles",               # ~/.bashrc, ~/.profile, ~/.gitconfig, nvim
     "/opt/stacks/vibe",                   # ~/.vibe: starts MCP servers
 ]
@@ -94,7 +96,7 @@ outside = ["upgrade", "update", "uninstall"]
 # Containers an agent may not enter or inspect, and whose projects always ask.
 # Anything with the Docker socket or full privileges is treated the same way.
 blocked = ["portainer", "watchtower", "lifecycle-gateway"]
-# Entering these asks every time.
+# Entering or deploying these asks every time. So does anything that sees the host's processes.
 ask = ["homelab-ctrl"]
 
 # Projects that may change their image version without asking.

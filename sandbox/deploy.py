@@ -25,12 +25,14 @@ import tempfile
 import threading
 import time
 import tomllib
+from collections import deque
 from pathlib import Path
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import drafts  # noqa: E402
+import repos  # noqa: E402
 
 HOME = Path.home()
 STATE = Path(os.environ.get("AGENTBOX_STATE", HOME / ".local/state/agentbox"))
@@ -123,7 +125,16 @@ class Tolerant(yaml.SafeLoader):
     """Reads compose's own tags such as !reset too."""
 
 
-Tolerant.add_multi_constructor("!", lambda loader, suffix, node: None)
+def without_tag(loader, _, node):
+    """Compose's own tags, such as !override, do not hide what is below them."""
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node, deep=True)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    return loader.construct_scalar(node)
+
+
+Tolerant.add_multi_constructor("!", without_tag)
 
 
 class Project:
@@ -139,10 +150,17 @@ class Project:
         self.files = files or self.default_files()
         self.frozen = {}
         self.copies = tempfile.TemporaryDirectory(prefix="agentbox-")
+        try:
+            self.load()
+        except BaseException:
+            self.close()
+            raise
+
+    def load(self):
         for file in self.files:
             self.freeze(file)
             self.check_links_to_files(file)
-        env = folder / ".env"
+        env = self.folder / ".env"
         self.has_env = env.exists()
         if self.has_env:
             self.freeze(env)
@@ -150,10 +168,14 @@ class Project:
         for service in self.config.get("services", {}).values():
             for entry in service.get("env_file") or []:
                 path = Path(entry["path"] if isinstance(entry, dict) else entry)
-                if in_reach(settings, path) and path.exists() and path not in self.frozen:
+                if in_reach(self.settings, path) and path.exists() and path not in self.frozen:
                     self.freeze(path)
         self.name = self.config["name"]
-        self.critical = self.is_critical()
+        rules = [service_rule(self.settings, key, service)
+                 for key, service in self.config.get("services", {}).items()]
+        rules += [container_rule(self.settings, info) for info in self.containers()]
+        self.critical = "blocked" in rules  # could control Docker or this machine
+        self.asks = "ask" in rules
         self.view = self.make_view()
 
     def close(self):
@@ -185,6 +207,21 @@ class Project:
                 and "file" in s["extends"] for s in services.values()):
             raise Refused(f"{file} pulls in other compose files, which this helper does "
                           "not support. Ask the owner to deploy it.")
+        # Compose shows what is in a label file, whatever file that is.
+        if any(isinstance(s, dict) and "label_file" in s for s in services.values()):
+            raise Refused(f"{file} uses label_file; write the labels into it instead")
+
+    def containers(self):
+        """The containers that commands for this project name would act on."""
+        done = subprocess.run(["docker", "ps", "-aq", "--filter",
+                               f"label=com.docker.compose.project={self.name}"],
+                              capture_output=True, text=True, env=DOCKER_ENV)
+        result = [inspect_container(c) for c in done.stdout.split()]
+        for info in result:
+            owner = info["Config"]["Labels"].get("com.docker.compose.project.working_dir", "")
+            if owner != str(self.folder):
+                raise Refused(f"the project name {self.name} belongs to {owner}")
+        return result
 
     def compose(self, *arguments):
         """A docker compose command that sees the frozen files."""
@@ -202,22 +239,32 @@ class Project:
         """Variables a start script would set, from the places agentbox.toml names."""
         env = dict(DOCKER_ENV)
         for file in map(Path, self.rules.get("env_files", [])):
+            if not file.exists():
+                continue
             text = (safe_read(file) if in_reach(self.settings, file) else file.read_bytes())
             for name, value in re.findall(r"(?m)^\s*(?:export\s+)?(\w+)=(.*)$", text.decode()):
                 if not name.startswith(("DOCKER_", "COMPOSE_", "LD_")) and name not in DOCKER_ENV:
-                    env[name] = " ".join(shlex.split(value, comments=True))
+                    try:
+                        env[name] = " ".join(shlex.split(value, comments=True))
+                    except ValueError:
+                        raise Refused(f"{file}: the quotes around {name} do not match") from None
         for name, source in self.rules.get("variables", {}).items():
-            found = re.search(source["pattern"], Path(source["file"]).read_text())
+            file = Path(source["file"])
+            found = file.exists() and re.search(source["pattern"], file.read_text())
             env[name] = found[1] if found else ""
         return env
 
     def render(self):
         done = subprocess.run(
-            self.compose("config", "--format", "json", "--no-env-resolution"),
+            self.compose("--profile", "*", "config", "--format", "json", "--no-env-resolution"),
             capture_output=True, text=True, env=self.environment(), stdin=subprocess.DEVNULL)
         if done.returncode:
             raise Refused(f"docker compose cannot read this project:\n{done.stderr.strip()}")
-        return json.loads(done.stdout)
+        config = json.loads(done.stdout)
+        if any("provider" in s for s in config.get("services", {}).values()):
+            raise Refused("a service with a provider runs a program on this machine; "
+                          "this helper does not support that")
+        return config
 
     def make_view(self):
         """The settings that need approval, and where links in them lead."""
@@ -258,25 +305,15 @@ class Project:
             "folder": str(self.folder), "files": [str(f) for f in self.files],
             "view": self.view, "folders": self.folders()})
 
-    def is_critical(self):
-        """Projects that could control Docker or this machine."""
-        blocked = self.settings["deploy"]["blocked"]
-        for key, service in self.config.get("services", {}).items():
-            if service.get("container_name", key) in blocked or service.get("privileged"):
-                return True
-            if any(gives_control(v.get("source", "")) for v in service.get("volumes") or []):
-                return True
-        return False
-
-    def need_approval(self, action):
+    def need_approval(self, action, deploys=True):
         known = read_json(approved_file(self.folder), {})
         if known.get("view") != self.view:
             title = f"changed settings of {self.folder}" if known else f"new project {self.folder}"
             ask_owner("settings", title, digest(str(self.folder), self.view),
                       folder=str(self.folder), files=[str(f) for f in self.files],
                       old=known.get("view", {}), view=self.view, folders=self.folders())
-        if self.critical:
-            built = any("build" in s for s in self.config["services"].values())
+        if self.critical or (self.asks and deploys):
+            built = deploys and any("build" in s for s in self.config["services"].values())
             need_grant(f"{action} in {self.folder}"
                        + (" (check `git diff` there first, it builds from that code)" if built else ""),
                        str(self.folder), action)
@@ -333,6 +370,19 @@ def inspect_container(name):
     if done.returncode:
         raise Refused(f"no such container: {name}")
     return json.loads(done.stdout)[0]
+
+
+def service_rule(settings, key, service):
+    """The same as container_rule, for a service in a compose file."""
+    names = {key, service.get("container_name", key)}
+    if (names & set(settings["deploy"]["blocked"]) or service.get("privileged")
+            or service.get("use_api_socket")
+            or any(gives_control(v.get("source")) for v in service.get("volumes") or [])
+            or {"ALL", "SYS_ADMIN", "CAP_SYS_ADMIN"} & set(service.get("cap_add") or [])):
+        return "blocked"
+    if names & set(settings["deploy"]["ask"]) or service.get("pid") == "host":
+        return "ask"
+    return None
 
 
 def container_rule(settings, info):
@@ -521,7 +571,9 @@ def compose_action(settings, project, flags, action, rest):
                  "rm": ["-f", "--force", "--stop", "-s", "-v", "--volumes"]}.get(action, [])
         valued = [] if action == "rm" else ACT[1]
         given, names, chosen = options(rest, ACT[0] + extra, valued)
-        if project.critical or {"-v", "--volumes"} & set(names):
+        # Also for these: a changed file could add commands to run when a container stops.
+        project.need_approval(title, deploys=False)
+        if {"-v", "--volumes"} & set(names) and not project.critical:
             need_grant(f"{title} in {project.folder}", str(project.folder), action, rest)
         if action in ("restart", "start"):
             done = subprocess.run(run("ps", "-aq", "--", *service_names(chosen)),
@@ -557,7 +609,7 @@ def compose_action(settings, project, flags, action, rest):
     if action in ("up", "create", "build"):
         given, names, chosen = options(rest, *{"up": UP, "create": CREATE, "build": BUILD}[action])
         service_names(chosen)
-        project.need_approval(title)
+        project.need_approval(title, deploys=action != "build")
         if names.get("--pull") not in (None, True, "never", "missing"):
             need_pull(project, chosen or list(services), title)
         if action == "up":
@@ -647,17 +699,47 @@ def git_command(host, command):
 
 
 def is_ancestor(settings, cwd, old, new):
-    """Asks git in a sandbox of its own, since the repository belongs to the agent."""
+    """Whether `new` builds on `old`.
+
+    The repository belongs to the agent, and git would believe a forged history in it. So
+    git only hands out the commits, in a sandbox of its own, and each hash is checked here.
+    """
     command = ["bwrap", "--unshare-all", "--die-with-parent", "--clearenv",
-               "--setenv", "PATH", "/usr/bin", "--setenv", "GIT_NO_REPLACE_OBJECTS", "1",
-               "--setenv", "HOME", "/tmp", "--ro-bind", "/usr", "/usr",
+               "--setenv", "PATH", "/usr/bin", "--setenv", "HOME", "/tmp",
+               "--ro-bind", "/usr", "/usr",
                "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
                "--symlink", "usr/bin", "/bin", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
     for root in writable_roots(settings):
         command += ["--ro-bind-try", str(root), str(root)]
-    done = subprocess.run([*command, "--", "git", "-C", cwd, "merge-base", "--is-ancestor",
-                           old, new], capture_output=True, stdin=subprocess.DEVNULL)
-    return done.returncode == 0
+    git = subprocess.Popen([*command, "--", "git", "-C", cwd, "cat-file", "--batch"],
+                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL)
+    queue, seen = deque([new]), {new}
+    try:
+        while queue:
+            commit = queue.popleft()
+            if commit == old:
+                return True
+            git.stdin.write(commit.encode() + b"\n")
+            git.stdin.flush()
+            head = git.stdout.readline().split()
+            if head[1:] == [b"missing"]:
+                continue
+            if len(head) != 3 or head[1] != b"commit":
+                return False
+            body = git.stdout.read(int(head[2]) + 1)[:-1]
+            if hashlib.sha1(b"commit %d\0" % len(body) + body).hexdigest() != commit:
+                return False
+            for line in body.partition(b"\n\n")[0].split(b"\n"):
+                if line.startswith(b"parent ") and (parent := line[7:].decode()) not in seen:
+                    seen.add(parent)
+                    queue.append(parent)
+        return False
+    except (OSError, ValueError):
+        return False
+    finally:
+        git.kill()
+        git.communicate()
 
 
 def check_push(settings, cwd, lines):
@@ -810,13 +892,24 @@ def load_settings():
 
 
 def follow_owner():
-    """Keeps taking the owner's own changes into the drafts, while agents run."""
+    """Keeps taking the owner's own changes into the drafts, and looks at new repositories."""
+    told = {}
     while True:
         try:
-            for folder in drafts.folders(load_settings()):
-                folder.sync()
-        except (OSError, ValueError, drafts.Problem) as error:
-            print(f"drafts: {error}", flush=True)
+            settings = load_settings()
+            for folder in drafts.folders(settings):
+                try:
+                    folder.sync()
+                except (OSError, ValueError, drafts.Problem) as error:
+                    print(f"drafts: {error}", flush=True)
+            found = repos.waiting(settings)
+            for path in found:
+                if told.get(path) != found[path]:
+                    print(f"git settings that run programs, see `agentbox approve`: {path!r}",
+                          flush=True)
+            told = found
+        except (OSError, ValueError) as error:
+            print(f"follow_owner: {error}", flush=True)
         time.sleep(20)
 
 
@@ -873,35 +966,59 @@ def baseline(settings):
             print(f"  skipped   {entry['Name']}: {reason}")
             continue
         project.save_approval()
-        note = " (always asks)" if project.critical else ""
+        note = " (deploying asks)" if project.asks else ""
+        note = " (always asks)" if project.critical else note
         print(f"  approved  {entry['Name']}{note}")
         project.close()
+
+
+def drafts_waiting(settings):
+    """Folders with a draft to look at, and those whose draft cannot be read."""
+    changed, broken = [], []
+    for folder in drafts.folders(settings):
+        try:
+            if drafts.summary(folder.sync()):
+                changed.append(folder)
+        except (OSError, ValueError, drafts.Problem) as error:
+            broken.append((folder, error))
+    return changed, broken
 
 
 def command_line(settings, command, arguments):
     if os.environ.get("AGENTBOX"):
         sys.exit("agentbox: this works only outside the sandbox")
-    files = sorted((STATE / "pending").glob("*.json"), key=lambda f: f.stat().st_mtime)
     if command == "baseline":
         baseline(settings)
-    elif command == "pending":
-        for file in files:
-            title = json.loads(file.read_text())["title"].encode("unicode_escape").decode()
-            print(f"{file.stem}  {title}")
-        waiting = [line for f in drafts.folders(settings) if (line := drafts.summary(f.sync()))]
-        for line in waiting or ([] if files else ["Nothing is waiting."]):
-            print(line)
-    else:
-        changed = [f for f in drafts.folders(settings) if drafts.summary(f.sync())]
-        if arguments:
-            files = [f for f in files if f.stem == arguments[0]]
-            changed = [f for f in changed if f.title == arguments[0].rstrip("/")]
-        if not files and not changed:
-            sys.exit("Nothing is waiting under that name." if arguments else "Nothing is waiting.")
-        for file in files:
-            approve(file)
-        for folder in changed:
-            drafts.approve(folder)
+        repos.trust(repos.everything(settings))
+        (STATE / "baseline").touch()
+        return
+    files = sorted((STATE / "pending").glob("*.json"), key=lambda f: f.stat().st_mtime)
+    changed, broken = drafts_waiting(settings)
+    git = repos.waiting(settings)
+    if command == "pending":
+        lines = [f"{f.stem}  {json.loads(f.read_text())['title']}" for f in files]
+        lines += [drafts.summary(f) for f in changed]
+        lines += [f"{f.title}  draft cannot be read: {error}" for f, error in broken]
+        lines += [f"{path}  git settings that run programs" for path in git]
+        for line in lines or ["Nothing is waiting."]:
+            print(drafts.printable(line))
+        return
+    if arguments:
+        name = arguments[0].rstrip("/")
+        files = [f for f in files if f.stem == name]
+        changed = [f for f in changed if f.title == name]
+        broken = [(f, error) for f, error in broken if f.title == name]
+        git = {path: found for path, found in git.items() if path == name}
+    if not (files or changed or broken or git):
+        sys.exit("Nothing is waiting under that name." if arguments else "Nothing is waiting.")
+    for file in files:
+        approve(file)
+    for folder in changed:
+        drafts.approve(folder)
+    for folder, error in broken:
+        drafts.discard(folder, error)
+    for path, found in git.items():
+        repos.approve(path, found)
 
 
 if __name__ == "__main__":

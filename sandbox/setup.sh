@@ -30,7 +30,7 @@ install_all() {
 
     mkdir -p "$lib/shims" "$units" "$HOME/.local/bin"
     mkdir -p -m 700 "$state" "$state/run" "$(dirname "$key")"
-    install -m 755 "$here/agentbox" "$here/deploy.py" "$here/drafts.py" "$lib/"
+    install -m 755 "$here/agentbox" "$here/deploy.py" "$here/drafts.py" "$here/repos.py" "$lib/"
     install -m 644 "$here/agentbox.toml" "$here/ssh_config" "$lib/"
     install -m 755 "$here/shims/docker" "$lib/shims/"
     ln -sfn docker "$lib/shims/docker-compose"
@@ -41,8 +41,8 @@ install_all() {
         ssh-keygen -q -t ed25519 -N '' -C "agents@$(hostname)" -f "$key"
         say "Made an SSH key for the agents."
     fi
-    if [ -z "$(ls "$state/approved" 2>/dev/null)" ]; then
-        say "Approving your compose projects as they are now:"
+    if [ ! -e "$state/baseline" ]; then
+        say "Approving your compose projects and git settings as they are now:"
         "$lib/agentbox" baseline
     fi
 
@@ -95,7 +95,7 @@ check() {
         grep -qF "\"$file\"" "$lib/agentbox.toml" \
             || result 1 "opencode.json reads $file, which agentbox.toml does not list"
     done
-    for file in agentbox deploy.py drafts.py agentbox.toml ssh_config shims/docker; do
+    for file in agentbox deploy.py drafts.py repos.py agentbox.toml ssh_config shims/docker; do
         cmp -s "$here/$file" "$lib/$file" || result 1 "$file differs from the installed copy"
     done
     [ -d "$lib/bin" ] && say "switched on: claude and opencode start in the sandbox" \
@@ -113,12 +113,13 @@ switch_on() {
     [ "$answer" = y ] || exit 1
     sudo mkdir -p "$(dirname "$dropin")"
     # In here the limits come from the service, see limits() in agentbox.
+    limit() { sed -nE "s/^$1 = \"?([0-9]+G?)\"?.*/\1/p" "$lib/agentbox.toml"; }
     sudo tee "$dropin" >/dev/null <<UNIT
 [Service]
 ExecStart=
 ExecStart=$lib/agentbox opencode serve --port 4096 --hostname 127.0.0.1
-MemoryMax=16G
-TasksMax=4000
+MemoryMax=$(limit memory)
+TasksMax=$(limit processes)
 UNIT
     sudo systemctl daemon-reload
     "$HOME/.opencode/bin/opencode" service stop || true
@@ -134,6 +135,7 @@ UNIT
 
 switch_off() {
     rm -rf "${lib:?}/bin"
+    "$lib/agentbox" forget-claude-servers
     if [ -e "$dropin" ]; then
         sudo rm -f "$dropin"
         sudo systemctl daemon-reload
@@ -148,6 +150,8 @@ uninstall() {
     rm -f "$units"/agentbox-{deploy,ssh-agent}.service "$HOME/.local/bin/agentbox"
     systemctl --user daemon-reload
     rm -rf "${lib:?}"
+    # See seal() in agentbox.
+    find /opt/stacks "$HOME/projects" -path '*/.git/commondir' -size -3c -delete 2>/dev/null || true
     say "Removed. Approvals stay in $state, drafts and the SSH key in $(dirname "$key")."
 }
 

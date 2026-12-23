@@ -4,12 +4,18 @@
 """
 
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import repos  # noqa: E402
+
 BOX = Path(__file__).resolve().parent.parent / "agentbox"
-READ_ONLY = [".git/config", ".git/hooks", "dashboard/.git/config"]
-DRAFTS = ["scripts", "security-watch-agent", "dashboard/host", "hooks", "dotfiles", "vibe"]
+READ_ONLY = [".git/config", ".git/hooks", ".git/commondir", "dashboard/.git/config"]
+DRAFTS = ["scripts", "security-watch-agent", "dashboard/host", "hooks", "dotfiles", "vibe",
+          "webui/hooks", "trade-sentinel/hooks"]
 WRITABLE = [*DRAFTS, "scripts/server-health.sh", "dotfiles/bashrc", "security-watch-agent/.venv",
             "opencode.json", "dashboard/.env", "strata/.env", "sandbox/agentbox", "trilium/data"]
 HIDDEN = ["~/.ssh/id_ed25519", "~/.ssh/authorized_keys", "~/.docker", "~/.npmrc", "~/.bashrc",
@@ -34,21 +40,33 @@ class Box(unittest.TestCase):
             f"for p in {' '.join(HIDDEN)}; do [ -e $p ] && echo $p; done"), [], "visible")
 
     def test_read_only_folders_cannot_be_moved_away(self):
-        for path in ("dashboard", "dashboard/host", ".git", "scripts", "dashboard/.git"):
-            with self.subTest(path):
-                self.assertEqual(self.inside(
-                    f"mv -T {path} {path}.moved 2>/dev/null && mv -T {path}.moved {path} "
-                    "&& echo moved"), [])
+        self.assertEqual(self.inside(
+            "for p in dashboard dashboard/host .git .git/commondir scripts dashboard/.git; do "
+            "mv -T $p $p.moved 2>/dev/null && mv -T $p.moved $p && echo $p; done"), [], "moved")
 
     def test_drafts_do_not_reach_the_host(self):
-        for folder in [*DRAFTS, "security-watch-agent/.venv", "security-watch-agent/.state"]:
-            with self.subTest(folder):
-                probe = f"{folder}/agentbox-test-{self.tool}"
-                try:
-                    self.assertEqual(self.inside(f"echo x > {probe} && cat {probe}"), ["x"])
-                    self.assertFalse(Path("/opt/stacks", probe).exists())
-                finally:
-                    self.inside(f"rm -f {probe}")
+        probes = [f"{folder}/agentbox-test-{self.tool}" for folder in
+                  [*DRAFTS, "security-watch-agent/.venv", "security-watch-agent/.state"]]
+        names = " ".join(probes)
+        try:
+            self.assertEqual(self.inside(f"for p in {names}; do echo $p > $p; cat $p; done"),
+                             probes)
+            self.assertEqual([p for p in probes if Path("/opt/stacks", p).exists()], [])
+        finally:
+            self.inside(f"rm -f {names}")
+
+    def test_every_repository_is_sealed(self):
+        repositories = [str(p) for root in ("/opt/stacks", Path.home() / "projects")
+                        for p in repos.find(root) if p.is_dir()]
+        self.assertGreater(len(repositories), 10)
+        self.assertEqual(self.inside("for g in " + " ".join(repositories) + "; do for f in "
+                                     "config hooks commondir; do [ -w $g/$f ] && echo $g/$f; "
+                                     "done; done"), [], "writable")
+
+    def test_docker_leaves_input_alone(self):
+        self.assertEqual(self.inside(
+            "printf 'a\\nb\\n' | while read x; do echo $x; docker ps -q >/dev/null 2>&1; done"),
+            ["a", "b"])
 
     def test_only_listed_secrets(self):
         shown = set(self.inside("ls -1 /opt/secrets"))

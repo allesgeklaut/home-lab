@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -143,6 +144,57 @@ class Compose(unittest.TestCase):
                          ["docker", "logs", "-f", "-n", "5", "--", "x"])
 
 
+    def test_hidden_profile_waits(self):
+        self.approve()
+        self.change("  db:", "  evil: {image: 'x:1', profiles: [p], privileged: true}\n  db:")
+        self.refused("compose", "--profile", "p", "up", because="changed settings")
+
+    def test_provider_never_runs(self):
+        self.change("build: .", "provider: {type: /bin/true}")
+        for action in "down", "up", "config", "ps":
+            self.refused("compose", action, because="provider")
+
+    def test_label_files_stay_closed(self):
+        for text in ("label_file: /etc/hostname", "<<: {label_file: /etc/hostname}"):
+            (self.app / "compose.yml").write_text(COMPOSE.replace("build: .", text))
+            self.refused("compose", "config", because="label_file")
+        (self.app / "compose.yml").write_text(COMPOSE.replace(
+            "web:\n", "web: !override\n").replace("build: .", "label_file: /etc/hostname"))
+        self.refused("compose", "config", because="label_file")
+
+    def test_changed_files_cannot_stop_containers(self):
+        self.approve()
+        self.docker("compose", "stop")
+        self.change("build: .", "build: .\n    pre_stop: [{command: id, privileged: true}]")
+        for action in "stop", "down", "restart", "kill", "rm":
+            self.refused("compose", action, because="changed settings")
+
+    def test_project_names_belong_to_a_folder(self):
+        other = {"Name": "/x", "HostConfig": {}, "Config": {"Labels": {
+            "com.docker.compose.project.working_dir": "/elsewhere"}}}
+        answer = subprocess.CompletedProcess([], 0, "abc\n", "")
+        real = subprocess.run
+        with mock.patch.object(deploy, "inspect_container", return_value=other), \
+                mock.patch.object(deploy.subprocess, "run", side_effect=lambda c, **k:
+                                  answer if c[:2] == ["docker", "ps"] else real(c, **k)):
+            self.refused("compose", "down", because="belongs to /elsewhere")
+
+    def test_host_processes_ask_on_deploy(self):
+        self.change("build: .", "build: .\n    pid: host")
+        self.approve()
+        self.refused("compose", "up", because="approval: docker compose up")
+        self.docker("compose", "restart")
+        self.docker("compose", "build")
+        self.docker("compose", "config")
+
+    def test_env_files(self):
+        file = self.root / "values.env"
+        self.settings["deploy"]["projects"][str(self.app)] = {"env_files": [str(file)]}
+        self.approve()
+        file.write_text("A=it's\n")
+        self.refused("compose", "ps", because="quotes around A")
+
+
 class Containers(unittest.TestCase):
     def test_rules(self):
         settings = deploy.load_settings()
@@ -190,6 +242,27 @@ class Git(unittest.TestCase):
                        (self.old, self.new, "refs/tags/v1")]:
             with self.subTest(change), self.assertRaises(deploy.Refused):
                 self.push((deploy.NOTHING, self.new, "refs/heads/ok"), change)
+
+    def test_forged_history(self):
+        unrelated = self.git("-c", "user.name=t", "-c", "user.email=t@example.com",
+                             "commit-tree", "-m", "x", f"{self.new}^{{tree}}")
+        push = (self.new, unrelated, "refs/heads/main")
+        info = Path(self.repo, ".git/info")
+        info.mkdir(exist_ok=True)
+        (info / "grafts").write_text(f"{unrelated} {self.new}\n")
+        with self.assertRaises(deploy.Refused):
+            self.push(push)
+        (info / "grafts").unlink()
+        # A commit that names the right parent, stored under the hash of another one.
+        body = subprocess.run(["git", "-C", self.repo, "cat-file", "commit", unrelated],
+                              capture_output=True, check=True).stdout
+        tree, rest = body.split(b"\n", 1)
+        body = tree + f"\nparent {self.new}\n".encode() + rest
+        file = Path(self.repo, ".git/objects", unrelated[:2], unrelated[2:])
+        file.unlink()
+        file.write_bytes(zlib.compress(b"commit %d\0" % len(body) + body))
+        with self.assertRaises(deploy.Refused):
+            self.push(push)
 
     def test_only_github(self):
         deploy.git_command("git@github.com", "git-upload-pack 'a/b.git'")
