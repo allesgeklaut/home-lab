@@ -278,6 +278,9 @@ def run(args):
     done = {(r["model"], r["id"]) for r in load_results(out) if "error" not in r}
     names = [n for n in SUITE if not args.only or n in args.only]
     deadline = next_time(args.until)
+    # Without it every task would be recorded as failed, and a resume would skip them.
+    if not OPENCODE.is_file():
+        raise SystemExit(f"no opencode at {OPENCODE}")
     install_tools()
     with proxy(out / "proxy.log") as socket:  # logs what reached the models
         for model in args.models:
