@@ -177,16 +177,19 @@ test("tier 0 stays local and is the default delegation target", async () => {
   await assert.rejects(read(".opencode/agent/qwen-worker.md"), (error) => error.code === "ENOENT")
 })
 
-test("shared permissions ask before secret file reads and preserve hard-denied directories", async () => {
+test("shared permissions allow .env, ask before key files and preserve hard-denied directories", async () => {
   const { permissions: rules } = await readJson("opencode.json")
-  const prompts = [
-    "*.env", "*.env.*", "*.envrc", "*.pem", "*.key",
+  // The .env files hold no secrets, those are in /opt/secrets.
+  const allowed = ["*.env", "*.env.*", "*.envrc"]
+  const earlier = [
+    ...allowed, "*.pem", "*.key",
     "*credentials.json", "*credentials.yml", "*credentials.yaml", "*.credentials*",
   ].map((resource) => {
+    const effect = allowed.includes(resource) ? "allow" : "ask"
     const index = rules.findIndex(
-      (rule) => rule.action === "read" && rule.resource === resource && rule.effect === "ask",
+      (rule) => rule.action === "read" && rule.resource === resource && rule.effect === effect,
     )
-    assert.notEqual(index, -1, `expected an approval prompt for ${resource}`)
+    assert.notEqual(index, -1, `expected ${effect} for ${resource}`)
     return index
   })
   for (const resource of ["/opt/secrets/*", "~/.ssh/*"]) {
@@ -194,7 +197,7 @@ test("shared permissions ask before secret file reads and preserve hard-denied d
       const index = rules.findIndex(
         (rule) => rule.action === action && rule.resource === resource && rule.effect === "deny",
       )
-      assert.ok(index > Math.max(...prompts), `expected ${action} deny for ${resource} after prompts`)
+      assert.ok(index > Math.max(...earlier), `expected ${action} deny for ${resource} after the rules above`)
     }
   }
 })
