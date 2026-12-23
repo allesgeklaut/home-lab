@@ -1,6 +1,6 @@
 # Local model comparison: Qwen4 vs Mistral 5 Nano Ultra
 
-Both models work as OpenCode agents on the same seven tasks. Hidden tests score
+Both models work as OpenCode agents on the same ten tasks. Hidden tests score
 the result.
 
 | Task | What the agent does |
@@ -12,6 +12,9 @@ the result.
 | `migrator` | extend a database migration tool |
 | `leases` | make an address allocator fast without changing its behaviour |
 | `resolver` | solve package version dependencies |
+| `query` | write a SQL SELECT engine that behaves like SQLite |
+| `sheet` | write a spreadsheet engine with cycles, row changes and speed limits |
+| `journal` | find the bugs that break a crash-safe key-value store |
 
 Each task folder has `prompt.md`, `repo/` (what the agent gets), `hidden/` (tests
 it never sees) and `solution/` (proves the task can be done).
@@ -67,7 +70,9 @@ compare them with newer ones.
 
 ## Reading the results
 
-- Seven tasks, one run each: only a clear gap means anything.
+- Ten tasks, one run each: only a clear gap means anything.
+- `query`, `sheet` and `journal` were added on 2026-12-23, after Nano had solved the
+  other seven, to be harder.
 - The `leases` start code already passes 6 of its 8 tests (behaviour is right, speed
   is not), so look at solved tasks before the share of tests.
-- The set is meant to have Qwen pass about half. It was chosen by judgement.
+- The first seven are meant to have Qwen pass about half. All were chosen by judgement.

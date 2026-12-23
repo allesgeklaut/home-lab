@@ -35,7 +35,8 @@ LIMITS = {"qwen4": 600, "nano": 1320}
 # own values to a request that names none.
 MAX_TOKENS = 65536
 # The order in which they run.
-SUITE = ["runner", "cache", "rotate", "cron", "migrator", "leases", "resolver"]
+SUITE = ["runner", "cache", "rotate", "cron", "migrator", "leases", "resolver",
+         "query", "sheet", "journal"]
 LITELLM_URL = "http://127.0.0.1:4000/v1/chat/completions"
 KEY_FILE = Path("/opt/secrets/litellm.key")
 OPENCODE = Path.home() / ".opencode/bin/opencode"
