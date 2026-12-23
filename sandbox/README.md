@@ -101,6 +101,8 @@ difference and answer `y`. `d` throws the agent's version away.
 - **Files that containers mount one by one**, such as `entrypoint.sh`, can be edited but not
   replaced. `sed -i` fails, and `git switch` leaves the old version in place. Mounting a
   folder instead, as in `litellm/compose.yml`, avoids this.
+- **`claude rc`** names its first session after the folder you start it in, such as
+  `stacks/strata`. `--name` gives it another one.
 - **Updates**: `claude update` and `opencode upgrade` run outside. Automatic updates are off
   in the sandbox.
 - **`/tmp` and most of the home folder** are empty at every start.

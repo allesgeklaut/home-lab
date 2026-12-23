@@ -139,6 +139,23 @@ class Start(unittest.TestCase):
                 agentbox.start(settings, "opencode", given)
             self.assertEqual(run.call_args[0][1][2:], wanted)
 
+    def test_remote_control_is_named_after_the_folder(self):
+        settings = tomllib.loads(agentbox.CONFIG.read_text())
+        for folder, given, wanted in [
+                ("/opt/stacks", ["rc"], ["rc", "--name", "stacks"]),
+                ("/opt/stacks/strata/eval", ["remote-control", "--spawn", "worktree"],
+                 ["remote-control", "--name", "stacks/strata/eval", "--spawn", "worktree"]),
+                ("/opt/stacks", ["rc", "--name", "x"], ["rc", "--name", "x"]),
+                ("/opt/stacks", ["rc", "--continue"], ["rc", "--continue"]),
+                ("/opt/stacks", ["-p", "rc"], ["-p", "rc"])]:
+            with mock.patch.object(agentbox.Path, "cwd", return_value=Path(folder)), \
+                    mock.patch.object(agentbox, "sandbox", return_value=[]), \
+                    mock.patch.object(agentbox, "sync_claude"), \
+                    mock.patch.object(agentbox, "limits", return_value=[]), \
+                    mock.patch.object(agentbox.os, "execvpe") as run:
+                agentbox.start(settings, "claude", given)
+            self.assertEqual(run.call_args[0][1][2:], wanted)
+
 
 class ClaudeBox(Box):
     tool = "claude"

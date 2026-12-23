@@ -287,6 +287,15 @@ def sync_claude(settings, box, env):
     record.write_text(json.dumps(sorted(wanted)))
 
 
+def folder_name(settings):
+    """The current folder as seen from the writable folder around it, like stacks/strata."""
+    here = Path.cwd()
+    for root in map(expand, settings["common"]["write"]):
+        if here == root or root in here.parents:
+            return str(here.relative_to(root.parent))
+    return here.name
+
+
 def start(settings, name, arguments):
     profile = settings[name]
     program = str(expand(profile["program"]))
@@ -303,6 +312,11 @@ def start(settings, name, arguments):
             a.split("=")[0] in ("--server", "--standalone", "--help", "-h", "--version", "-v")
             for a in arguments[:end]):
         arguments = [*arguments[:end], "--standalone", *arguments[end:]]
+    # `claude rc` opens a session right away, under a random name unless it gets one.
+    if name == "claude" and arguments[:1] in (["rc"], ["remote-control"]) and not any(
+            a.split("=")[0] in ("--name", "-c", "--continue", "--session-id", "-h", "--help")
+            for a in arguments):
+        arguments = [arguments[0], "--name", folder_name(settings), *arguments[1:]]
     command = [*limits(settings), *box, "--", program, *arguments]
     # The environment is not part of the command, where any user could read it.
     os.execvpe(command[0], command, env)
