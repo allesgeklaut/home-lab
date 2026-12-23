@@ -1,0 +1,71 @@
+#!/usr/bin/python3 -I
+"""Stands in for docker (and, as git-ssh, for ssh to GitHub) inside the sandbox.
+
+It passes the command to the deploy helper outside and relays input and output.
+"""
+
+import json
+import os
+import re
+import socket
+import struct
+import sys
+import threading
+
+SOCKET = "/run/agentbox/run/deploy.sock"
+
+
+def request():
+    name = os.path.basename(sys.argv[0])
+    arguments = sys.argv[1:]
+    if name == "docker":
+        return {"kind": "docker", "argv": arguments}
+    if name == "docker-compose":
+        return {"kind": "docker", "argv": ["compose", *arguments]}
+    # git-ssh: [options] host command
+    items = list(arguments)
+    while items and items[0].startswith("-"):
+        option = items.pop(0)
+        if option in ("-o", "-p", "-i", "-F", "-l"):
+            items.pop(0)
+    if len(items) == 2 and re.fullmatch(r"(git@)?github\.com", items[0]):
+        return {"kind": "git", "host": items[0], "command": items[1]}
+    os.execvp("ssh", ["ssh", *arguments])
+
+
+def main():
+    connection = socket.socket(socket.AF_UNIX)
+    message = {**request(), "cwd": os.getcwd()}
+    try:
+        connection.connect(SOCKET)
+    except OSError:
+        sys.exit("The deploy helper is not running. The owner can start it with: "
+                 "systemctl --user start agentbox-deploy")
+    connection.sendall(json.dumps(message).encode() + b"\n")
+
+    def feed():
+        try:
+            while data := os.read(0, 65536):
+                connection.sendall(struct.pack("!BI", 0, len(data)) + data)
+            connection.sendall(struct.pack("!BI", 0, 0))
+        except OSError:
+            pass
+
+    threading.Thread(target=feed, daemon=True).start()
+    incoming = connection.makefile("rb")
+    try:
+        while len(head := incoming.read(5)) == 5:
+            kind, size = struct.unpack("!BI", head)
+            data = incoming.read(size)
+            if kind == 3:
+                sys.stdout.flush()
+                os._exit(struct.unpack("!I", data)[0] & 255)
+            stream = sys.stdout.buffer if kind == 1 else sys.stderr.buffer
+            stream.write(data)
+            stream.flush()
+    except (BrokenPipeError, KeyboardInterrupt):
+        os._exit(130)
+    sys.exit("The deploy helper hung up.")
+
+
+main()

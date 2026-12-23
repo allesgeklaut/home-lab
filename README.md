@@ -31,8 +31,10 @@ outside this repository in `/opt/secrets/<stack>.env` and loaded via
 | `ollama`           | Ollama model runner (ROCm)                             |
 | `opencode-web`     | opencode web UI via systemd (Tailscale-only access)    |
 | `paperless`        | Document management (paperless-ngx)                    |
+| `playwright-mcp`   | Shared Playwright MCP server for the agents            |
 | `portainer`        | Container management UI                                |
 | [`strata`](strata/README.md) | Strata MoE engine — Qwen3.8-Flash-Next, experts streamed (GPU) |
+| `sandbox`          | Sandbox for Claude Code and opencode                   |
 | `trilium`          | TriliumNext notes                                       |
 | `watchtower`       | Automatic container image updates                      |
 

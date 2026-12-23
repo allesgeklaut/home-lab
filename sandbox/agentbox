@@ -1,0 +1,298 @@
+#!/usr/bin/python3 -I
+"""Runs Claude Code or opencode in a sandbox that shows only chosen folders.
+
+    agentbox claude [...]         agentbox opencode [...]
+    agentbox shell claude|opencode    a shell that sees what the agent sees
+    agentbox pending              requests from agents that wait for you
+    agentbox approve [ID]         look at one and allow it
+    agentbox baseline             allow every compose project as it is now
+
+The lists of folders are in agentbox.toml, next to this file.
+"""
+
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+LIB = Path(__file__).resolve().parent
+HOME = Path.home()
+STATE = HOME / ".local/state/agentbox"
+KEPT = HOME / ".local/share/agentbox/kept"
+CONFIG = Path(os.environ.get("AGENTBOX_CONFIG", LIB / "agentbox.toml"))
+RUNTIME = Path(f"/run/user/{os.getuid()}")
+INSIDE = "/run/agentbox"
+
+
+def expand(path):
+    return Path(path).expanduser()
+
+
+def warn(text):
+    print(f"agentbox: {text}", file=sys.stderr)
+
+
+def is_plain(path):
+    """No part of the path is a link, so an agent cannot have pointed it elsewhere."""
+    return os.path.realpath(path) == str(path)
+
+
+def repositories(root):
+    """Git folders up to four levels down."""
+    for folder, names, _ in os.walk(root):
+        depth = len(Path(folder).relative_to(root).parts)
+        if ".git" in names:
+            yield Path(folder) / ".git"
+        names[:] = [] if depth >= 3 else [
+            n for n in names if n not in (".git", "node_modules", ".venv", "data")]
+
+
+def pinned_folders():
+    """Folders that containers mount, from the approved projects."""
+    for file in (STATE / "approved").glob("*.json"):
+        yield from (Path(p) for p in json.loads(file.read_text())["folders"])
+
+
+def mounts(settings, profile):
+    """Every path the sandbox shows, with how it is shown."""
+    common = settings["common"]
+    result = {}
+    roots = []
+    for path in map(expand, common["write"] + profile["write"]):
+        if path.exists():
+            result[path] = "--bind"
+            roots.append(path)
+    for path in map(expand, common["read"] + profile["read"] + common["secrets"]):
+        if path.exists():
+            result[path] = "--ro-bind"
+
+    protected, pinned = [], set()
+    for path in map(expand, common["protect"]):
+        if not path.exists():
+            continue
+        if not is_plain(path):
+            sys.exit(f"agentbox: {path} is or contains a link; not starting")
+        protected.append(path)
+    for root in map(expand, common["write"]):
+        for git in repositories(root):
+            for path in (git / "config", git / "hooks"):
+                if path.exists() and is_plain(path):
+                    protected.append(path)
+                elif path.name == "hooks" and is_plain(git) and not os.path.lexists(path):
+                    path.mkdir()
+                    protected.append(path)
+                else:
+                    warn(f"cannot protect {path}")
+    for path in protected:
+        result[path] = "--ro-bind"
+    for path in pinned_folders():
+        if path.is_dir() and is_plain(path):
+            pinned.add(path)
+    # A folder that contains a mount can still be renamed, which would move the
+    # protected path away. A folder that is itself a mount cannot.
+    for path in [*protected, *pinned]:
+        for folder in [path, *path.parents] if path in pinned else path.parents:
+            if any(root in folder.parents for root in roots):
+                pinned.add(folder)
+    for path in pinned:
+        if not any(p == path or p in path.parents for p in protected):
+            result.setdefault(path, "--bind")
+    for path in map(expand, common["hide"]):
+        if path.exists():
+            result[path] = "--tmpfs"
+    return result
+
+
+def environment(settings, name):
+    allowed = settings["common"]["env"]
+    env = {k: v for k, v in os.environ.items()
+           if any(fnmatch.fnmatchcase(k, pattern) for pattern in allowed)}
+    env.update({
+        "HOME": str(HOME), "USER": HOME.name, "LOGNAME": HOME.name, "SHELL": "/bin/bash",
+        "PATH": ":".join([f"{INSIDE}/bin", f"{HOME}/.opencode/bin", f"{HOME}/.local/bin",
+                          f"{HOME}/.bun/bin", "/opt/nvim-linux-x86_64/bin",
+                          "/usr/local/bin", "/usr/bin", "/bin"]),
+        "XDG_RUNTIME_DIR": str(RUNTIME),  # for systemd-run; bwrap replaces it
+        "AGENTBOX": name,
+        "SSH_AUTH_SOCK": f"{INSIDE}/run/ssh-agent.sock",
+        "GIT_SSH_COMMAND": f"{INSIDE}/bin/git-ssh", "GIT_SSH_VARIANT": "ssh",
+        # The host's Python versions and tools are read-only here.
+        "UV_PYTHON_INSTALL_DIR": f"{HOME}/.cache/uv/python",
+        "UV_TOOL_DIR": f"{HOME}/.cache/uv/tools",
+        "DISABLE_AUTOUPDATER": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1",
+    })
+    if name == "claude":
+        env.update(secret_variables(settings))
+    return env
+
+
+def limits(settings):
+    """bwrap has no limits of its own. A systemd service brings its own."""
+    if "INVOCATION_ID" in os.environ and not sys.stdin.isatty():
+        return []
+    if RUNTIME.exists():
+        os.environ["XDG_RUNTIME_DIR"] = str(RUNTIME)
+    command = ["systemd-run", "--user", "--scope", "--quiet", "--collect",
+               "-p", f"MemoryMax={settings['memory']}", "-p", f"TasksMax={settings['processes']}"]
+    if subprocess.run([*command, "true"], capture_output=True).returncode:
+        warn("no user systemd: running without memory and process limits")
+        return []
+    return command
+
+
+def sandbox(settings, name):
+    """The bwrap command, up to the program to run."""
+    profile = settings[name]
+    run = STATE / "run"
+    run.mkdir(parents=True, exist_ok=True, mode=0o700)
+    args = [
+        "bwrap", "--unshare-pid", "--unshare-ipc", "--unshare-cgroup-try", "--die-with-parent",
+        "--setenv", "XDG_RUNTIME_DIR", "/run/user",
+        "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc",
+        "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin",
+        "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+        "--proc", "/proc", "--dev", "/dev", "--ro-bind", "/sys", "/sys",
+        "--tmpfs", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/run",
+        "--perms", "0700", "--dir", "/run/user",
+        "--perms", "0700", "--tmpfs", HOME, "--perms", "0700", "--dir", HOME / ".ssh",
+        "--ro-bind", LIB / "shims", f"{INSIDE}/bin", "--ro-bind", run, f"{INSIDE}/run",
+        "--ro-bind", LIB / "ssh_config", HOME / ".ssh/config",
+        "--ro-bind-try", HOME / ".ssh/known_hosts", HOME / ".ssh/known_hosts2",
+    ]
+    if os.path.realpath("/etc/resolv.conf").startswith("/run/"):
+        resolv = os.path.realpath("/etc/resolv.conf")
+        args += ["--ro-bind", resolv, resolv]
+    # Without this, a program could type into the terminal it was started from.
+    try:
+        old_kernel = Path("/proc/sys/dev/tty/legacy_tiocsti").read_text().strip() != "0"
+    except OSError:
+        old_kernel = True
+    if old_kernel:
+        args.append("--new-session")
+    for path in map(expand, settings["common"]["keep"]):
+        own = KEPT / path.relative_to(HOME)
+        own.mkdir(parents=True, exist_ok=True)
+        args += ["--bind", own, path]
+    shown = mounts(settings, profile)
+    for path in sorted(shown):
+        kind = shown[path]
+        args += [kind, path] if kind == "--tmpfs" else [kind, os.path.realpath(path), path]
+
+    here = Path.cwd()
+    if any(p == here or p in here.parents for p, kind in shown.items() if kind != "--tmpfs"):
+        args += ["--chdir", here]
+    else:
+        warn(f"{here} is not visible in the sandbox; starting in an empty home folder")
+        args += ["--chdir", HOME]
+    return [str(a) for a in args]
+
+
+# --- one configuration for both tools -------------------------------------------------
+
+FILE = re.compile(r"\{file:([^}]+)\}")
+
+
+def variable(path):
+    return "AGENTBOX_" + re.sub(r"\W", "_", Path(path).name).upper()
+
+
+def secret_variables(settings):
+    """The listed secrets as variables, because Claude Code cannot read them from files."""
+    return {variable(p): expand(p).read_text().strip()
+            for p in settings["common"]["secrets"] if expand(p).exists()}
+
+
+def claude_servers(opencode):
+    """opencode's MCP servers in Claude Code's format. Engram has its own plugin."""
+    servers = dict(opencode.get("mcp", {}))
+    servers.update(servers.pop("servers", {}))
+    result = {}
+    for name, server in servers.items():
+        if name == "engram" or server.get("enabled") is False:
+            continue
+        text = FILE.sub(lambda m: "${" + variable(m[1]) + "}", json.dumps(server))
+        server = json.loads(text)
+        if server["type"] == "local":
+            entry = {"type": "stdio", "command": server["command"][0],
+                     "args": server["command"][1:], "env": server.get("environment", {})}
+        else:
+            entry = {"type": "http", "url": server["url"]}
+            if server.get("headers"):
+                entry["headers"] = server["headers"]
+        if server.get("timeout"):
+            entry["timeout"] = server["timeout"]
+        result[name] = entry
+    return result
+
+
+def sync_claude(settings, box, env):
+    """Brings Claude Code's MCP servers in line with opencode.json when they differ."""
+    source = HOME / ".config/opencode/opencode.json"
+    record = STATE / "claude-servers.json"
+    try:
+        wanted = claude_servers(json.loads(source.read_text()))
+        current = json.loads((HOME / ".claude.json").read_text()).get("mcpServers", {})
+        ours = json.loads(record.read_text()) if record.exists() else []
+    except (OSError, ValueError, KeyError) as error:
+        warn(f"Claude's MCP servers were not updated: {error!r}")
+        return
+    program = str(expand(settings["claude"]["program"]))
+    # Inside the sandbox, since the names and commands come from a file agents can edit.
+    for name in [n for n in current if (n in wanted and current[n] != wanted[n])
+                 or (n in ours and n not in wanted)]:
+        subprocess.run([*box, program, "mcp", "remove", "-s", "user", "--", name],
+                       capture_output=True, env=env)
+        current.pop(name)
+    for name in [n for n in wanted if n not in current]:
+        done = subprocess.run([*box, program, "mcp", "add-json", "-s", "user", "--", name,
+                               json.dumps(wanted[name])], capture_output=True, text=True, env=env)
+        if done.returncode:
+            warn(f"MCP server {name}: {(done.stderr or done.stdout).strip()[:200]}")
+    record.write_text(json.dumps(sorted(wanted)))
+
+
+def start(settings, name, arguments):
+    profile = settings[name]
+    program = str(expand(profile["program"]))
+    if arguments[:1] and arguments[0] in profile["outside"]:
+        os.execv(program, [program, *arguments])
+    box, env = sandbox(settings, name), environment(settings, name)
+    if name == "claude":
+        sync_claude(settings, box, env)
+    # opencode's shared background server would end with the first sandbox that
+    # started it, or be one outside. Each run gets a server of its own instead.
+    own_server = {"serve", "service", "acp", "pair", "machine", "debug"}
+    if name == "opencode" and not own_server & set(arguments[:1]) and not any(
+            a.split("=")[0] in ("--server", "--standalone", "--help", "-h", "--version", "-v")
+            for a in arguments):
+        arguments = [*arguments, "--standalone"]
+    command = [*limits(settings), *box, "--", program, *arguments]
+    # The environment is not part of the command, where any user could read it.
+    os.execvpe(command[0], command, env)
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        sys.exit(__doc__.strip())
+    settings = tomllib.loads(CONFIG.read_text())
+    command, arguments = sys.argv[1], sys.argv[2:]
+    if command in ("claude", "opencode"):
+        start(settings, command, arguments)
+    elif command == "shell" and arguments[:1] in (["claude"], ["opencode"]):
+        rest = arguments[1:] or ["/bin/bash", "--norc"]
+        full = [*limits(settings), *sandbox(settings, arguments[0]), "--", *rest]
+        os.execvpe(full[0], full, environment(settings, arguments[0]))
+    elif command in ("pending", "approve", "baseline"):
+        sys.path.insert(0, str(LIB))
+        import deploy
+        deploy.command_line(settings, command, arguments)
+    else:
+        sys.exit(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,203 @@
+"""What the deploy helper lets through. Needs docker compose, starts nothing.
+
+    python3 -m unittest discover -s sandbox/tests
+"""
+
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import deploy  # noqa: E402
+
+COMPOSE = """\
+name: example
+services:
+  web:
+    build: .
+    environment: {MODE: "${MODE:-one}"}
+    volumes: ["./data:/data"]
+  db:
+    image: example/db:1.0
+"""
+
+
+class Compose(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(os.path.realpath(folder.name))
+        self.app = self.root / "work/app"
+        (self.app / "data").mkdir(parents=True)
+        (self.app / "compose.yml").write_text(COMPOSE)
+        (self.app / "Dockerfile").write_text("FROM scratch\n")
+        self.settings = copy.deepcopy(deploy.load_settings())
+        self.settings["common"]["write"] = [str(self.root / "work")]
+        patch = mock.patch.object(deploy, "STATE", self.root / "state")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def docker(self, *arguments):
+        command, project = deploy.docker_command(self.settings, str(self.app), list(arguments))
+        if project:
+            self.addCleanup(project.close)
+        return command
+
+    def refused(self, *arguments, because=""):
+        with self.assertRaises(deploy.Refused) as caught:
+            self.docker(*arguments)
+        self.assertIn(because, str(caught.exception))
+
+    def approve(self):
+        project = deploy.Project(self.settings, self.app)
+        project.save_approval()
+        project.close()
+
+    def change(self, old, new):
+        file = self.app / "compose.yml"
+        text = file.read_text()
+        self.assertIn(old, text)
+        file.write_text(text.replace(old, new))
+
+    def test_new_project_waits(self):
+        self.refused("compose", "up", "-d", because="new project")
+        self.assertEqual(len(list((self.root / "state/pending").iterdir())), 1)
+
+    def test_code_and_environment_are_free(self):
+        self.approve()
+        (self.app / "Dockerfile").write_text("FROM scratch\nLABEL a=b\n")
+        (self.app / ".env").write_text("MODE=two\n")
+        self.change("environment: {", "environment: {OTHER: x, ")
+        self.assertEqual(self.docker("compose", "up", "--build")[-3:],
+                         ["--build", "--detach", "--"])
+
+    def test_settings_wait(self):
+        for old, new in [("./data:/data", "/:/host"), ("build: .", "build: .\n    privileged: true"),
+                         ("build: .", "build: .\n    ports: ['80:80']"),
+                         ("build: .", "build: .\n    env_file: /etc/hostname"),
+                         ("db:1.0", "db:1.1")]:
+            with self.subTest(new):
+                (self.app / "compose.yml").write_text(COMPOSE)
+                self.approve()
+                self.change(old, new)
+                self.refused("compose", "up", because="changed settings")
+
+    def test_environment_cannot_smuggle_settings(self):
+        self.change("./data:/data", "${WHERE:-./data}:/data")
+        self.approve()
+        (self.app / ".env").write_text("WHERE=/\n")
+        self.refused("compose", "up", because="changed settings")
+
+    def test_links(self):
+        self.approve()
+        (self.app / "data").rmdir()
+        (self.app / "data").symlink_to("/etc")
+        self.refused("compose", "up", because="changed settings")
+        (self.app / ".env").symlink_to("/etc/hostname")
+        self.refused("compose", "up", because="cannot read")
+
+    def test_other_files_are_refused(self):
+        self.change("services:", "include: [other.yml]\nservices:")
+        self.refused("compose", "up", because="pulls in other")
+        self.refused("compose", "-f", "/etc/compose.yml", "up", because="not one of the folders")
+        self.refused("compose", "--env-file", "/etc/hostname", "up", because="--env-file")
+
+    def test_free_version(self):
+        self.settings["deploy"]["projects"][str(self.app)] = {"free_version": True, "start": False}
+        self.approve()
+        self.change("db:1.0", "db:1.1")
+        self.assertIn("create", self.docker("compose", "up", "-d"))
+        self.change("example/db", "other/db")
+        self.refused("compose", "up", because="changed settings")
+
+    def test_grant_counts_once(self):
+        self.approve()
+        self.refused("compose", "down", "-v", because="approval")
+        request = json.loads(next((self.root / "state/pending").iterdir()).read_text())
+        (self.root / "state/grants").mkdir()
+        (self.root / "state/grants" / request["key"]).touch()
+        self.docker("compose", "down", "-v")
+        self.refused("compose", "down", "-v", because="approval")
+
+    def test_docker_socket_makes_a_project_critical(self):
+        self.change("./data:/data", "/var/run/docker.sock:/var/run/docker.sock")
+        self.approve()
+        self.refused("compose", "up", because="approval")
+        self.refused("compose", "config", because="stay hidden")
+        self.change("MODE:-one", "MODE:-two")
+        self.refused("compose", "up", because="changed settings")
+
+    def test_commands(self):
+        for arguments in (["run", "x"], ["cp", "a", "b"], ["-H", "x", "ps"], ["volume", "rm", "x"],
+                          ["compose", "run", "web"], ["exec", "--privileged", "x", "y"]):
+            with self.subTest(arguments):
+                self.refused(*arguments)
+        self.assertEqual(self.docker("logs", "-fn5", "x"),
+                         ["docker", "logs", "-f", "-n", "5", "--", "x"])
+
+
+class Containers(unittest.TestCase):
+    def test_rules(self):
+        settings = deploy.load_settings()
+
+        def rule(name="x", mounts=(), **host):
+            return deploy.container_rule(settings, {
+                "Name": f"/{name}", "HostConfig": host, "Mounts": [{"Source": m} for m in mounts]})
+        self.assertIsNone(rule(mounts=["/opt/stacks/x/data"]))
+        self.assertEqual(rule("portainer"), "blocked")
+        self.assertEqual(rule(mounts=["/var/run/docker.sock"]), "blocked")
+        self.assertEqual(rule(mounts=["/"]), "blocked")
+        self.assertEqual(rule(Privileged=True), "blocked")
+        self.assertEqual(rule(PidMode="host"), "ask")
+
+
+class Git(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = os.path.realpath(folder.name)
+        self.settings = {"common": {"write": [self.repo]}}
+        self.git("init", "-q")
+        for n in "ab":
+            self.git("-c", "user.name=t", "-c", "user.email=t@example.com",
+                     "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", n)
+        self.old, self.new = self.git("rev-parse", "HEAD~1"), self.git("rev-parse", "HEAD")
+
+    def git(self, *arguments):
+        return subprocess.run(["git", "-C", self.repo, *arguments], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def push(self, *changes):
+        data = b"".join(b"%04x%s" % (len(line) + 4, line) for line in (
+            f"{old} {new} {ref}\0report-status".encode() for old, new, ref in changes))
+        data += b"0000PACK"
+        guard = deploy.PushFilter(lambda lines: deploy.check_push(self.settings, self.repo, lines))
+        self.assertEqual(b"".join(guard.feed(data[i:i + 7]) for i in range(0, len(data), 7)), data)
+
+    def test_push(self):
+        self.push((self.old, self.new, "refs/heads/main"))
+        self.push((deploy.NOTHING, self.new, "refs/heads/topic"))
+        for change in [(self.new, self.old, "refs/heads/main"),
+                       (self.new, deploy.NOTHING, "refs/heads/main"),
+                       ("a" * 40, self.new, "refs/heads/main"),
+                       (self.old, self.new, "refs/tags/v1")]:
+            with self.subTest(change), self.assertRaises(deploy.Refused):
+                self.push((deploy.NOTHING, self.new, "refs/heads/ok"), change)
+
+    def test_only_github(self):
+        deploy.git_command("git@github.com", "git-upload-pack 'a/b.git'")
+        for host, command in [("example.com", "git-upload-pack 'a/b'"),
+                              ("github.com", "git-upload-pack 'a/b'; id"), ("github.com", "id")]:
+            with self.subTest(command), self.assertRaises(deploy.Refused):
+                deploy.git_command(host, command)
+
+
+if __name__ == "__main__":
+    unittest.main()
