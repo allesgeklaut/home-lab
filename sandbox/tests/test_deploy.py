@@ -77,7 +77,8 @@ class Compose(unittest.TestCase):
             with self.assertRaises(deploy.NeedsOwner) as caught:
                 self.docker("compose", "up")
             news.append(caught.exception.news)
-        self.assertIn(f"new project {self.app}\nagentbox approve ", news[0])
+        self.assertEqual(news[0][0], f"new project {self.app}")
+        self.assertRegex(news[0][1], "^agentbox approve [0-9a-f]{6}$")
         self.assertIsNone(news[1])
 
     def test_message(self):
@@ -86,15 +87,15 @@ class Compose(unittest.TestCase):
         self.settings["notify"] = {"server": "http://ntfy.test", "topic": "t",
                                    "token_file": str(token)}
         with mock.patch.object(deploy.urllib.request, "urlopen") as send:
-            deploy.notify(self.settings, "claude", "one\x1b[2K\ntwo")
+            deploy.notify(self.settings, "claude", ("one\x1b[2K", "two"))
             request = send.call_args[0][0]
             send.side_effect = OSError
             with mock.patch("builtins.print") as log:
-                deploy.notify(self.settings, "claude", "x")
+                deploy.notify(self.settings, "claude", ("x", "y"))
             self.assertNotIn("secret", str(log.call_args))
         body = json.loads(request.data)
         self.assertEqual((body["topic"], body["title"], body["message"]),
-                         ("t", "Approval needed · Claude Code", "one\\x1b[2K\ntwo"))
+                         ("t", "Claude Code: one\\x1b[2K", "two"))
         self.assertEqual(request.get_header("Authorization"), "Bearer secret")
 
     def test_code_and_environment_are_free(self):

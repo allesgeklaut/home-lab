@@ -52,7 +52,8 @@ class Refused(Exception):
 
 
 class NeedsOwner(Refused):
-    """Not without the owner. `news` is what to send them, if they do not know yet."""
+    """Not without the owner. `news` is what they decide on and the command for
+    it, if they do not know yet."""
 
     def __init__(self, text, news=None):
         super().__init__(text)
@@ -93,7 +94,7 @@ def ask_owner(kind, title, key, **details):
         f"This needs the owner's approval: {title}\n"
         f"Ask them to run `agentbox approve {name}` in a terminal outside the sandbox, "
         "then repeat this command.",
-        None if known else f"{title}\nagentbox approve {name}")
+        None if known else (title, f"agentbox approve {name}"))
 
 
 def announce_drafts(settings):
@@ -102,7 +103,7 @@ def announce_drafts(settings):
     if not changed:
         raise Refused("No draft has changes that wait for the owner.")
     raise NeedsOwner("The owner has been told. They decide with `agentbox approve`.",
-                     "\n".join([*map(drafts.summary, changed), "agentbox approve"]))
+                     (", ".join(map(drafts.summary, changed)), "agentbox approve"))
 
 
 def notify(settings, agent, news):
@@ -112,9 +113,10 @@ def notify(settings, agent, news):
         return
     agent = {"claude": "Claude Code", "opencode": "opencode"}.get(agent, "an agent")
     try:
-        body = {"topic": target["topic"], "title": f"Approval needed · {agent}", "priority": 4,
-                "tags": ["🔐"], "message": "\n".join(
-                    drafts.printable(line)[:300] for line in news.split("\n")[:8])}
+        what, command = news
+        # The message is only the command, because a tap in the ntfy app copies all of it.
+        body = {"topic": target["topic"], "priority": 4, "tags": ["🔐"],
+                "title": drafts.printable(f"{agent}: {what}")[:200], "message": command}
         token = Path(target["token_file"]).read_text().strip()
         urllib.request.urlopen(urllib.request.Request(
             target["server"], json.dumps(body).encode(),
