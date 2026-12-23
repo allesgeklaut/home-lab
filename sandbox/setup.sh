@@ -113,13 +113,18 @@ switch_on() {
     [ "$answer" = y ] || exit 1
     sudo mkdir -p "$(dirname "$dropin")"
     # In here the limits come from the service, see limits() in agentbox.
-    limit() { sed -nE "s/^$1 = \"?([0-9]+G?)\"?.*/\1/p" "$lib/agentbox.toml"; }
+    limit() {
+        /usr/bin/python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))[sys.argv[2]])' \
+            "$lib/agentbox.toml" "$1"
+    }
+    memory=$(limit memory)
+    processes=$(limit processes)
     sudo tee "$dropin" >/dev/null <<UNIT
 [Service]
 ExecStart=
 ExecStart=$lib/agentbox opencode serve --port 4096 --hostname 127.0.0.1
-MemoryMax=$(limit memory)
-TasksMax=$(limit processes)
+MemoryMax=$memory
+TasksMax=$processes
 UNIT
     sudo systemctl daemon-reload
     "$HOME/.opencode/bin/opencode" service stop || true
@@ -135,7 +140,6 @@ UNIT
 
 switch_off() {
     rm -rf "${lib:?}/bin"
-    "$lib/agentbox" forget-claude-servers
     if [ -e "$dropin" ]; then
         sudo rm -f "$dropin"
         sudo systemctl daemon-reload

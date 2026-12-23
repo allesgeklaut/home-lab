@@ -30,6 +30,9 @@ KEPT = HOME / ".local/share/agentbox/kept"
 CONFIG = Path(os.environ.get("AGENTBOX_CONFIG", LIB / "agentbox.toml"))
 RUNTIME = Path(f"/run/user/{os.getuid()}")
 INSIDE = "/run/agentbox"
+# Claude Code replaces this file and locks it by name, which only works in a folder that
+# all sandboxes share. So it is a copy in there, not the one in the home folder.
+CLAUDE = HOME / ".claude/.claude.json"
 
 
 def expand(path):
@@ -49,14 +52,38 @@ def seal(git):
     """Keeps git from taking its settings from elsewhere, where agents could change them.
 
     A repository may name another folder for them in `commondir`. Naming itself changes
-    nothing for git, and gives the sandbox a file to keep read-only.
+    nothing for git, and gives the sandbox a file to keep read-only. The exceptions are
+    bare repositories and those with a work tree elsewhere: git would forget about that.
     """
-    if repos.read(git / "commondir").strip() != b".":
-        drafts.write(git, "commondir", (b".\n", False))
+    file = git / "commondir"
+    if repos.setting(git, "core.bare") == "true" or repos.setting(git, "core.worktree"):
+        if repos.read(file).strip() == b".":
+            file.unlink()
+        warn(f"{git} has an unusual layout, agents could point it to other settings")
+    elif repos.read(file).strip() != b".":
+        drafts.write(git, file.name, (b".\n", False))
+
+
+def protect_repository(git):
+    """The paths in a repository that agents may only read."""
+    if not is_plain(git):
+        raise OSError(0, "it is reached through a link")
+    seal(git)
+    if not os.path.lexists(git / "hooks"):
+        (git / "hooks").mkdir()
+    paths = [git / "config", git / "hooks", git / "commondir"]
+    hooks = repos.hook_folder(git, git.parent)
+    if hooks and hooks.is_dir() and git.parent in hooks.parents:
+        paths.append(hooks)
+    for path in paths:
+        if path.exists():
+            if not is_plain(path):
+                raise OSError(0, f"{path.name} is a link")
+            yield path
 
 
 def pinned_folders():
-    """Folders that containers mount, from the approved projects."""
+    """Folders and files that containers mount, from the approved projects."""
     for file in (STATE / "approved").glob("*.json"):
         yield from (Path(p) for p in json.loads(file.read_text())["folders"])
 
@@ -83,18 +110,9 @@ def mounts(settings, profile):
             if git.is_file():
                 continue
             try:
-                if is_plain(git):
-                    seal(git)
+                protected += protect_repository(git)
             except OSError as error:
                 warn(f"cannot protect {git}: {error.strerror}")
-            for path in (git / "config", git / "hooks", git / "commondir"):
-                if path.exists() and is_plain(path):
-                    protected.append(path)
-                elif path.name == "hooks" and is_plain(git) and not os.path.lexists(path):
-                    path.mkdir()
-                    protected.append(path)
-                else:
-                    warn(f"cannot protect {path}")
     for path in protected:
         show("--ro-bind", path)
     for folder in drafts.folders(settings):
@@ -111,7 +129,7 @@ def mounts(settings, profile):
     for path in repos.waiting(settings):
         warn(f"git settings that run programs, see `agentbox approve`: {drafts.printable(path)}")
     for path in pinned_folders():
-        if path.is_dir() and is_plain(path):
+        if path.exists() and is_plain(path):
             pinned.add(path)
     # A folder that contains a mount can still be renamed, which would move the
     # protected path away. A folder that is itself a mount cannot.
@@ -139,6 +157,7 @@ def environment(settings, name):
                           "/usr/local/bin", "/usr/bin", "/bin"]),
         "XDG_RUNTIME_DIR": str(RUNTIME),  # for systemd-run; bwrap replaces it
         "AGENTBOX": name,
+        "CLAUDE_CONFIG_DIR": str(CLAUDE.parent),
         "SSH_AUTH_SOCK": f"{INSIDE}/run/ssh-agent.sock",
         "GIT_SSH_COMMAND": f"{INSIDE}/bin/git-ssh", "GIT_SSH_VARIANT": "ssh",
         # The host's Python versions and tools are read-only here.
@@ -167,6 +186,10 @@ def limits(settings):
 def sandbox(settings, name):
     """The bwrap command, up to the program to run."""
     profile = settings[name]
+    if not CLAUDE.exists() and (HOME / ".claude.json").exists():
+        CLAUDE.parent.mkdir(exist_ok=True)
+        with open(os.open(CLAUDE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+            file.write((HOME / ".claude.json").read_bytes())
     run = STATE / "run"
     run.mkdir(parents=True, exist_ok=True, mode=0o700)
     args = [
@@ -254,7 +277,7 @@ def sync_claude(settings, box, env):
     record = STATE / "claude-servers.json"
     try:
         wanted = claude_servers(json.loads(source.read_text()))
-        current = json.loads((HOME / ".claude.json").read_text()).get("mcpServers", {})
+        current = json.loads(CLAUDE.read_text()).get("mcpServers", {})
         ours = json.loads(record.read_text()) if record.exists() else []
     except (OSError, ValueError, KeyError) as error:
         warn(f"Claude's MCP servers were not updated: {error!r}")
@@ -274,16 +297,6 @@ def sync_claude(settings, box, env):
     record.write_text(json.dumps(sorted(wanted)))
 
 
-def forget_claude_servers(settings):
-    """Takes them out again. Without the sandbox, their secrets would be missing."""
-    record = STATE / "claude-servers.json"
-    if record.exists():
-        for name in json.loads(record.read_text()):
-            subprocess.run([str(expand(settings["claude"]["program"])), "mcp", "remove",
-                            "-s", "user", "--", name], capture_output=True)
-        record.unlink()
-
-
 def start(settings, name, arguments):
     profile = settings[name]
     program = str(expand(profile["program"]))
@@ -295,10 +308,11 @@ def start(settings, name, arguments):
     # opencode's shared background server would end with the first sandbox that
     # started it, or be one outside. Each run gets a server of its own instead.
     own_server = {"serve", "service", "acp", "pair", "machine", "debug"}
+    end = arguments.index("--") if "--" in arguments else len(arguments)
     if name == "opencode" and not own_server & set(arguments[:1]) and not any(
             a.split("=")[0] in ("--server", "--standalone", "--help", "-h", "--version", "-v")
-            for a in arguments):
-        arguments = [*arguments, "--standalone"]
+            for a in arguments[:end]):
+        arguments = [*arguments[:end], "--standalone", *arguments[end:]]
     command = [*limits(settings), *box, "--", program, *arguments]
     # The environment is not part of the command, where any user could read it.
     os.execvpe(command[0], command, env)
@@ -315,8 +329,6 @@ def main():
         rest = arguments[1:] or ["/bin/bash", "--norc"]
         full = [*limits(settings), *sandbox(settings, arguments[0]), "--", *rest]
         os.execvpe(full[0], full, environment(settings, arguments[0]))
-    elif command == "forget-claude-servers":  # for setup.sh
-        forget_claude_servers(settings)
     elif command in ("pending", "approve", "baseline"):
         import deploy
         deploy.command_line(settings, command, arguments)

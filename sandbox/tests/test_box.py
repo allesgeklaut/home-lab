@@ -3,14 +3,25 @@
     python3 -m unittest discover -s sandbox/tests
 """
 
+import contextlib
+import io
 import subprocess
 import sys
+import tempfile
+import tomllib
 import unittest
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import repos  # noqa: E402
+
+loader = SourceFileLoader("agentbox", str(Path(__file__).resolve().parent.parent / "agentbox"))
+agentbox = module_from_spec(spec_from_loader("agentbox", loader))
+loader.exec_module(agentbox)
 
 BOX = Path(__file__).resolve().parent.parent / "agentbox"
 READ_ONLY = [".git/config", ".git/hooks", ".git/commondir", "dashboard/.git/config"]
@@ -80,8 +91,54 @@ class Box(unittest.TestCase):
         self.assertEqual(self.inside("ssh -o BatchMode=yes -o ConnectTimeout=3 localhost echo in "
                                      "2>/dev/null"), [])
 
+    def test_mounted_files_cannot_be_replaced(self):
+        self.assertEqual(self.inside("cd litellm; [ -w config.yaml ] && echo writable; "
+                                     "ln -s /etc/hostname x-link; mv -T x-link config.yaml "
+                                     "2>/dev/null && echo replaced; rm -f x-link"), ["writable"])
+
     def test_agents_own_tools(self):
         self.assertEqual(self.inside("command -v docker git-ssh; echo $AGENTBOX")[-1], self.tool)
+
+
+class Start(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.git = Path(folder.name).resolve() / "app/.git"
+        self.git.parent.mkdir()
+        self.config("init", "-q")
+
+    def config(self, *arguments):
+        subprocess.run(["git", "-C", self.git.parent, *arguments], check=True,
+                       capture_output=True)
+
+    def test_seal(self):
+        agentbox.seal(self.git)
+        self.assertEqual((self.git / "commondir").read_text(), ".\n")
+        self.config("status")
+        for key, value in ("core.worktree", "/elsewhere"), ("core.bare", "true"):
+            subprocess.run(["git", "config", "--file", self.git / "config", key, value], check=True)
+            with contextlib.redirect_stderr(io.StringIO()):
+                agentbox.seal(self.git)
+            self.assertFalse((self.git / "commondir").exists())
+
+    def test_hooks_elsewhere_are_protected(self):
+        (self.git.parent / ".githooks").mkdir()
+        self.config("config", "core.hooksPath", ".githooks")
+        self.assertIn(self.git.parent / ".githooks", list(agentbox.protect_repository(self.git)))
+
+    def test_own_server_goes_before_the_text(self):
+        for given, wanted in [
+                (["run", "--", "a"], ["run", "--standalone", "--", "a"]),
+                (["run", "a"], ["run", "a", "--standalone"]),
+                (["run", "--", "--server"], ["run", "--standalone", "--", "--server"]),
+                (["--server", "x"], ["--server", "x"]), (["serve"], ["serve"])]:
+            with mock.patch.object(agentbox, "sandbox", return_value=[]), \
+                    mock.patch.object(agentbox, "limits", return_value=[]), \
+                    mock.patch.object(agentbox.os, "execvpe") as run:
+                settings = tomllib.loads(agentbox.CONFIG.read_text())
+                agentbox.start(settings, "opencode", given)
+            self.assertEqual(run.call_args[0][1][2:], wanted)
 
 
 class ClaudeBox(Box):

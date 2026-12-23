@@ -127,6 +127,38 @@ class Compose(unittest.TestCase):
         self.docker("compose", "down", "-v")
         self.refused("compose", "down", "-v", because="approval")
 
+    def grant_all(self):
+        (self.root / "state/grants").mkdir(exist_ok=True)
+        for file in (self.root / "state/pending").iterdir():
+            (self.root / "state/grants" / json.loads(file.read_text())["key"]).touch()
+            file.unlink()
+
+    def test_several_grants_come_together(self):
+        self.approve()
+        info = {"Config": {"Labels": {}}, "HostConfig": {"Privileged": True}, "Id": "x"}
+        with mock.patch.object(deploy, "inspect_container",
+                               side_effect=lambda name: {**info, "Name": f"/{name}"}), \
+                mock.patch.object(deploy.Project, "containers", return_value=[]):
+            for _ in range(2):
+                self.refused("stop", "a", "b", because="approval")
+                self.grant_all()
+            self.docker("stop", "a", "b")
+            self.refused("stop", "a", "b", because="approval")
+
+    def test_critical_pull_asks_once(self):
+        self.change("example/db:1.0", "example/db:latest\n    privileged: true")
+        self.approve()
+        self.refused("compose", "pull", because="approval")
+        self.grant_all()
+        self.docker("compose", "pull")
+
+    def test_pull_counts_dependencies(self):
+        self.change("build: .", "image: example/web:1.0\n    depends_on: [db]")
+        self.change("example/db:1.0", "example/db:latest")
+        self.approve()
+        self.refused("compose", "pull", "--include-deps", "web", because="example/db:latest")
+        self.refused("compose", "up", "--pull", "always", "web", because="example/db:latest")
+
     def test_docker_socket_makes_a_project_critical(self):
         self.change("./data:/data", "/var/run/docker.sock:/var/run/docker.sock")
         self.approve()
@@ -193,6 +225,27 @@ class Compose(unittest.TestCase):
         self.approve()
         file.write_text("A=it's\n")
         self.refused("compose", "ps", because="quotes around A")
+        file.write_text("A=abc#def\nB=x y # note\nC='a # b' # c\nexport D=\n")
+        project = deploy.Project(self.settings, self.app)
+        self.addCleanup(project.close)
+        env = project.environment()
+        self.assertEqual([env[k] for k in "ABCD"], ["abc#def", "x y", "a # b", ""])
+
+    def test_build_contexts_cannot_become_links(self):
+        self.change("build: .", "build: {context: ., additional_contexts: {shared: ./shared}}")
+        (self.app / "shared").mkdir()
+        self.approve()
+        self.docker("compose", "build")
+        (self.app / "shared").rmdir()
+        (self.app / "shared").symlink_to("/etc")
+        self.refused("compose", "build", because="changed settings")
+
+    def test_mounted_files_stay_in_place(self):
+        self.change("./data:/data", "./app.conf:/app.conf:ro")
+        (self.app / "app.conf").touch()
+        project = deploy.Project(self.settings, self.app)
+        self.addCleanup(project.close)
+        self.assertEqual(project.folders(), [str(self.app / "app.conf")])
 
 
 class Containers(unittest.TestCase):
@@ -208,6 +261,13 @@ class Containers(unittest.TestCase):
         self.assertEqual(rule(mounts=["/"]), "blocked")
         self.assertEqual(rule(Privileged=True), "blocked")
         self.assertEqual(rule(PidMode="host"), "ask")
+
+        def mount(source, writable):
+            return deploy.container_rule(settings, {"Name": "/x", "HostConfig": {}, "Mounts": [
+                {"Source": source, "RW": writable}]})
+        for source in "/opt/stacks", "/opt/stacks/scripts", "/opt/stacks/webui/hooks/x":
+            self.assertEqual((mount(source, True), mount(source, False)), ("blocked", None))
+        self.assertIsNone(mount("/opt/stacks/webui/hooks2", True))
 
 
 class Git(unittest.TestCase):
@@ -242,6 +302,15 @@ class Git(unittest.TestCase):
                        (self.old, self.new, "refs/tags/v1")]:
             with self.subTest(change), self.assertRaises(deploy.Refused):
                 self.push((deploy.NOTHING, self.new, "refs/heads/ok"), change)
+
+    def test_shallow_and_private_clones(self):
+        change = f"{self.old} {self.new} refs/heads/main".encode()
+        deploy.check_push(self.settings, self.repo, [f"shallow {self.old}\n".encode(), change])
+        with self.assertRaises(deploy.Refused) as caught:
+            deploy.check_push(self.settings, "/tmp/elsewhere", [change])
+        self.assertIn("exists only in the sandbox", str(caught.exception))
+        deploy.check_push(self.settings, "/tmp/elsewhere", [
+            f"{deploy.NOTHING} {self.new} refs/heads/new".encode()])
 
     def test_forged_history(self):
         unrelated = self.git("-c", "user.name=t", "-c", "user.email=t@example.com",

@@ -39,33 +39,70 @@ def read(path):
         return b""
 
 
-def findings(settings, git):
-    """What in this repository could run a program, as a list of short texts."""
+def setting(git, key):
+    done = subprocess.run(["git", "config", "--file", str(git / "config"), "--get", key],
+                          capture_output=True, text=True, cwd="/", stdin=subprocess.DEVNULL)
+    return done.stdout.rstrip("\n")
+
+
+def hook_folder(git, top):
+    """Where core.hooksPath points to, if it is set."""
+    value = setting(git, "core.hooksPath")
+    return Path(os.path.normpath(top / os.path.expanduser(value))) if value else None
+
+
+def scripts(folder):
+    """The files git could run from a folder of hooks, with their hashes."""
+    if not folder or not folder.is_dir():
+        return {}
+    return {f.name: hashlib.sha256(read(f)).hexdigest()[:12]
+            for f in sorted(folder.iterdir()) if f.suffix != ".sample"}
+
+
+def findings(settings, git, listed=()):
+    """What in this repository could run a program, as a list of short texts.
+
+    `listed` are repositories that are looked at anyway.
+    """
+    try:
+        return look(settings, git, listed)
+    except (OSError, ValueError) as error:
+        return [f"cannot be read: {error}"]
+
+
+def look(settings, git, listed):
+    result, top = [], git.parent
+    drafted = [Path(p).expanduser() for p in settings["common"]["drafts"]]
     if git.is_file():
         target = read(git).decode(errors="replace").removeprefix("gitdir:").strip()
-        git = Path(os.path.normpath(git.parent / target))
-        if git.parent.name == "worktrees" and git.parent.parent.name == ".git":
+        git = Path(os.path.normpath(top / target))
+        if git.parent.name == "worktrees":  # its settings are those of the main repository
             shared = read(git / "commondir").decode(errors="replace").strip()
-            return [] if shared == "../.." else [f"takes its settings from {shared}"]
-    result = []
+            if shared != "../..":
+                return [f"takes its settings from {shared}"]
+            git = git.parent.parent
+            hooks, original = hook_folder(git, top), hook_folder(git, git.parent)
+            if hooks and hooks not in drafted and scripts(hooks) != scripts(original):
+                result += [f"hook {hooks}/{n} ({h})" for n, h in scripts(hooks).items()]
+            if git in listed:
+                return result
     if os.path.lexists(git / "commondir") and read(git / "commondir").strip() != b".":
         shared = read(git / "commondir").decode(errors="replace").strip()
         result.append(f"takes its settings from {shared}")
-    listed = subprocess.run(["git", "config", "--file", str(git / "config"), "--list", "-z"],
-                            capture_output=True, cwd="/", stdin=subprocess.DEVNULL)
-    safe = [str(git / "hooks"), *(str(Path(p).expanduser()) for p in settings["common"]["drafts"])]
-    for entry in filter(None, listed.stdout.decode(errors="replace").split("\0")):
+    done = subprocess.run(["git", "config", "--file", str(git / "config"), "--list", "-z"],
+                          capture_output=True, cwd="/", stdin=subprocess.DEVNULL)
+    if done.returncode and (git / "config").exists():
+        result.append("settings that cannot be read")
+    for entry in filter(None, done.stdout.decode(errors="replace").split("\0")):
         key, _, value = entry.partition("\n")
-        if key == "core.hookspath" and os.path.normpath(
-                git.parent / os.path.expanduser(value)) in safe:
-            continue
+        if key == "core.hookspath":
+            folder = hook_folder(git, top)
+            if folder in drafted or folder == git / "hooks":
+                continue
+            result += [f"hook {folder}/{n} ({h})" for n, h in scripts(folder).items()]
         if not HARMLESS.fullmatch(key):
             result.append(f"setting {key} = {value}")
-    hooks = git / "hooks"
-    if hooks.is_dir():
-        for hook in sorted(hooks.iterdir()):
-            if hook.suffix != ".sample":
-                result.append(f"hook {hook.name} ({hashlib.sha256(read(hook)).hexdigest()[:12]})")
+    result += [f"hook {n} ({h})" for n, h in scripts(git / "hooks").items()]
     return result
 
 
@@ -84,8 +121,10 @@ def trust(entries):
 
 
 def everything(settings):
-    return {str(git.parent): found for root in settings["common"]["write"]
-            for git in find(Path(root).expanduser()) if (found := findings(settings, git))}
+    found = [git for root in settings["common"]["write"] for git in find(Path(root).expanduser())]
+    listed = {git for git in found if git.is_dir()}
+    return {str(git.parent): result for git in found
+            if (result := findings(settings, git, listed))}
 
 
 def waiting(settings):

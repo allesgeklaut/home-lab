@@ -70,6 +70,32 @@ class Repositories(unittest.TestCase):
         self.assertEqual(self.found(), [])
         self.git("status")
 
+    def test_worktree_of_a_hidden_repository(self):
+        hidden = self.root / "x/node_modules/r"
+        hidden.mkdir(parents=True)
+        self.repo.rename(hidden / "app")
+        self.repo = hidden / "app"
+        self.git("config", "core.fsmonitor", "./run")
+        self.git("worktree", "add", "-q", str(self.root / "tree"), "-b", "x")
+        self.assertEqual(repos.waiting(self.settings),
+                         {str(self.root / "tree"): ["setting core.fsmonitor = ./run"]})
+
+    def test_hooks_elsewhere(self):
+        folder = self.repo / ".githooks"
+        folder.mkdir()
+        self.git("config", "core.hooksPath", ".githooks")
+        repos.trust({str(self.repo): self.found()})
+        self.assertEqual(self.found(), [])
+        (folder / "pre-commit").write_text("x")
+        self.assertIn("pre-commit", self.found()[0])
+
+    def test_unreadable_repository(self):
+        hooks = self.repo / ".git/hooks"
+        hooks.mkdir(exist_ok=True)
+        hooks.chmod(0)
+        self.addCleanup(hooks.chmod, 0o755)
+        self.assertIn("cannot be read", self.found()[0])
+
     def test_git_file(self):
         (self.root / "evil").mkdir()
         (self.root / "evil/config").write_text("[core]\nfsmonitor = ./run\n")

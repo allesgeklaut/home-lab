@@ -159,6 +159,14 @@ class Drafts(unittest.TestCase):
         self.assertIsNone(drafts.summary(self.sync()))
         self.assertTrue((self.real / "run.sh").exists())
 
+    def test_failed_fresh_copy_deletes_nothing(self):
+        with mock.patch.object(drafts, "MAX_TOTAL", 3), \
+                mock.patch("builtins.input", return_value="y"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            drafts.discard(drafts.folders(self.settings)[0], "too large")
+        self.assertIsNone(drafts.summary(self.sync()))
+        self.assertEqual((self.draft / "run.sh").read_text(), "one\ntwo\n")
+
     def test_lost_draft_deletes_nothing(self):
         import shutil
         shutil.rmtree(self.draft)

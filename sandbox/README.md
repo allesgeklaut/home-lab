@@ -90,14 +90,17 @@ difference and answer `y`. `d` throws the agent's version away.
   that should go on, use `oc` or the web interface.
 - **Git config and hooks** of every repository that exists when an agent starts are read-only
   for it, so `git push -u` fails in the sandbox. Plain `git push` works. Each `.git` gets a
-  file `commondir` with a dot in it. It changes nothing for git, but keeps agents from
-  pointing git to settings elsewhere.
+  file `commondir` with a dot in it. It changes nothing for an ordinary repository, but keeps
+  agents from pointing git to settings elsewhere.
 - **New repositories** that an agent makes or clones are its own until its next start. When
   one has settings or hooks that run programs, `agentbox pending` lists it and `approve`
   shows them. **Look there before you use git in a new repository.**
 - **Memory**: one sandbox may use 60 GB (`memory` in `agentbox.toml`). Containers do not count.
-- **Claude Code's MCP servers** get their keys from the sandbox. A Claude Code started without
-  it shows some of them as failed; `./setup.sh unswitch` removes them.
+- **Claude Code's own state** (`.claude.json`: trusted folders, MCP servers) is a copy in
+  `~/.claude`, made at the first start. Without the sandbox, Claude Code uses the original in
+  your home folder. Settings, logins and sessions are the same for both.
+- **Files that containers mount**, such as `litellm/config.yaml`, can be edited but not
+  replaced. `sed -i` and `git switch` fail for them; ordinary edits work.
 - **Updates**: `claude update` and `opencode upgrade` run outside. Automatic updates are off
   in the sandbox.
 - **`/tmp` and most of the home folder** are empty at every start.

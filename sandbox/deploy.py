@@ -86,15 +86,21 @@ def ask_owner(kind, title, key, **details):
         "then repeat this command.")
 
 
+used = threading.local()  # the grants of the command at hand
+
+
 def need_grant(title, *what):
-    """Allows something once, within an hour of the owner's approval."""
+    """Allows something once, within an hour of the owner's approval.
+
+    A command can need several. They are used up together, once all of them are there.
+    """
     key = digest(*what)
     grant = STATE / "grants" / key
     with contextlib.suppress(FileNotFoundError):
-        age = time.time() - grant.stat().st_mtime
-        grant.unlink()
-        if age < GRANT_SECONDS:
+        if time.time() - grant.stat().st_mtime < GRANT_SECONDS:
+            used.grants.append(grant)
             return
+        grant.unlink()
     ask_owner("once", title, key)
 
 
@@ -244,8 +250,10 @@ class Project:
             text = (safe_read(file) if in_reach(self.settings, file) else file.read_bytes())
             for name, value in re.findall(r"(?m)^\s*(?:export\s+)?(\w+)=(.*)$", text.decode()):
                 if not name.startswith(("DOCKER_", "COMPOSE_", "LD_")) and name not in DOCKER_ENV:
+                    value = re.match(r"""((?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|\S|\s+(?!\#))*)""",
+                                     value.strip())[1]  # up to a comment
                     try:
-                        env[name] = " ".join(shlex.split(value, comments=True))
+                        env[name] = " ".join(shlex.split(value))
                     except ValueError:
                         raise Refused(f"{file}: the quotes around {name} do not match") from None
         for name, source in self.rules.get("variables", {}).items():
@@ -279,6 +287,9 @@ class Project:
                 if volume.get("type") == "bind":
                     paths.add(volume["source"])
             build = service.get("build") or {}
+            more = build.get("additional_contexts") or {}
+            paths.update(more.values() if isinstance(more, dict)
+                         else (c.partition("=")[2] for c in more))
             if "context" in build:
                 paths.add(build["context"])
                 paths.add(os.path.join(build["context"], build.get("dockerfile", "Dockerfile")))
@@ -294,11 +305,12 @@ class Project:
         return view
 
     def folders(self):
-        """Mounted folders within an agent's reach; the sandbox keeps them in place."""
+        """Mounted folders and files within an agent's reach; the sandbox keeps them in place."""
         return sorted({
             v["source"] for s in self.config.get("services", {}).values()
             for v in s.get("volumes") or [] if v.get("type") == "bind"
-            and in_reach(self.settings, Path(v["source"])) and Path(v["source"]).is_dir()})
+            and in_reach(self.settings, Path(v["source"]))
+            and (Path(v["source"]).is_dir() or Path(v["source"]).is_file())})
 
     def save_approval(self):
         write_json(approved_file(self.folder), {
@@ -319,9 +331,13 @@ class Project:
                        str(self.folder), action)
 
 
-def gives_control(source):
+def gives_control(settings, source, writable):
     """Whether mounting this path gives a container power over the machine."""
     source = os.path.normpath(source or "none")
+    if writable:  # a container sees the real folders, not the drafts
+        for folder in map(os.path.expanduser, settings["common"]["drafts"]):
+            if f"{source}/".startswith(f"{folder}/") or f"{folder}/".startswith(f"{source}/"):
+                return True
     return (source in ("/", "/run", "/var/run", "/etc", "/home", "/root", "/opt", "/var",
                        str(HOME), "/opt/secrets")
             or source.endswith(("docker.sock", "containerd.sock")))
@@ -377,7 +393,8 @@ def service_rule(settings, key, service):
     names = {key, service.get("container_name", key)}
     if (names & set(settings["deploy"]["blocked"]) or service.get("privileged")
             or service.get("use_api_socket")
-            or any(gives_control(v.get("source")) for v in service.get("volumes") or [])
+            or any(gives_control(settings, v.get("source"), not v.get("read_only"))
+                   for v in service.get("volumes") or [])
             or {"ALL", "SYS_ADMIN", "CAP_SYS_ADMIN"} & set(service.get("cap_add") or [])):
         return "blocked"
     if names & set(settings["deploy"]["ask"]) or service.get("pid") == "host":
@@ -389,7 +406,8 @@ def container_rule(settings, info):
     """'blocked', 'ask' or None for entering a container."""
     name, host = info["Name"].lstrip("/"), info["HostConfig"]
     if (name in settings["deploy"]["blocked"] or host.get("Privileged")
-            or any(gives_control(m.get("Source")) for m in info.get("Mounts", []))
+            or any(gives_control(settings, m.get("Source"), m.get("RW"))
+                   for m in info.get("Mounts", []))
             or {"ALL", "SYS_ADMIN", "CAP_SYS_ADMIN"} & set(host.get("CapAdd") or [])):
         return "blocked"
     if name in settings["deploy"]["ask"] or host.get("PidMode") == "host":
@@ -623,8 +641,12 @@ def compose_action(settings, project, flags, action, rest):
 
 
 def need_pull(project, services, title):
-    if project.rules.get("free_version"):
+    if project.rules.get("free_version") or project.critical:  # that has asked already
         return
+    services = list(services)
+    for name in services:  # grows: what they depend on is pulled as well
+        services += [d for d in project.config["services"].get(name, {}).get("depends_on") or {}
+                     if d not in services]
     floating = sorted({s["image"] for n, s in project.config["services"].items()
                        if n in services and "image" in s and "build" not in s
                        and not is_pinned(s["image"])})
@@ -634,6 +656,20 @@ def need_pull(project, services, title):
 
 
 def docker_command(settings, cwd, arguments):
+    """The command to run and the project to close afterwards, or Refused."""
+    used.grants = []
+    command, project = check_docker(settings, cwd, arguments)
+    try:
+        for grant in used.grants:
+            grant.unlink()
+    except FileNotFoundError:
+        if project:
+            project.close()
+        raise Refused("this approval has just been used by another command") from None
+    return command, project
+
+
+def check_docker(settings, cwd, arguments):
     if not arguments:
         raise Refused(NOT_ALLOWED.format(""))
     action, rest = arguments[0], arguments[1:]
@@ -745,6 +781,8 @@ def is_ancestor(settings, cwd, old, new):
 def check_push(settings, cwd, lines):
     """Refuses pushes that delete or rewrite something on GitHub."""
     for line in lines:
+        if re.fullmatch(rb"shallow [0-9a-f]{40}\n?", line):
+            continue
         match = re.fullmatch(r"([0-9a-f]{40}) ([0-9a-f]{40}) (\S+)",
                              line.split(b"\0")[0].decode(errors="replace").strip())
         if not match:
@@ -752,6 +790,9 @@ def check_push(settings, cwd, lines):
         old, new, ref = match.groups()
         if new == NOTHING:
             raise Refused(f"deleting {ref} on GitHub is left to the owner")
+        if old != NOTHING and not in_reach(settings, Path(cwd)):
+            raise Refused(f"cannot check this push to {ref}: {cwd} exists only in the sandbox. "
+                          "Clone into one of the folders you work in and push from there")
         if old != NOTHING and not (ref.startswith("refs/heads/")
                                    and is_ancestor(settings, cwd, old, new)):
             raise Refused(f"{ref} on GitHub has commits this push would drop. Fetch and merge "

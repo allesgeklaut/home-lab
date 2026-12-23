@@ -149,14 +149,13 @@ class Folder:
         if os.path.realpath(self.real) != str(self.real):
             raise Problem(f"{self.real} is or contains a link")
         with locked():
-            base = {}
-            if self.draft.exists():
-                with contextlib.suppress(FileNotFoundError):
-                    base = json.loads(self.record.read_text())
-            else:
-                self.draft.mkdir(parents=True, mode=0o700)
-            before = dict(base)
             self.files, there = read_tree(self.real, self.apart)
+            if not self.draft.exists():
+                self.make()
+            base = {}
+            with contextlib.suppress(FileNotFoundError):
+                base = json.loads(self.record.read_text())
+            before = dict(base)
             self.drafted, left = read_tree(self.draft, self.apart)
             self.left = sorted(set(left) - set(there))
             self.changed, self.both = [], []
@@ -180,6 +179,19 @@ class Folder:
             if base != before:
                 self.save(base)
         return self
+
+    def make(self):
+        """A fresh copy, which appears only when it is complete: an empty draft would look
+        as if an agent had deleted everything."""
+        self.record.unlink(missing_ok=True)
+        new = self.draft.with_name(self.draft.name + ".new")
+        if new.exists():
+            shutil.rmtree(new)
+        new.mkdir(parents=True, mode=0o700)
+        for name, entry in self.files.items():
+            write(new, name, entry)
+        self.save({name: mark(entry) for name, entry in self.files.items()})
+        new.rename(self.draft)
 
     def save(self, base):
         new = self.record.with_suffix(".new")
@@ -306,6 +318,11 @@ def discard(folder, error):
     print(f"\n\033[1m{folder.title}\033[0m\nThe draft cannot be read: {printable(str(error))}")
     print(f"It is in {folder.draft}. You can remove files there yourself, or start over.")
     if ask("Throw away ALL changes in this draft? [y]es, [n]o:", "yn") == "y":
+        folder.record.unlink(missing_ok=True)
         shutil.rmtree(folder.draft)
-        folder.sync()
+        try:
+            folder.sync()
+        except (OSError, Problem) as problem:
+            print(f"No new draft yet: {problem}")
+            return
         print("The draft is a fresh copy again. Restart running agents, so that they see it.")

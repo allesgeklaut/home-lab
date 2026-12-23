@@ -73,7 +73,7 @@ env = [
 
 [claude]
 program = "~/.local/bin/claude"
-write = ["~/.claude", "~/.claude.json", "~/.local/state/claude"]
+write = ["~/.claude", "~/.local/state/claude"]
 read = ["~/.local/share/claude"]
 # These only make sense outside: they replace the program itself.
 outside = ["update", "upgrade", "install"]
@@ -86,7 +86,6 @@ write = [
     "~/.local/state/opencode",
     "~/.cache/opencode",
     "~/.claude",
-    "~/.claude.json",
     "~/.local/state/claude",
 ]
 read = ["~/.opencode", "~/.config/opencode", "~/.local/share/claude"]
