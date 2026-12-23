@@ -56,6 +56,14 @@ class Compose(unittest.TestCase):
             self.docker(*arguments)
         self.assertIn(because, str(caught.exception))
 
+    def test_manifest_can_only_be_read(self):
+        self.assertEqual(self.docker("manifest", "inspect", "-v", "nginx:1"),
+                         ["docker", "manifest", "inspect", "-v", "--", "nginx:1"])
+        for command in (["push", "nginx:1"], ["create", "a", "b"], ["rm", "a"],
+                        ["inspect", "--insecure", "nginx:1"]):
+            with self.subTest(command):
+                self.refused("manifest", *command)
+
     def approve(self):
         project = deploy.Project(self.settings, self.app)
         project.save_approval()

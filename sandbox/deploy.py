@@ -540,7 +540,7 @@ BUILD = (["--no-cache", "--pull", "-q", "--quiet", "--with-dependencies"],
 EXEC = (["-d", "--detach", "-i", "--interactive", "-t", "--tty", "-T", "--no-tty", "--no-TTY"],
         ["-u", "--user", "-w", "--workdir", "-e", "--env", "--index"])
 NOT_ALLOWED = ("The deploy helper does not offer `docker {}`. It has: ps, logs, inspect, images, "
-               "stats, top, port, restart, stop, start, kill, exec, and for compose also up, "
+               "stats, top, port, restart, stop, start, kill, exec, manifest inspect, and for compose also up, "
                "create, build, pull, down, rm, config, ls.")
 
 
@@ -716,6 +716,12 @@ def check_docker(settings, cwd, arguments):
     action, rest = arguments[0], arguments[1:]
     if action == "compose":
         return compose_command(settings, cwd, rest)
+    if action == "manifest":
+        # Only reading: the other subcommands can publish to a registry.
+        if rest[:1] != ["inspect"]:
+            raise Refused(NOT_ALLOWED.format(" ".join(["manifest", *rest[:1]])))
+        given, _, names = options(rest[1:], ["-v", "--verbose"], [])
+        return ["docker", "manifest", "inspect", *given, "--", *names], None
     group = None
     if action in ("container", "image", "network", "volume", "system") and rest:
         group, action, rest = action, rest[0], rest[1:]

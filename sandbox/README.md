@@ -51,6 +51,7 @@ agentbox approve      # shows what changes and asks
 |---|---|
 | deploy changed code, Dockerfiles or environment values | allowed |
 | see status and logs, restart, stop, `exec` | allowed |
+| look up an image in its registry (`docker manifest inspect`) | allowed |
 | change anything else in a compose file: image, mounts, ports, privileges, command | asks, once per change |
 | pull new versions of images without a version number, delete volumes | asks every time |
 | deploy, stop or restart `portainer`, `watchtower`, `lifecycle` | asks every time |
