@@ -72,7 +72,7 @@ Agents work on a copy of these folders, at the usual path. They can edit, run an
 This machine keeps using your version until you run `agentbox approve`, look at the
 difference and answer `y`. `d` throws the agent's version away.
 
-- **Your own edits** go into the draft within seconds. If you and an agent changed the same
+- **Your own edits** go into the draft within seconds, or when the next agent starts. If you and an agent changed the same
   file, `approve` shows both and asks which to keep.
 - **Git** has one history for both sides. If an agent commits a draft, `git status` outside
   shows the file as modified until you approve. **Approve before you use `git commit -a`,**
@@ -92,7 +92,8 @@ difference and answer `y`. `d` throws the agent's version away.
   for it, so `git push -u` fails in the sandbox. Plain `git push` works. The sandbox never
   writes to a `.git` folder itself.
 - **A redirect** (`.git/commondir`), which points git to settings elsewhere, cannot be blocked
-  that way. The deploy helper looks for one every 20 seconds, and `agentbox pending` lists it.
+  that way. The deploy helper looks for one every 20 seconds while a sandbox runs, and
+  `agentbox pending` lists it.
 - **New repositories** that an agent makes or clones are its own until its next start. When
   one has settings or hooks that run programs, `agentbox pending` lists it and `approve`
   shows them. **Look there before you use git in a new repository.**

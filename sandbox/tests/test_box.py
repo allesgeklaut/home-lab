@@ -17,6 +17,7 @@ from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import deploy  # noqa: E402
 import repos  # noqa: E402
 
 loader = SourceFileLoader("agentbox", str(Path(__file__).resolve().parent.parent / "agentbox"))
@@ -95,6 +96,14 @@ class Box(unittest.TestCase):
         self.assertEqual(self.inside("cd litellm; [ -w config.yaml ] && echo writable; "
                                      "ln -s /etc/hostname x-link; mv -T x-link config.yaml "
                                      "2>/dev/null && echo replaced; rm -f x-link"), ["writable"])
+
+    def test_helper_notices_the_sandbox(self):
+        box = subprocess.Popen([BOX, "shell", self.tool, "sh", "-c", "echo; read x"],
+                               cwd="/opt/stacks", stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL)
+        box.stdout.readline()
+        self.assertTrue(deploy.sandbox_runs())
+        box.communicate(b"\n", timeout=20)
 
     def test_agents_own_tools(self):
         self.assertEqual(self.inside("command -v docker git-ssh; echo $AGENTBOX")[-1], self.tool)

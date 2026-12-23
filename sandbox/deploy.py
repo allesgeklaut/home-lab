@@ -932,10 +932,29 @@ def load_settings():
     return tomllib.loads(Path(file).read_text())
 
 
+def sandbox_runs():
+    """Whether one runs now. Seen from outside, so an agent cannot hide its own."""
+    for folder in Path("/proc").glob("[0-9]*"):
+        with contextlib.suppress(OSError):
+            if ((folder / "comm").read_text() == "bwrap\n"
+                    and b"\0/run/agentbox/run\0" in (folder / "cmdline").read_bytes()):
+                return True
+    return False
+
+
 def follow_owner():
-    """Keeps taking the owner's own changes into the drafts, and looks at new repositories."""
-    told = {}
+    """Keeps taking the owner's own changes into the drafts, and looks at new repositories.
+
+    Only while a sandbox runs, and once more after the last one. Starting a sandbox and
+    `agentbox pending` look for themselves.
+    """
+    told, before = {}, False
     while True:
+        now = sandbox_runs()
+        if not now and not before:
+            time.sleep(20)
+            continue
+        before = now
         try:
             settings = load_settings()
             for folder in drafts.folders(settings):
