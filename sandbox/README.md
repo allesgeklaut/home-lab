@@ -97,8 +97,9 @@ difference and answer `y`. `d` throws the agent's version away.
 - **Claude Code's own state** (`.claude.json`: trusted folders, MCP servers) is a copy in
   `~/.claude`, made at the first start. Without the sandbox, Claude Code uses the original in
   your home folder. Settings, logins and sessions are the same for both.
-- **Files that containers mount**, such as `litellm/config.yaml`, can be edited but not
-  replaced. `sed -i` and `git switch` fail for them; ordinary edits work.
+- **Files that containers mount one by one**, such as `entrypoint.sh`, can be edited but not
+  replaced. `sed -i` fails, and `git switch` leaves the old version in place. Mounting a
+  folder instead, as in `litellm/compose.yml`, avoids this.
 - **Updates**: `claude update` and `opencode upgrade` run outside. Automatic updates are off
   in the sandbox.
 - **`/tmp` and most of the home folder** are empty at every start.

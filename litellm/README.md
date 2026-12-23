@@ -7,7 +7,7 @@ lifecycle of every GPU-holding container on the host.
 
 | service | role |
 |---|---|
-| **litellm** | OpenAI-compatible proxy on `:4000`. The route set lives in `config.yaml`; `GET /v1/models` lists it live. |
+| **litellm** | OpenAI-compatible proxy on `:4000`. The route set lives in `config/config.yaml`; `GET /v1/models` lists it live. |
 | **chatgpt-images** | Images API shim bridging Open WebUI and opencode (loopback `:8180`) to a `chatgpt/` Responses route when one is configured. No LAN port, no OAuth-token access. |
 | **comfyui-proxy** | ComfyUI-protocol lifecycle proxy on `:8189`. Open WebUI's ComfyUI image engine points here instead of at ComfyUI. |
 
@@ -49,7 +49,7 @@ The RX 9060 XT has 16 GB, so only one container may hold the GPU at a time.
 Two managers cover two different traffic paths, because neither sees the
 other's requests:
 
-- **`LlamaCppIdleManager`** (`custom_callbacks.py`) — LLM traffic flows
+- **`LlamaCppIdleManager`** (`config/custom_callbacks.py`) — LLM traffic flows
   *through* litellm, so `async_pre_call_hook` cold-starts the requested
   llama.cpp container and a background watcher stops it after `IDLE_TIMEOUT`
   (900 s) without requests. Configured via `MODEL_CONTAINERS`. Despite the
@@ -108,7 +108,7 @@ Each manager stops the other's tenants before starting its own:
 - the proxy stops `GPU_CONTAINERS` (`llama-server`,
    `llama-bolt`, `strata`, `strata-worker`, `strata-qwen4`, `strata-nano`) before starting `comfyui`.
 
-Both call Portainer through the shared `gpu_containers.py` helpers. There is no
+Both call Portainer through the shared `config/gpu_containers.py` helpers. There is no
 shared lock — with a single user the window for two simultaneous switches is
 negligible.
 
