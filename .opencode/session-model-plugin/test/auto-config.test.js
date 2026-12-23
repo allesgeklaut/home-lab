@@ -155,7 +155,7 @@ test("manual switching with the configured options reaches only primary agents",
 
 test("tier workers keep concrete pinned models", async () => {
   const expected = {
-    "tier-0.md": "llama-cpp/qwen3.8-flash-next#xhigh",
+    "tier-0.md": "llama-cpp/qwen4-35b-worker#xhigh",
     "tier-1.md": "openai/gpt-6.2-sol#low",
     "tier-2.md": "openai/gpt-6.1-terra#high",
     "tier-3.md": "openai/gpt-6.2-sol#medium",
@@ -172,7 +172,7 @@ test("tier 0 stays local and is the default delegation target", async () => {
   const text = await read(".opencode/agents/tier-0.md")
   const fm = frontmatter(text)
   assert.match(fm, /local/i)
-  assert.match(fm, /Local API cost: \$0 · AA Intelligence Index: 28/)
+  assert.match(fm, /Local API cost: \$0 · AA Intelligence Index: 25/)
   assert.match(await read(".opencode/skills/orchestration/SKILL.md"), /Use `tier-0` by default, including for implementation/)
   await assert.rejects(read(".opencode/agent/qwen-worker.md"), (error) => error.code === "ENOENT")
 })
