@@ -91,9 +91,10 @@ class Box(unittest.TestCase):
                                      "2>/dev/null"), [])
 
     def test_mounted_files_cannot_be_replaced(self):
-        self.assertEqual(self.inside("cd litellm; [ -w config.yaml ] && echo writable; "
-                                     "ln -s /etc/hostname x-link; mv -T x-link config.yaml "
-                                     "2>/dev/null && echo replaced; rm -f x-link"), ["writable"])
+        # Moves the real file, so it goes straight back if that works after all.
+        self.assertEqual(self.inside("[ -w entrypoint.sh ] && echo writable; "
+                                     "mv entrypoint.sh x-moved 2>/dev/null && echo moved && "
+                                     "mv x-moved entrypoint.sh"), ["writable"])
 
     def test_agents_own_tools(self):
         self.assertEqual(self.inside("command -v docker git-ssh; echo $AGENTBOX")[-1], self.tool)
