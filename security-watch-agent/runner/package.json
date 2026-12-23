@@ -7,7 +7,7 @@
   },
   "dependencies": {
     "@opencode/plugin": "2.6.4",
-    "@opencode/sdk": "^2.6.4"
+    "@opencode/sdk": "^2.6.5"
   },
   "devDependencies": {
     "typescript": "^5"
