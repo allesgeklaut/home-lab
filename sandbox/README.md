@@ -54,10 +54,30 @@ agentbox approve      # shows what changes and asks
 | pull new versions of images without a version number, delete volumes | asks every time |
 | deploy, stop or restart `portainer`, `watchtower`, `lifecycle`; enter `homelab-ctrl` | asks every time |
 | enter `portainer`, `watchtower`, `lifecycle-gateway` | refused |
+| change files this machine runs, such as `scripts` or `dotfiles` | goes into a draft, see below |
 | `docker run`, `cp`, `compose run` and the like | refused |
 
 Strata may change its image version without asking. `up` there only prepares the
 container; LiteLLM starts it. All of this is set in `agentbox.toml`.
+
+## Drafts
+
+This machine runs files from a few folders outside the sandbox: cron, systemd, your shell,
+git and vibe. They are listed as `drafts` in `agentbox.toml`; add to that list when a new
+cron job, service or linked dotfile uses a folder.
+
+Agents work on a copy of these folders, at the usual path. They can edit, run and commit it.
+This machine keeps using your version until you run `agentbox approve`, look at the
+difference and answer `y`. `d` throws the agent's version away.
+
+- **Your own edits** go into the draft within seconds. If you and an agent changed the same
+  file, `approve` shows both and asks which to keep.
+- **Git** has one history for both sides. If an agent commits a draft, `git status` outside
+  shows the file as modified until you approve. **Approve before you use `git commit -a`,**
+  or you commit the old version again.
+- **`.venv`, `node_modules` and `.state`** in these folders are the real ones, but what an
+  agent writes there is gone when its sandbox ends. Install new packages yourself.
+- **Links and very large files** are not taken over.
 
 ## Good to know
 
@@ -66,10 +86,8 @@ container; LiteLLM starts it. All of this is set in `agentbox.toml`.
   comes from `engram setup claude-code`.
 - **opencode's own window** (`opencode`) has a private server that ends with it. For work
   that should go on, use `oc` or the web interface.
-- **Read-only for agents** is what this machine runs or reads settings from: see `protect`
-  in `agentbox.toml`, plus every repository's git config and hooks. `git switch` and
-  `git merge` fail in the sandbox when they would change those files, and so does
-  `git push -u`. Add new cron jobs, services and linked dotfiles to that list.
+- **Every repository's git config and hooks** are read-only for agents, so `git push -u`
+  fails in the sandbox. Plain `git push` works.
 - **Updates**: `claude update` and `opencode upgrade` run outside. Automatic updates are off
   in the sandbox.
 - **`/tmp` and most of the home folder** are empty at every start.

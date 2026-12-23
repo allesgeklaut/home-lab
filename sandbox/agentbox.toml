@@ -25,10 +25,10 @@ read = [
     "~/.local/state/server-health",
     "~/.homelab-ctrl",
 ]
-# Read only although their folder is writable: this host runs them, or reads
-# settings from them, outside the sandbox. The git config and hooks of every
-# repository are added to these automatically.
-protect = [
+# Agents get a draft of these folders, because this host runs files from them, or
+# reads settings from them, outside the sandbox. `agentbox approve` takes a draft
+# over. The git config and hooks of every repository are read only.
+drafts = [
     "/opt/stacks/scripts",                # cron: server-health.sh
     "/opt/stacks/security-watch-agent",   # cron
     "/opt/stacks/dashboard/host",         # systemd: homelab-stream, homelab-desktop
@@ -36,6 +36,9 @@ protect = [
     "/opt/stacks/dotfiles",               # ~/.bashrc, ~/.profile, ~/.gitconfig, nvim
     "/opt/stacks/vibe",                   # ~/.vibe: starts MCP servers
 ]
+# In the drafts, folders with these names are the real ones. What agents write to them
+# goes into a layer that is gone when their sandbox ends.
+layers = [".venv", "node_modules", ".state"]
 # Empty although their folder is visible.
 hide = [
     "~/.homelab-ctrl/desktop-spool",      # wakes or powers off the desktop

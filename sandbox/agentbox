@@ -3,8 +3,8 @@
 
     agentbox claude [...]         agentbox opencode [...]
     agentbox shell claude|opencode    a shell that sees what the agent sees
-    agentbox pending              requests from agents that wait for you
-    agentbox approve [ID]         look at one and allow it
+    agentbox pending              requests and drafts that wait for you
+    agentbox approve [NAME]       look at them and decide
     agentbox baseline             allow every compose project as it is now
 
 The lists of folders are in agentbox.toml, next to this file.
@@ -20,6 +20,9 @@ import tomllib
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent
+sys.path.insert(0, str(LIB))
+import drafts  # noqa: E402
+
 HOME = Path.home()
 STATE = HOME / ".local/state/agentbox"
 KEPT = HOME / ".local/share/agentbox/kept"
@@ -58,25 +61,22 @@ def pinned_folders():
 
 
 def mounts(settings, profile):
-    """Every path the sandbox shows, with how it is shown."""
+    """Every path the sandbox shows, with bwrap's options for it."""
+    def show(kind, path):
+        result[path] = [kind, os.path.realpath(path)]
+
     common = settings["common"]
     result = {}
     roots = []
     for path in map(expand, common["write"] + profile["write"]):
         if path.exists():
-            result[path] = "--bind"
+            show("--bind", path)
             roots.append(path)
     for path in map(expand, common["read"] + profile["read"] + common["secrets"]):
         if path.exists():
-            result[path] = "--ro-bind"
+            show("--ro-bind", path)
 
     protected, pinned = [], set()
-    for path in map(expand, common["protect"]):
-        if not path.exists():
-            continue
-        if not is_plain(path):
-            sys.exit(f"agentbox: {path} is or contains a link; not starting")
-        protected.append(path)
     for root in map(expand, common["write"]):
         for git in repositories(root):
             for path in (git / "config", git / "hooks"):
@@ -88,7 +88,16 @@ def mounts(settings, profile):
                 else:
                     warn(f"cannot protect {path}")
     for path in protected:
-        result[path] = "--ro-bind"
+        show("--ro-bind", path)
+    for folder in drafts.folders(settings):
+        try:
+            folder.sync()
+        except (OSError, drafts.Problem) as error:
+            sys.exit(f"agentbox: no draft of {folder.real}: {error}")
+        result[folder.real] = ["--bind", str(folder.draft)]
+        for path in folder.layer_folders():
+            result[path] = ["--overlay-src", str(path), "--tmp-overlay"]
+        protected.append(folder.real)
     for path in pinned_folders():
         if path.is_dir() and is_plain(path):
             pinned.add(path)
@@ -100,10 +109,10 @@ def mounts(settings, profile):
                 pinned.add(folder)
     for path in pinned:
         if not any(p == path or p in path.parents for p in protected):
-            result.setdefault(path, "--bind")
+            result.setdefault(path, ["--bind", str(path)])
     for path in map(expand, common["hide"]):
         if path.exists():
-            result[path] = "--tmpfs"
+            result[path] = ["--tmpfs"]
     return result
 
 
@@ -179,11 +188,10 @@ def sandbox(settings, name):
         args += ["--bind", own, path]
     shown = mounts(settings, profile)
     for path in sorted(shown):
-        kind = shown[path]
-        args += [kind, path] if kind == "--tmpfs" else [kind, os.path.realpath(path), path]
+        args += [*shown[path], path]
 
     here = Path.cwd()
-    if any(p == here or p in here.parents for p, kind in shown.items() if kind != "--tmpfs"):
+    if any(p == here or p in here.parents for p, how in shown.items() if how != ["--tmpfs"]):
         args += ["--chdir", here]
     else:
         warn(f"{here} is not visible in the sandbox; starting in an empty home folder")
@@ -287,7 +295,6 @@ def main():
         full = [*limits(settings), *sandbox(settings, arguments[0]), "--", *rest]
         os.execvpe(full[0], full, environment(settings, arguments[0]))
     elif command in ("pending", "approve", "baseline"):
-        sys.path.insert(0, str(LIB))
         import deploy
         deploy.command_line(settings, command, arguments)
     else:

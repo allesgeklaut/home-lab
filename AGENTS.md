@@ -20,6 +20,17 @@ When merging a feature branch into `main`, create a merge commit
 (`git merge --no-ff <branch>`) instead of a fast-forward, so the branch's
 history is preserved as a distinct unit.
 
+## Sandbox — when `$AGENTBOX` is set
+
+You run in the sandbox described in `/opt/stacks/sandbox/README.md`.
+
+* `scripts/`, `dotfiles/`, `vibe/`, `security-watch-agent/`, `dashboard/host/` and
+  `hooks/` are drafts: edit, run and commit them as usual, but this machine uses
+  your version only after the user runs `agentbox approve` in their own terminal.
+  Tell them when you are done with such a change.
+* `docker` goes through a helper. When it asks for approval, pass that on to the
+  user and repeat the command afterwards; do not look for a way around it.
+
 ## Playwright (browser testing) — applies to all projects
 
 * Screenshots, page snapshots, console logs — every artifact goes to

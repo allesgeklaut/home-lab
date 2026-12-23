@@ -29,6 +29,9 @@ from pathlib import Path
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import drafts  # noqa: E402
+
 HOME = Path.home()
 STATE = Path(os.environ.get("AGENTBOX_STATE", HOME / ".local/state/agentbox"))
 SOCKET = STATE / "run/deploy.sock"
@@ -806,10 +809,22 @@ def load_settings():
     return tomllib.loads(Path(file).read_text())
 
 
+def follow_owner():
+    """Keeps taking the owner's own changes into the drafts, while agents run."""
+    while True:
+        try:
+            for folder in drafts.folders(load_settings()):
+                folder.sync()
+        except (OSError, ValueError, drafts.Problem) as error:
+            print(f"drafts: {error}", flush=True)
+        time.sleep(20)
+
+
 def serve():
     SOCKET.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     SOCKET.unlink(missing_ok=True)
     os.umask(0o077)
+    threading.Thread(target=follow_owner, daemon=True).start()
     with Server(str(SOCKET), Handler) as server:
         server.serve_forever()
 
@@ -873,15 +888,20 @@ def command_line(settings, command, arguments):
         for file in files:
             title = json.loads(file.read_text())["title"].encode("unicode_escape").decode()
             print(f"{file.stem}  {title}")
-        if not files:
-            print("Nothing is waiting.")
+        waiting = [line for f in drafts.folders(settings) if (line := drafts.summary(f.sync()))]
+        for line in waiting or ([] if files else ["Nothing is waiting."]):
+            print(line)
     else:
+        changed = [f for f in drafts.folders(settings) if drafts.summary(f.sync())]
         if arguments:
             files = [f for f in files if f.stem == arguments[0]]
-        if not files:
+            changed = [f for f in changed if f.title == arguments[0].rstrip("/")]
+        if not files and not changed:
             sys.exit("Nothing is waiting under that name." if arguments else "Nothing is waiting.")
         for file in files:
             approve(file)
+        for folder in changed:
+            drafts.approve(folder)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@
 #   ./setup.sh check       show what works and what is missing
 #   ./setup.sh switch      make `claude`, `opencode` and the web service use the sandbox
 #   ./setup.sh unswitch    undo that
-#   ./setup.sh uninstall   remove everything but the approvals and the SSH key
+#   ./setup.sh uninstall   remove everything but approvals, drafts and the SSH key
 #
 # Agents can edit this folder. So only the copy that `install` makes is ever used:
 # look at `git diff` before you install.
@@ -30,7 +30,7 @@ install_all() {
 
     mkdir -p "$lib/shims" "$units" "$HOME/.local/bin"
     mkdir -p -m 700 "$state" "$state/run" "$(dirname "$key")"
-    install -m 755 "$here/agentbox" "$here/deploy.py" "$lib/"
+    install -m 755 "$here/agentbox" "$here/deploy.py" "$here/drafts.py" "$lib/"
     install -m 644 "$here/agentbox.toml" "$here/ssh_config" "$lib/"
     install -m 755 "$here/shims/docker" "$lib/shims/"
     ln -sfn docker "$lib/shims/docker-compose"
@@ -95,7 +95,7 @@ check() {
         grep -qF "\"$file\"" "$lib/agentbox.toml" \
             || result 1 "opencode.json reads $file, which agentbox.toml does not list"
     done
-    for file in agentbox deploy.py agentbox.toml ssh_config shims/docker; do
+    for file in agentbox deploy.py drafts.py agentbox.toml ssh_config shims/docker; do
         cmp -s "$here/$file" "$lib/$file" || result 1 "$file differs from the installed copy"
     done
     [ -d "$lib/bin" ] && say "switched on: claude and opencode start in the sandbox" \
@@ -148,7 +148,7 @@ uninstall() {
     rm -f "$units"/agentbox-{deploy,ssh-agent}.service "$HOME/.local/bin/agentbox"
     systemctl --user daemon-reload
     rm -rf "${lib:?}"
-    say "Removed. Approvals stay in $state, the SSH key in $(dirname "$key")."
+    say "Removed. Approvals stay in $state, drafts and the SSH key in $(dirname "$key")."
 }
 
 case ${1:-} in

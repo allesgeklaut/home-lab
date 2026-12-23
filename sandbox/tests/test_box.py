@@ -8,10 +8,10 @@ import unittest
 from pathlib import Path
 
 BOX = Path(__file__).resolve().parent.parent / "agentbox"
-READ_ONLY = ["scripts/server-health.sh", "security-watch-agent/pyproject.toml", "dashboard/host",
-             "hooks/pre-commit", "dotfiles/bashrc", "vibe/config.toml", ".git/config",
-             ".git/hooks", "dashboard/.git/config"]
-WRITABLE = ["opencode.json", "dashboard/.env", "strata/.env", "sandbox/agentbox", "trilium/data"]
+READ_ONLY = [".git/config", ".git/hooks", "dashboard/.git/config"]
+DRAFTS = ["scripts", "security-watch-agent", "dashboard/host", "hooks", "dotfiles", "vibe"]
+WRITABLE = [*DRAFTS, "scripts/server-health.sh", "dotfiles/bashrc", "security-watch-agent/.venv",
+            "opencode.json", "dashboard/.env", "strata/.env", "sandbox/agentbox", "trilium/data"]
 HIDDEN = ["~/.ssh/id_ed25519", "~/.ssh/authorized_keys", "~/.docker", "~/.npmrc", "~/.bashrc",
           "~/.local/state/agentbox", "~/.local/share/agentbox", "/run/docker.sock",
           "/var/run/docker.sock", "/run/containerd", "/run/systemd/private", "/mnt", "/root"]
@@ -39,6 +39,16 @@ class Box(unittest.TestCase):
                 self.assertEqual(self.inside(
                     f"mv -T {path} {path}.moved 2>/dev/null && mv -T {path}.moved {path} "
                     "&& echo moved"), [])
+
+    def test_drafts_do_not_reach_the_host(self):
+        for folder in [*DRAFTS, "security-watch-agent/.venv", "security-watch-agent/.state"]:
+            with self.subTest(folder):
+                probe = f"{folder}/agentbox-test-{self.tool}"
+                try:
+                    self.assertEqual(self.inside(f"echo x > {probe} && cat {probe}"), ["x"])
+                    self.assertFalse(Path("/opt/stacks", probe).exists())
+                finally:
+                    self.inside(f"rm -f {probe}")
 
     def test_only_listed_secrets(self):
         shown = set(self.inside("ls -1 /opt/secrets"))
