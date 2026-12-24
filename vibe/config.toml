@@ -32,33 +32,33 @@ alias = "glm-5.4-max"
 thinking = "max"
 
 [[models]]
-name = "mistral-5-nano"
+name = "mistral-5-nano-ultra"
 provider = "llamacpp"
 alias = "mistral-5-nano"
-thinking = "high"
+thinking = "max"
 thinking_levels = [
     "low",
     "high",
     "max",
 ]
-max_context_length = 262144
-max_output_tokens = 8192
-auto_compact_threshold = 209715
+max_context_length = 196608
+max_output_tokens = 65536
+auto_compact_threshold = 131072
 supports_images = true
 
 [[models]]
-name = "mistral-5-nano"
+name = "mistral-5-nano-ultra"
 provider = "llamacpp"
 alias = "nano-worker"
-thinking = "high"
+thinking = "max"
 thinking_levels = [
     "low",
     "high",
     "max",
 ]
-max_context_length = 262144
-max_output_tokens = 8192
-auto_compact_threshold = 209715
+max_context_length = 196608
+max_output_tokens = 65536
+auto_compact_threshold = 131072
 supports_images = true
 
 [[models]]
