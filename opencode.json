@@ -93,7 +93,7 @@
       "models": {
         "mistral-5-nano-ultra": {
           "name": "mistral-5-nano-ultra",
-          "limit": { "context": 196608, "output": 8192 },
+          "limit": { "context": 196608, "output": 65536 },
           "capabilities": {
             "input": ["text", "image"],
             "output": ["text"],
@@ -132,7 +132,7 @@
         },
         "qwen4-35b": {
           "name": "qwen4-35b",
-          "limit": { "context": 262144, "output": 16384 },
+          "limit": { "context": 262144, "output": 65536 },
           "modalities": { "input": ["text"], "output": ["text"] },
           "settings": { "reasoningEffort": "high" },
           "variants": [
@@ -144,7 +144,7 @@
         },
         "qwen3.8-flash-next": {
           "name": "qwen3.8-flash-next",
-          "limit": { "context": 196608, "output": 16384 },
+          "limit": { "context": 196608, "output": 65536 },
           "modalities": { "input": ["text", "image"], "output": ["text"] },
           "settings": { "reasoningEffort": "medium" },
           "variants": [
@@ -156,7 +156,7 @@
         },
         "qwen4-35b-worker": {
           "name": "qwen4-35b-worker",
-          "limit": { "context": 262144, "output": 16384 },
+          "limit": { "context": 262144, "output": 65536 },
           "modalities": { "input": ["text", "image"], "output": ["text"] },
           "settings": { "reasoningEffort": "high" },
           "variants": [
