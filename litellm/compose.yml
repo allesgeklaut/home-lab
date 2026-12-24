@@ -2,7 +2,7 @@ services:
   litellm:
     # Pinned to a release so unattended upstream changes can't break the wrapper.
     # Bumps come as deliberate Dependabot PRs; Watchtower skips pinned tags.
-    image: ghcr.io/berriai/litellm:1.111.1
+    image: ghcr.io/berriai/litellm:1.115.0
     container_name: litellm
     # 1.111.x images ship as uid 65532, which can read neither the 0600
     # master key nor the 700 ChatGPT token dir — both are owned by uid 1000
