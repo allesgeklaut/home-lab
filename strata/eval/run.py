@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Compare two local models as OpenCode agents on a set of everyday tasks.
+"""Compare two local models as coding agents on a set of everyday tasks.
 
     ./run.py verify                     check the tasks, no model needed
     ./run.py run [--out DIR] [...]      run the models; DIR resumes a stopped run
+                                        (--agent vibe for Mistral Vibe, not OpenCode)
     ./run.py report DIR                 summarise a run
 """
 
@@ -40,6 +41,10 @@ SUITE = ["runner", "cache", "rotate", "cron", "migrator", "leases", "resolver",
 LITELLM_URL = "http://127.0.0.1:4000/v1/chat/completions"
 KEY_FILE = Path("/opt/secrets/litellm.key")
 OPENCODE = Path.home() / ".opencode/bin/opencode"
+# Vibe is a Python package installed by uv, so it needs uv's Python as well.
+UV = Path.home() / ".local/share/uv"
+VIBE = UV / "tools/mistral-vibe"
+AGENTS = {"opencode": OPENCODE, "vibe": VIBE / "bin/vibe"}
 
 # What the sandboxes get on top of the host's /usr, at fixed versions.
 TOOLS = HERE / ".tools"
@@ -146,22 +151,37 @@ def proxy(log):
             process.wait()
 
 
-def agent_command(work, socket, *arguments):
-    """OpenCode in a sandbox whose port 4000 leads to the proxy's socket."""
+def agent_command(agent, work, socket, model, prompt):
+    """An agent in a sandbox whose port 4000 leads to the proxy's socket."""
     home = "/home/agent"
-    config = f"{home}/.config/opencode"
+    if agent == "opencode":
+        config = f"{home}/.config/opencode"
+        mounts = [
+            # OpenCode writes its own state next to its config; all of it is thrown away.
+            "--size", 16 * MIB, "--tmpfs", config,
+            "--ro-bind", HERE / "opencode.json", f"{config}/opencode.json",
+            "--ro-bind", OPENCODE, "/opencode",
+        ]
+        command = ["/opencode", "run", "--standalone", "--auto", "--format", "json",
+                   "-m", f"local/{MODELS[model]}", prompt]
+    else:
+        config = f"{home}/.vibe"
+        mounts = [
+            "--ro-bind", UV / "python", UV / "python", "--ro-bind", VIBE, VIBE,
+            "--size", 64 * MIB, "--tmpfs", config,
+            "--ro-bind", HERE / "vibe.toml", f"{config}/config.toml",
+        ]
+        command = [AGENTS["vibe"], "--prompt", prompt, "--model", MODELS[model],
+                   "--auto-approve", "--trust", "--output", "streaming",
+                   "--disabled-tools", "web_search", "--disabled-tools", "web_fetch"]
     return sandbox(
-        ["--size", 256 * MIB, "--tmpfs", home, "--setenv", "HOME", home,
-         # OpenCode writes its own state next to its config; all of it is thrown away.
-         "--size", 16 * MIB, "--tmpfs", config,
-         "--ro-bind", HERE / "opencode.json", f"{config}/opencode.json",
-         "--ro-bind", OPENCODE, "/opencode",
+        ["--size", 256 * MIB, "--tmpfs", home, "--setenv", "HOME", home, *mounts,
          "--ro-bind", socket, "/run/proxy",
          "--bind", work, "/work", "--chdir", "/work"],
         ["sh", "-c",
          "socat TCP-LISTEN:4000,bind=127.0.0.1,reuseaddr,fork "
          "UNIX-CONNECT:/run/proxy/proxy.sock & exec \"$@\"",
-         "sh", "/opencode", *arguments],
+         "sh", *command],
     )
 
 
@@ -197,21 +217,24 @@ def tool_stats(events):
             event = json.loads(line)
         except ValueError:
             continue
-        part = event.get("part") if isinstance(event, dict) else None
-        if isinstance(part, dict) and part.get("type") == "tool":
+        if not isinstance(event, dict):
+            continue
+        part = event.get("part")
+        if isinstance(part, dict) and part.get("type") == "tool":  # OpenCode
             calls += 1
             failed += part.get("state", {}).get("status") == "error"
+        elif event.get("type") == "effect":  # Vibe
+            calls += 1
+            failed += event.get("state", {}).get("status") != "completed"
     return calls, failed
 
 
-def run_coding(model, task, folder, limit, socket):
+def run_coding(agent, model, task, folder, limit, socket):
     work = folder / "work"
     shutil.rmtree(folder, ignore_errors=True)
     shutil.copytree(task / "repo", work)
-    command = agent_command(
-        work, socket, "run", "--standalone", "--auto", "--format", "json",
-        "-m", f"local/{MODELS[model]}", (task / "prompt.md").read_text(),
-    )
+    command = agent_command(agent, work, socket, model,
+                            (task / "prompt.md").read_text())
     started = time.monotonic()
     timed_out = False
     with open(folder / "events.jsonl", "w") as out, open(folder / "stderr.log", "w") as err:
@@ -276,12 +299,15 @@ def next_time(clock):
 def run(args):
     out = Path(args.out or HERE / "results" / time.strftime("%Y%m%dT%H%M%S")).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    done = {(r["model"], r["id"]) for r in load_results(out) if "error" not in r}
+    rows = load_results(out)
+    if any(r.get("agent", "opencode") != args.agent for r in rows):
+        raise SystemExit(f"{out} holds another agent's results; give a new --out")
+    done = {(r["model"], r["id"]) for r in rows if "error" not in r}
     names = [n for n in SUITE if not args.only or n in args.only]
     deadline = next_time(args.until)
     # Without it every task would be recorded as failed, and a resume would skip them.
-    if not OPENCODE.is_file():
-        raise SystemExit(f"no opencode at {OPENCODE}")
+    if not AGENTS[args.agent].is_file():
+        raise SystemExit(f"no {args.agent} at {AGENTS[args.agent]}")
     install_tools()
     with proxy(out / "proxy.log") as socket:  # logs what reached the models
         for model in args.models:
@@ -295,11 +321,12 @@ def run(args):
                     break
                 limit = args.limit or LIMITS[model]
                 try:
-                    result = run_coding(model, TASKS / name, out / model / name, limit,
-                                        socket)
+                    result = run_coding(args.agent, model, TASKS / name,
+                                        out / model / name, limit, socket)
                 except Exception as error:  # record it and carry on
                     result = {"error": f"{type(error).__name__}: {error}", "solved": False}
-                record = {"model": model, "id": name, "effort": EFFORT[model],
+                record = {"agent": args.agent, "model": model, "id": name,
+                          "effort": EFFORT[model],
                           "limit": limit, **result}
                 with open(out / "results.jsonl", "a") as handle:
                     handle.write(json.dumps(record) + "\n")
@@ -363,6 +390,7 @@ def main():
     commands.add_parser("verify")
     runner = commands.add_parser("run")
     runner.add_argument("--out")
+    runner.add_argument("--agent", choices=AGENTS, default="opencode")
     runner.add_argument("--models", nargs="+", choices=MODELS, default=list(MODELS))
     runner.add_argument("--only", nargs="+", choices=SUITE, help="tasks to run")
     runner.add_argument("--limit", type=int, help="seconds per task, instead of LIMITS")

@@ -1,7 +1,8 @@
 # Local model comparison: Qwen4 vs Mistral 5 Nano Ultra
 
 Both models work as OpenCode agents on the same ten tasks. Hidden tests score
-the result.
+the result. `--agent vibe` uses Mistral Vibe instead of
+OpenCode, with `vibe.toml`.
 
 | Task | What the agent does |
 |---|---|
@@ -22,6 +23,7 @@ it never sees) and `solution/` (proves the task can be done).
 ```bash
 ./run.py verify                      # the tasks are sound (no model needed)
 ./run.py run --models qwen4          # one model
+./run.py run --agent vibe --models nano --out results/<run>
 ./run.py run --out results/<run>     # both, or resume a stopped run
 ./run.py report results/<run>
 ```
@@ -52,7 +54,8 @@ during a run swaps the tested one out, so leave the GPU alone.
 Agents and the grading of their code run in `bwrap` sandboxes. These see the
 system's programs (`/usr`), the tools in `.tools/` and their task, not the rest of
 the machine: no home folder, no repo, no secrets, an empty environment and no
-privileges.
+privileges. A Vibe
+  run also sees Vibe's install and uv's Python, read-only.
 
 - An agent can write only its own copy of the task (`/work`) and throwaway temp
   space. It has no network, only a socket to `proxy.py`, which passes chat requests

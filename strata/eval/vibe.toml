@@ -1,0 +1,29 @@
+active_model = "mistral-5-nano-ultra"
+enable_telemetry = false
+enable_update_checks = false
+enable_notifications = false
+
+# The same limits and thinking levels as in opencode.json.
+[[models]]
+name = "mistral-5-nano-ultra"
+provider = "local"
+alias = "mistral-5-nano-ultra"
+thinking = "max"
+thinking_levels = ["low", "high", "max"]
+max_context_length = 196608
+max_output_tokens = 65536
+auto_compact_threshold = 131072
+
+[[models]]
+name = "qwen4-35b"
+provider = "local"
+alias = "qwen4-35b"
+thinking = "xhigh"
+thinking_levels = ["low", "medium", "high", "xhigh"]
+max_context_length = 196608
+max_output_tokens = 65536
+auto_compact_threshold = 131072
+
+[[providers]]
+name = "local"
+api_base = "http://127.0.0.1:4000/v1"
