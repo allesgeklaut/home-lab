@@ -67,16 +67,7 @@ model_list:
     model_info:
       mode: embedding
 
-  # Mistral 5 Nano Preview served by llama-server on port 8084.
-  - model_name: mistral-5-nano
-    litellm_params:
-      model: openai/mistral-5-nano
-      api_base: os.environ/LLAMA_MAIN_API_BASE
-      api_key: none
-      allowed_openai_params:
-        - reasoning_effort
-
-  # Strata Ultra uses a separate route from the llama.cpp GGUF.
+  # Mistral 5 Nano Ultra, served by Strata.
   - model_name: mistral-5-nano-ultra
     litellm_params:
       model: openai/nemochonk-ultra

@@ -59,8 +59,7 @@ other's requests:
   litellm (Open WebUI speaks ComfyUI's own protocol), so a proxy in front of
   ComfyUI does the same job.
 
-The local llama.cpp routes are `mistral-5-nano` (`llama-server`, port 8084) and `bolt`
-(`llama-bolt`, port 8085). `bolt` is MiMo-V2.6-Distill-Qwen-9B Q6_K
+The local llama.cpp route is `bolt` (`llama-bolt`, port 8085). It is MiMo-V2.6-Distill-Qwen-9B Q6_K
 (bartowski imatrix build) with the matching ggml-org Q8_0 projector, served
 as `mimo-v2.6:9b` upstream: 128K (131072-token) context, q8_0 KV, ubatch
 1024, vision, no MTP. The override `llama-cpp/templates/mimo-v2.6.jinja` is
@@ -105,8 +104,7 @@ Each manager stops the other's tenants before starting its own:
 
 - litellm stops `EXTRA_GPU_CONTAINERS` (`comfyui`) before a llama or Strata
   cold start, and every other managed container in `MODEL_CONTAINERS`.
-- the proxy stops `GPU_CONTAINERS` (`llama-server`,
-   `llama-bolt`, `strata`, `strata-worker`, `strata-qwen4`, `strata-nano`) before starting `comfyui`.
+- the proxy stops `GPU_CONTAINERS` (`llama-bolt`, `strata`, `strata-worker`, `strata-qwen4`, `strata-nano`) before starting `comfyui`.
 
 Both call Portainer through the shared `config/gpu_containers.py` helpers. There is no
 shared lock — with a single user the window for two simultaneous switches is

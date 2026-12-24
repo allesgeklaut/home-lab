@@ -91,17 +91,6 @@
         "apiKey": "{file:/opt/secrets/litellm.key}"
       },
       "models": {
-        "mistral-5-nano": {
-          "name": "mistral-5-nano",
-          "limit": { "context": 262144, "output": 8192 },
-          "modalities": { "input": ["text", "image"], "output": ["text"] },
-          "settings": { "reasoningEffort": "high" },
-          "variants": [
-            { "id": "low", "settings": { "reasoningEffort": "low" } },
-            { "id": "high", "settings": { "reasoningEffort": "high" } },
-            { "id": "max", "settings": { "reasoningEffort": "max" } }
-          ]
-        },
         "mistral-5-nano-ultra": {
           "name": "mistral-5-nano-ultra",
           "limit": { "context": 196608, "output": 8192 },

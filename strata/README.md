@@ -7,8 +7,7 @@ OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`) and an
 Anthropic-compatible one (`/v1/messages`), plus a web chat and monitor.
 
 Strata serves three models: Qwen3.8-Flash-Next, Qwen4-35B-A3B and
-Mistral 5 Nano Ultra. The existing `mistral-5-nano` route continues to use
-llama.cpp and its separate UD-Q4_K_XL weights.
+Mistral 5 Nano Ultra.
 
 ## Shape: three models, four containers, one GPU
 
@@ -16,7 +15,7 @@ llama.cpp and its separate UD-Q4_K_XL weights.
 like `llama-cpp` and `comfyui`, with `restart: "no"`: the card is 16 GB and
 only one tenant may hold it. Each is **cold-started on demand by litellm** and
 stopped after `IDLE_TIMEOUT`, exactly like
-`llama-server`/`llama-bolt`:
+`llama-bolt`:
 
 ```
 client → litellm :4000 → (start strata, wait health) → strata :8090 → engine

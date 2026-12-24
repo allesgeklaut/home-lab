@@ -349,7 +349,7 @@ Before updating a working image, record the currently working image ID and back 
 ## Sharing the GPU
 
 The RX 9060 XT has 16 GB VRAM. Avoid concurrent local llama.cpp and ComfyUI
-workloads. The lifecycle proxy stops `llama-server`,
+workloads. The lifecycle proxy stops
 `llama-bolt`, `strata`, `strata-worker`, `strata-qwen4`, and `strata-nano` before waking ComfyUI; LiteLLM
 stops ComfyUI before a local LLM cold start. Use proxy port `8189` to preserve
 this coordination. Direct UI

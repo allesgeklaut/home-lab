@@ -273,34 +273,10 @@ at shell startup.
 
 ## llama.cpp
 
-LiteLLM starts one ROCm server on demand. The main route `mistral-5-nano`
-uses Mistral 5 Nano Preview (NemoChonk 95B-A7B) on port 8084. The `bolt`
-route keeps its own MiMo image, weights and template on port 8085.
-
-Copy `llama-cpp/.env.example` to `llama-cpp/.env` for a new installation
-and set LLAMA_HOST_IP to the LAN address used by LiteLLM. Download both
-Unsloth shards and the matching vision projector together.
-
-```bash
-cd llama-cpp
-hf download unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF \
-  --revision 25d0e9572ce7fec24a70273d1b1e745f5f052290 \
-  --include 'UD-Q4_K_XL/*' --include 'mmproj-F16.gguf' \
-  --local-dir models/mistral-5-nano
-docker compose create llama-server
-```
-
-Nano uses a single 262144-token slot with F16 KV and CPU vision.
-`--moe-cache-fit` chooses expert placement and GPU cache size
-from available memory. On ROCm, keep Flash Attention off and batches at
-128 tokens. Larger batches with Flash Attention and Q8 KV produced repetitive
-output on a 26K prompt. See [the related upstream report](https://github.com/ggml-org/llama.cpp/issues/35129).
-With Nano running, check long prompt retrieval and a streamed follow-up using
-`python3 llama-cpp/check-nano.py http://<LAN_IP>:8084`. Allow several minutes.
-The server reads
-host weights into RAM at startup with `--load-mode none`. Allow roughly 50 GiB
-of available host RAM and stop other GPU tenants before starting Nano.
-Keep LLAMA_ALIAS in sync with the LiteLLM upstream model and idle manager.
+LiteLLM starts `llama-bolt` on demand: the `bolt` route serves a MiMo model with
+its own weights and chat template on port 8085. Copy `llama-cpp/.env.example` to
+`llama-cpp/.env` for a new installation and set LLAMA_HOST_IP to the LAN address
+used by LiteLLM. Mistral 5 Nano runs in [Strata](strata/README.md).
 
 ## Setting up a new stack
 
