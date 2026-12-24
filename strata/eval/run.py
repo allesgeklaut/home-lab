@@ -35,7 +35,8 @@ LIMITS = {"qwen4": 600, "nano": 1320}
 # own values to a request that names none.
 MAX_TOKENS = 65536
 # The order in which they run.
-SUITE = ["runner", "cache", "rotate", "cron", "migrator", "leases", "resolver"]
+SUITE = ["runner", "cache", "rotate", "cron", "migrator", "leases", "resolver",
+         "query", "sheet", "journal"]
 LITELLM_URL = "http://127.0.0.1:4000/v1/chat/completions"
 KEY_FILE = Path("/opt/secrets/litellm.key")
 OPENCODE = Path.home() / ".opencode/bin/opencode"
@@ -278,6 +279,9 @@ def run(args):
     done = {(r["model"], r["id"]) for r in load_results(out) if "error" not in r}
     names = [n for n in SUITE if not args.only or n in args.only]
     deadline = next_time(args.until)
+    # Without it every task would be recorded as failed, and a resume would skip them.
+    if not OPENCODE.is_file():
+        raise SystemExit(f"no opencode at {OPENCODE}")
     install_tools()
     with proxy(out / "proxy.log") as socket:  # logs what reached the models
         for model in args.models:
