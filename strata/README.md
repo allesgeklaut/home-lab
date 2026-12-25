@@ -15,7 +15,7 @@ Mistral 5 Nano.
 like `llama-cpp` and `comfyui`, with `restart: "no"`: the card is 16 GB and
 only one tenant may hold it. Each is **cold-started on demand by litellm** and
 stopped after `IDLE_TIMEOUT`, exactly like
-`llama-bolt`:
+`llama-bolt` and `llama-glimmer`:
 
 ```
 client → litellm :4000 → (start strata, wait health) → strata :8090 → engine

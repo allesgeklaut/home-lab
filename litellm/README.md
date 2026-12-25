@@ -59,12 +59,17 @@ other's requests:
   litellm (Open WebUI speaks ComfyUI's own protocol), so a proxy in front of
   ComfyUI does the same job.
 
-The local llama.cpp route is `bolt` (`llama-bolt`, port 8085). It is MiMo-V2.6-Distill-Qwen-9B Q6_K
-(bartowski imatrix build) with the matching ggml-org Q8_0 projector, served
-as `mimo-v2.6:9b` upstream: 128K (131072-token) context, q8_0 KV, ubatch
-1024, vision, no MTP. The override `llama-cpp/templates/mimo-v2.6.jinja` is
-required for correct MiMo tool-call parsing and exposes a boolean
-`enable_thinking` control; the route allows `chat_template_kwargs`.
+There are two local llama.cpp routes, both from `llama-cpp/compose.yml`:
+
+- `bolt` (`llama-bolt`, port 8085): Nemotron 3.5 Bolt E4B, Unsloth
+  UD-Q4_K_XL with its DFlash drafter and Q8_0 vision projector, 64K
+  (65536-token) context, q8_0 KV. Small and fast (loads in about 4 s, writes
+  about 95 tok/s); the web scout uses it. The route allows
+  `chat_template_kwargs`, whose boolean `enable_thinking` toggles thinking.
+- `muse-glimmer` (`llama-glimmer`, port 8086): Muse Glimmer 1.5 30B, Unsloth
+  UD-IQ3_M with its DFlash drafter and vision projector, 128K context. About
+  40 tok/s for prose and 55-60 for code on the RX 9060 XT. The 4-bit build does
+  not fit on the card and reached only 12-16 tok/s.
 
 Strata serves `qwen3.8-flash-next` (`strata`, 8090), `qwen4-35b`
 (`strata-qwen4`, 8091), `qwen4-35b-worker` (`strata-worker`, 8092) and

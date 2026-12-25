@@ -69,9 +69,9 @@ thinking = "on"
 thinking_levels = [
     "on",
 ]
-max_context_length = 131072
+max_context_length = 65536
 max_output_tokens = 8192
-auto_compact_threshold = 107072
+auto_compact_threshold = 53536
 supports_images = true
 
 [[models]]

@@ -151,8 +151,7 @@ aside to non-clobbering `*.bak` names — and sets the git skip-worktree bit on
 
 ## Local model notes
 
-- `bolt` (MiMo-V2.6 9B): thinking is always on. Vibe sends the level as
-  `reasoning_effort`, but this llama.cpp build ignores that for MiMo's
-  template, which only reads `chat_template_kwargs.enable_thinking`. The
-  model therefore offers only `on`; use OpenCode or Open WebUI if you need
-  thinking off.
+- `bolt` (Nemotron 3.5 Bolt, 64K context): Vibe sends the level as
+  `reasoning_effort`, but the model's chat template only reads
+  `chat_template_kwargs.enable_thinking`. The model therefore offers only `on`;
+  use OpenCode or Open WebUI if you need thinking off.

@@ -181,7 +181,7 @@ class LlamaCppIdleManager(CustomLogger):
             return None
         if model in self.lookup:
             return self.lookup[model]
-        # upstream names look like "openai/mimo-v2.6:9b"
+        # upstream names look like "openai/nemotron-bolt"
         if "/" in model:
             return self.lookup.get(model.split("/", 1)[1])
         return None

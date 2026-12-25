@@ -273,10 +273,15 @@ at shell startup.
 
 ## llama.cpp
 
-LiteLLM starts `llama-bolt` on demand: the `bolt` route serves a MiMo model with
-its own weights and chat template on port 8085. Copy `llama-cpp/.env.example` to
+LiteLLM starts both containers on demand: the `bolt` route serves Nemotron 3.5
+Bolt on port 8085 (small and fast; the web scout uses it), and `muse-glimmer`
+serves Muse Glimmer 1.5 30B on port 8086. Copy `llama-cpp/.env.example` to
 `llama-cpp/.env` for a new installation and set LLAMA_HOST_IP to the LAN address
-used by LiteLLM. Mistral 5 Nano runs in [Strata](strata/README.md).
+used by LiteLLM. The weights go in `llama-cpp/models/nemotron-bolt/` and
+`llama-cpp/models/muse-glimmer/`; the file names are in `.env.example` and
+`compose.yml`. Create the containers once with
+`docker compose create llama-bolt llama-glimmer`; do not start both, they share
+one GPU. Mistral 5 Nano runs in [Strata](strata/README.md).
 
 ## Setting up a new stack
 
