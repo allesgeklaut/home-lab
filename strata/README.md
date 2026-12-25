@@ -79,7 +79,7 @@ probe into `unknown` (see "Verify on first boot").
 
 LiteLLM `mistral-5-nano-ultra` starts `strata-nano` on port 8093. The
 separate `nano-extended-mtp` preset runs the same image as the other tenants
-(`STRATA_IMAGE_TAG`, currently `0.2.40-rocm-gfx120x`), with a 196,608-token
+(`STRATA_IMAGE_TAG`, currently `0.2.42-rocm-gfx120x`), with a 196,608-token
 context, one active slot, CPU vision and DMTP5 drafting.
 The host cache parks up to three conversations of at least 2,048 tokens
 within 3,072 MiB. Check `nano-extended-mtp.engine.log` under
@@ -221,7 +221,7 @@ Repeat this if `mtp-rt` is ever prepared again. On 2026-12-22, eight requests
 went from 73.8 to 77.9 tok/s with it (one run each), with 86 fewer experts
 cached in VRAM.
 
-All four tenants share the pin `STRATA_IMAGE_TAG=0.2.40-rocm-gfx120x`. Upstream does
+All four tenants share the pin `STRATA_IMAGE_TAG=0.2.42-rocm-gfx120x`. Upstream does
 not build every release for every flavor (several recent tags have no
 gfx120x image — check with `docker manifest inspect` against a known-good
 tag first). The pin freezes the *app*, not the engines: the launcher's

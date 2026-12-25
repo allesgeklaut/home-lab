@@ -18,7 +18,7 @@ services:
   strata:
     # Pinned to a release tag, not :latest-<flavor>, so an unattended pull
     # cannot change the engine under a loaded model. Bump deliberately.
-    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.40-rocm-gfx120x}
+    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.42-rocm-gfx120x}
     container_name: strata
     restart: "no"
 
@@ -100,7 +100,7 @@ services:
   # strata-qwen4. Same GPU rules: never run two Strata tenants at once;
   # litellm's idle manager is what switches between them.
   strata-worker:
-    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.40-rocm-gfx120x}
+    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.42-rocm-gfx120x}
     container_name: strata-worker
     restart: "no"
 
@@ -150,7 +150,7 @@ services:
   # time (runtime dir and preset are shared), so never start both services by
   # hand — litellm's mutual exclusion is what keeps them apart.
   strata-qwen4:
-    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.40-rocm-gfx120x}
+    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.42-rocm-gfx120x}
     container_name: strata-qwen4
     restart: "no"
 
@@ -196,7 +196,7 @@ services:
 
   # Third model; isolated preset, shared model store. Start through LiteLLM.
   strata-nano:
-    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.40-rocm-gfx120x}
+    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.42-rocm-gfx120x}
     container_name: strata-nano
     restart: "no"
     devices: [/dev/kfd, /dev/dri]
