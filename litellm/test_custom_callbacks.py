@@ -431,12 +431,17 @@ class TestStrataProfileSwitch(_IdleManagerTestCase):
         raw = next(line.strip().removeprefix("MODEL_CONTAINERS=")
                    for line in compose.splitlines()
                    if line.strip().startswith("MODEL_CONTAINERS="))
+        models = json.loads(raw)
         groups = {cfg["container"]: cfg.get("switch_group")
-                  for cfg in json.loads(raw).values()
+                  for cfg in models.values()
                   if cfg["container"].startswith("strata")}
+        self.assertIn("strata", groups)
         self.assertIn("strata-nano", groups)
-        self.assertIn("strata-worker", groups)
         self.assertEqual(set(groups.values()), {"strata"})
+        # Qwen4 is one Radiance server; the separate worker route is gone.
+        qwen = models["qwen4-35b"]
+        self.assertEqual(qwen["container"], "radiance-qwen4")
+        self.assertNotIn("qwen4-35b-worker", models)
 
     async def test_switch_waits_for_peer_to_be_idle(self):
         interactive = self.mgr.models["test-model"]

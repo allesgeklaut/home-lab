@@ -71,6 +71,9 @@ There are two local llama.cpp routes, both from `llama-cpp/compose.yml`:
   40 tok/s for prose and 55-60 for code on the RX 9060 XT. The 4-bit build does
   not fit on the card and reached only 12-16 tok/s.
 
+`muse-glimmer` and `qwen4-35b` now run on Radiance (`../radiance/README.md`);
+the llama.cpp Glimmer and Strata Qwen4 containers stay as the way back.
+
 Strata serves `qwen3.8-flash-next` (`strata`, 8090), `qwen4-35b`
 (`strata-qwen4`, 8091), `qwen4-35b-worker` (`strata-worker`, 8092) and
 `mistral-5-nano-ultra` (`strata-nano`, 8093). The two Qwen4 profiles use

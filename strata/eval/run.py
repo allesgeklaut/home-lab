@@ -298,8 +298,13 @@ def next_time(clock):
 
 
 def run(args):
+    global LITELLM_URL, KEY_FILE
     out = Path(args.out or HERE / "results" / time.strftime("%Y%m%dT%H%M%S")).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if args.upstream:  # another server: it must never get LiteLLM's key
+        LITELLM_URL = args.upstream
+        KEY_FILE = out / "no-key"
+        KEY_FILE.write_text("")
     rows = load_results(out)
     if any(r.get("agent", "opencode") != args.agent for r in rows):
         raise SystemExit(f"{out} holds another agent's results; give a new --out")
@@ -391,6 +396,8 @@ def main():
     commands.add_parser("verify")
     runner = commands.add_parser("run")
     runner.add_argument("--out")
+    runner.add_argument("--upstream", help="chat completions URL to use instead of "
+                        "LiteLLM; no key is sent to it")
     runner.add_argument("--agent", choices=AGENTS, default="opencode")
     runner.add_argument("--models", nargs="+", choices=MODELS, default=list(MODELS))
     runner.add_argument("--only", nargs="+", choices=SUITE, help="tasks to run")

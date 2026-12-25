@@ -1,0 +1,67 @@
+# Radiance, a third-party AMD inference engine (prebuilt image, pinned).
+# Started and stopped by LiteLLM's idle manager; see README.md.
+services:
+  radiance-glimmer:
+    container_name: radiance-glimmer
+    image: stilldeadcode/radiance@sha256:0e00ca2f8243da7e35f79df0eb0a57f76e0d1370034456f96bfada9d5ca0c328   # 2.13.0
+    restart: "no"
+    init: true
+    user: "1000:1000"
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - "992"   # render GID
+      - "44"    # video GID
+    # Radiance needs io_uring and locked memory (upstream's compose file sets both).
+    security_opt:
+      - seccomp=unconfined
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ulimits:
+      memlock: -1
+    command: --config /etc/radiance/radiance.yaml
+    stop_grace_period: 60s
+    networks:
+      - llm
+    ports:
+      - "127.0.0.1:8095:8000"   # this machine only, the server has no key
+    volumes:
+      - /opt/stacks/radiance/models:/models:ro
+      - /opt/stacks/radiance/glimmer.yaml:/etc/radiance/radiance.yaml:ro
+
+  radiance-qwen4:
+    container_name: radiance-qwen4
+    image: stilldeadcode/radiance@sha256:0e00ca2f8243da7e35f79df0eb0a57f76e0d1370034456f96bfada9d5ca0c328   # 2.13.0
+    restart: "no"
+    init: true
+    user: "1000:1000"
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - "992"   # render GID
+      - "44"    # video GID
+    # Radiance needs io_uring and locked memory (upstream's compose file sets both).
+    security_opt:
+      - seccomp=unconfined
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ulimits:
+      memlock: -1
+    command: --config /etc/radiance/radiance.yaml
+    stop_grace_period: 60s
+    networks:
+      - llm
+    ports:
+      - "127.0.0.1:8097:8000"   # this machine only, the server has no key
+    volumes:
+      - /opt/stacks/radiance/models:/models:ro
+      - /opt/stacks/radiance/qwen4.yaml:/etc/radiance/radiance.yaml:ro
+
+# LiteLLM joins this network; nothing is published to the LAN.
+networks:
+  llm:
+    name: radiance_llm

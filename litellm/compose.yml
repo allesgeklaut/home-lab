@@ -48,11 +48,15 @@ services:
       # success/failure hooks (provider prefix stripped, e.g. llama.cpp
       # --alias values) so the idle timer is touched for the right container.
       - >-
-        MODEL_CONTAINERS={"bolt":{"container":"llama-bolt","health":"http://${LAN_IP}:8085/health","boot_timeout":120,"aliases":["nemotron-bolt"]},"muse-glimmer":{"container":"llama-glimmer","health":"http://${LAN_IP}:8086/health","boot_timeout":180},"qwen3.8-flash-next":{"container":"strata","health":"http://${LAN_IP}:8090/health","metrics":"http://${LAN_IP}:8090/metrics?format=prometheus","metrics_key_env":"API_KEY","boot_timeout":600,"aliases":["qwen3.8-flash-next-iq3_s"],"switch_group":"strata"},"qwen4-35b-worker":{"container":"strata-worker","health":"http://${LAN_IP}:8092/health","metrics":"http://${LAN_IP}:8092/metrics?format=prometheus","metrics_key_env":"API_KEY","boot_timeout":600,"switch_group":"strata"},"qwen4-35b":{"container":"strata-qwen4","health":"http://${LAN_IP}:8091/health","metrics":"http://${LAN_IP}:8091/metrics?format=prometheus","metrics_key_env":"API_KEY","boot_timeout":1800,"aliases":["qwen4-35b-a3b"],"switch_group":"strata"},"mistral-5-nano-ultra":{"container":"strata-nano","health":"http://${LAN_IP}:8093/health","metrics":"http://${LAN_IP}:8093/metrics?format=prometheus","metrics_key_env":"API_KEY","boot_timeout":1800,"aliases":["nemochonk-ultra","nemochonk-nano-95b-a7b-ultra"],"switch_group":"strata"}}
+        MODEL_CONTAINERS={"bolt":{"container":"llama-bolt","health":"http://${LAN_IP}:8085/health","boot_timeout":120,"aliases":["nemotron-bolt"]},"muse-glimmer":{"container":"radiance-glimmer","health":"http://radiance-glimmer:8000/health","boot_timeout":300},"qwen3.8-flash-next":{"container":"strata","health":"http://${LAN_IP}:8090/health","metrics":"http://${LAN_IP}:8090/metrics?format=prometheus","metrics_key_env":"API_KEY","boot_timeout":600,"aliases":["qwen3.8-flash-next-iq3_s"],"switch_group":"strata"},"qwen4-35b":{"container":"radiance-qwen4","health":"http://radiance-qwen4:8000/health","boot_timeout":600},"mistral-5-nano-ultra":{"container":"strata-nano","health":"http://${LAN_IP}:8093/health","metrics":"http://${LAN_IP}:8093/metrics?format=prometheus","metrics_key_env":"API_KEY","boot_timeout":1800,"aliases":["nemochonk-ultra","nemochonk-nano-95b-a7b-ultra"],"switch_group":"strata"}}
       # Base URL for llama-bolt; kept in compose (not the secrets env) since it
       # carries no secret.
       - LLAMA_BOLT_API_BASE=http://${LAN_IP}:8085/v1
       - LLAMA_GLIMMER_API_BASE=http://${LAN_IP}:8086/v1
+      # Radiance (stack /opt/stacks/radiance), reached over the shared
+      # radiance_llm network; it has no key and no LAN port.
+      - RADIANCE_GLIMMER_API_BASE=http://radiance-glimmer:8000/v1
+      - RADIANCE_QWEN4_API_BASE=http://radiance-qwen4:8000/v1
       # Strata's OpenAI-compatible base (stack /opt/stacks/strata, port 8090).
       - STRATA_API_BASE=http://${LAN_IP}:8090/v1
       - STRATA_WORKER_API_BASE=http://${LAN_IP}:8092/v1
@@ -81,7 +85,7 @@ services:
       - PYTHONPATH=/config:/app
       # Non-llama GPU tenants stopped before a managed model cold-starts:
       # comfyui shares the same 16 GB card (see comfyui-proxy below).
-      - EXTRA_GPU_CONTAINERS=comfyui
+      - EXTRA_GPU_CONTAINERS=comfyui,llama-glimmer,strata-qwen4,strata-worker
       # OpenCode Go models (user-facing names). The OpenCodeGoSessionHeader
       # callback adds the mandatory x-opencode-session header and a fixed
       # User-Agent for these.
@@ -115,7 +119,7 @@ services:
       - /config/config.yaml
       - --port
       - "4000"
-    networks: [default, lifecycle_control]
+    networks: [default, lifecycle_control, radiance]
 
   # Unofficial personal-use Images API shim -> native chatgpt/ Responses route.
   # WebUI reaches it container-to-container; the loopback port serves opencode
@@ -177,7 +181,7 @@ services:
       # GPU tenants to stop before starting ComfyUI. ollama is cloud-only and
       # never holds the GPU, so it is not listed. strata (stack in
       # /opt/stacks/strata) is the other managed tenant of this card.
-      - GPU_CONTAINERS=llama-bolt,llama-glimmer,strata,strata-worker,strata-qwen4,strata-nano
+      - GPU_CONTAINERS=llama-bolt,llama-glimmer,radiance-glimmer,radiance-qwen4,strata,strata-worker,strata-qwen4,strata-nano
       - IDLE_TIMEOUT=${COMFYUI_IDLE_TIMEOUT:-900}
       - BOOT_TIMEOUT=${COMFYUI_BOOT_TIMEOUT:-90}
       - COMFYUI_OUTPUT_DIR=/output
@@ -202,6 +206,10 @@ networks:
   lifecycle_control:
     external: true
     name: lifecycle_control
+  # Created by the radiance stack.
+  radiance:
+    external: true
+    name: radiance_llm
   # Open WebUI can reach the shim without exposing subscription access on LAN.
   webui:
     external: true

@@ -91,27 +91,26 @@ model_list:
       allowed_openai_params:
         - chat_template_kwargs
 
-  # Muse Glimmer 1.5 30B (llama-glimmer, port 8086): about 40 tok/s, 128K
-  # context, images. Cold-started on demand like the other GPU tenants.
+  # Muse Glimmer 1.5 30B on Radiance (`radiance-glimmer`, stack
+  # /opt/stacks/radiance): IQ4R-S, 256K, about 55 tok/s on reasoning and 165 on
+  # code. Way back: api_base LLAMA_GLIMMER_API_BASE (llama.cpp, 128K).
   - model_name: muse-glimmer
     litellm_params:
       model: openai/muse-glimmer
-      api_base: os.environ/LLAMA_GLIMMER_API_BASE
+      api_base: os.environ/RADIANCE_GLIMMER_API_BASE
       api_key: none
       allowed_openai_params:
         - reasoning_effort
         - chat_template_kwargs
 
-  # Qwen4-35B-A3B on the Strata tenant (`strata-qwen4`, port 8091):
-  # UD-Q4_K_XL GGUF build (MODEL in strata/.env-qwen4), its PLE table
-  # rides in the file's second part. 3B active of 35B; chat memory is
-  # 10,560 B/token, so 256K costs ~2.6 GiB. The route/alias keep the
-  # pack-agnostic id; the served id is build-specific.
+  # Qwen4-35B-A3B on Radiance (`radiance-qwen4`): IQ4R, 256K, four requests in
+  # parallel, so the main session and its workers share it. Way back: model
+  # openai/qwen4-35b-a3b with STRATA_QWEN4_API_BASE and api_key API_KEY.
   - model_name: qwen4-35b
     litellm_params:
-      model: openai/qwen4-35b-a3b
-      api_base: os.environ/STRATA_QWEN4_API_BASE
-      api_key: os.environ/API_KEY
+      model: openai/qwen4-35b
+      api_base: os.environ/RADIANCE_QWEN4_API_BASE
+      api_key: none
       allowed_openai_params:
         - reasoning_effort
 
@@ -139,14 +138,6 @@ model_list:
   # Dedicated tier-0 worker route. The worker serves UD-Q4_K_XL (same build
   # as the main tenant). The client-facing alias selects the container
   # (strata-worker, its own preset and serving profile) before forwarding.
-  - model_name: qwen4-35b-worker
-    litellm_params:
-      model: openai/qwen4-35b-a3b
-      api_base: os.environ/STRATA_WORKER_API_BASE
-      api_key: os.environ/API_KEY
-      allowed_openai_params:
-        - reasoning_effort
-
   # ------------------------------------------------------------------------
   # OpenCode Go subscription models (https://opencode.ai/docs/go/).
   # Key: OPENCODE_GO_API_KEY in /opt/secrets/litellm.env.

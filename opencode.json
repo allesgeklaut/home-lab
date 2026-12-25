@@ -109,7 +109,7 @@
         },
         "muse-glimmer": {
           "name": "muse-glimmer",
-          "limit": { "context": 131072, "output": 65536 },
+          "limit": { "context": 262144, "output": 65536 },
           "capabilities": {
             "input": ["text", "image"],
             "output": ["text"],
@@ -149,7 +149,7 @@
         "qwen4-35b": {
           "name": "qwen4-35b",
           "limit": { "context": 262144, "output": 65536 },
-          "modalities": { "input": ["text"], "output": ["text"] },
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
           "settings": { "reasoningEffort": "high" },
           "variants": [
             { "id": "none", "settings": { "reasoningEffort": "off" } },
@@ -167,18 +167,6 @@
             { "id": "none", "settings": { "reasoningEffort": "none" } },
             { "id": "low", "settings": { "reasoningEffort": "low" } },
             { "id": "medium", "settings": { "reasoningEffort": "medium" } },
-            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } }
-          ]
-        },
-        "qwen4-35b-worker": {
-          "name": "qwen4-35b-worker",
-          "limit": { "context": 262144, "output": 65536 },
-          "modalities": { "input": ["text", "image"], "output": ["text"] },
-          "settings": { "reasoningEffort": "high" },
-          "variants": [
-            { "id": "none", "settings": { "reasoningEffort": "off" } },
-            { "id": "low", "settings": { "reasoningEffort": "low" } },
-            { "id": "high", "settings": { "reasoningEffort": "high" } },
             { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } }
           ]
         }

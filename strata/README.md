@@ -37,7 +37,11 @@ Wiring, all in `litellm/`:
 | LiteLLM allowed to start/stop the containers | `portainer/lifecycle/policy.example.json` → `gpu_containers` (live copy: `/opt/secrets/lifecycle-policy.json`) |
 | Shared service key | `/opt/secrets/strata.env` (`API_KEY`), loaded by all tenants |
 
-`strata-worker` (port 8092, LiteLLM `qwen4-35b-worker`) is the tier‑0
+Since 2026-12-26 LiteLLM's `qwen4-35b` runs on Radiance (`../radiance/`) and the
+`qwen4-35b-worker` route is gone; the two Strata Qwen4 containers are kept as a
+way back.
+
+`strata-worker` (port 8092, formerly LiteLLM `qwen4-35b-worker`) was the tier‑0
 profile: Qwen4-35B-A3B (`UD-Q4_K_XL`), the same build as the main tenant,
 served from its own `.env-qwen4-worker` (gitignored; `.env-qwen4-worker.example`
 is the committed mirror) under a separate `qwen4-worker` launch preset —
