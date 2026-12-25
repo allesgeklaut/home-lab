@@ -7,7 +7,7 @@ OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`) and an
 Anthropic-compatible one (`/v1/messages`), plus a web chat and monitor.
 
 Strata serves three models: Qwen3.8-Flash-Next, Qwen4-35B-A3B and
-Mistral 5 Nano Ultra.
+Mistral 5 Nano.
 
 ## Shape: three models, four containers, one GPU
 
@@ -75,26 +75,44 @@ own container allowlist, so a correct `MODEL_CONTAINERS` entry still 403s until
 `strata` is in the policy — and a missing key file silently turns every metrics
 probe into `unknown` (see "Verify on first boot").
 
-## Mistral 5 Nano Ultra
+## Mistral 5 Nano
 
-LiteLLM `mistral-5-nano-ultra` starts `strata-nano` on port 8093. The
-separate `nano-extended-mtp` preset runs the same image as the other tenants
-(`STRATA_IMAGE_TAG`, currently `0.2.42-rocm-gfx120x`), with a 196,608-token
-context, one active slot, CPU vision and DMTP5 drafting.
+LiteLLM `mistral-5-nano-ultra` starts `strata-nano` on port 8093. The route
+keeps its old name; since 2026-12-25 it serves the GSQ-RCO `IQ3_S` GGUF, not
+the Ultra pack. The separate `nano-iq3s` preset runs the same image as the
+other tenants (`STRATA_IMAGE_TAG`, currently `0.2.42-rocm-gfx120x`), with a
+262,144-token context, one active slot, CPU vision and DMTP5 drafting.
 The host cache parks up to three conversations of at least 2,048 tokens
-within 3,072 MiB. Check `nano-extended-mtp.engine.log` under
-`data/state/strata/launch/` for `DMTP-5 loaded` and `conv-cache: restored`;
-engine 0.1.88 can report parking as disabled in `/metrics` even when it
-works.
+within 3,072 MiB. Check `nano-iq3s.engine.log` under
+`data/state/strata/launch/` for `DMTP-5 loaded` and `conv-cache: restored`.
 
 For a new deployment, copy `.env-nano.example` to `.env-nano`, include
 `strata-nano` in the live lifecycle GPU allowlist, restart the gateway and
 recreate LiteLLM and comfyui-proxy with the updated environment. Use
 `docker compose create strata-nano` in this directory and request the model
-through LiteLLM. Strata downloads the [Ultra pack and companions](https://huggingface.co/strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata)
-into the shared data volume on first launch. Allow about 54 GB of disk space.
-The HIP engine reads `.strata` packs; leave `MODEL_PATH` unset. Ultra averages
-4.26 bits/parameter, with 4.02-bit routed experts and a 16-bit router.
+through LiteLLM. Strata downloads the [`IQ3_S` GGUF](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF)
+and its companions into the shared data volume on first launch. Allow about
+43 GB of disk space. Leave `MODEL_PATH` unset.
+
+`NCX_SPEC_SAMPLED=1` lets sampled requests, which agent runs are, use drafting
+too. Writing speed in tok/s on 2026-12-25 (engine 0.1.94, sampled requests,
+six CPU workers, 196,608 context, 700 tokens per reply):
+
+| Model and task | Drafting off | Drafting on |
+|---|---|---|
+| Ultra, explaining files | 38.8 | 44.1 |
+| Ultra, rewriting a file | 38.6 | 82.1 |
+| `IQ3_S`, explaining files | 48.2 | 57.9 |
+| `IQ3_S`, rewriting a file | 47.7 | 102.5 |
+
+At 262,144 context `IQ3_S` wrote 55.6 and 103.8, and it read a 197,000-token
+prompt in about 7 minutes. It solved `query`, `sheet` and `journal` from
+`eval/`, each in one run.
+
+To go back to Ultra: set `MODEL=Ultra`, `PRESET=nano-extended-mtp` and
+`CONTEXT=196608`, set the context in `opencode.json` to match, and recreate
+`strata-nano`. The Ultra pack was deleted on 2026-12-25, so Strata downloads it
+again (51 GB).
 
 `NCX_CPU_EXPERTS=6` in `.env-nano` computes missed experts on the CPU during
 decode. Strata turns that off by itself here (pinned host link 28.2 GB/s,

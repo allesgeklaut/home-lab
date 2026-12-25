@@ -93,7 +93,7 @@
       "models": {
         "mistral-5-nano-ultra": {
           "name": "mistral-5-nano-ultra",
-          "limit": { "context": 196608, "output": 65536 },
+          "limit": { "context": 262144, "output": 65536 },
           "capabilities": {
             "input": ["text", "image"],
             "output": ["text"],

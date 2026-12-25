@@ -67,7 +67,8 @@ model_list:
     model_info:
       mode: embedding
 
-  # Mistral 5 Nano Ultra, served by Strata.
+  # Mistral 5 Nano, served by Strata. The route name predates the switch from
+  # the Ultra pack to the IQ3_S GGUF (strata/.env-nano).
   - model_name: mistral-5-nano-ultra
     litellm_params:
       model: openai/nemochonk-ultra
