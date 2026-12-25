@@ -2,7 +2,8 @@
 
 Both models work as OpenCode agents on the same ten tasks. Hidden tests score
 the result. `--agent vibe` uses Mistral Vibe instead of
-OpenCode, with `vibe.toml`.
+OpenCode, with `vibe.toml`. Muse Glimmer 1.5 (`glimmer`, on llama.cpp) can be
+run as a third model.
 
 | Task | What the agent does |
 |---|---|
@@ -24,7 +25,7 @@ it never sees) and `solution/` (proves the task can be done).
 ./run.py verify                      # the tasks are sound (no model needed)
 ./run.py run --models qwen4          # one model
 ./run.py run --agent vibe --models nano --out results/<run>
-./run.py run --out results/<run>     # both, or resume a stopped run
+./run.py run --out results/<run>     # all models, or resume a stopped run
 ./run.py report results/<run>
 ```
 
@@ -32,9 +33,11 @@ it never sees) and `solution/` (proves the task can be done).
 
 Taken from the makers' model cards, not tuned on these tasks.
 
-- **Thinking:** each model's highest level (Qwen `xhigh`, Nano `max`).
+- **Thinking:** each model's highest level (Qwen `xhigh`, Nano `max`, Glimmer
+  `xhigh`).
 - **Sampling:** OpenCode sends none, so Strata applies the card's own values
   (Qwen 1.0 / top_p 0.95 / top_k 20; Nano 1.0 / top_p 1.0 / min_p 0.005).
+  For Glimmer, llama.cpp's settings apply.
 - **Earlier reasoning** is sent back with later steps.
 - **Output:** up to 64k tokens per reply, no thinking budget.
 
@@ -42,7 +45,7 @@ Taken from the makers' model cards, not tuned on these tasks.
 
 ## Time
 
-Qwen gets 10 minutes per task, Nano 22. On this machine Nano writes about 38 and
+Qwen gets 10 minutes per task, Nano and Glimmer 22 (`--limit` overrides it). On this machine Nano writes about 38 and
 reads about 480 tokens a second, Qwen about 80 and 1470. Most of a run is writing,
 and over a whole run Nano took 2.18 times as long per written token. A task stopped
 at its limit is still tested on what is on disk. Nothing new starts after `--until`

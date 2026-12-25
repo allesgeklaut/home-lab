@@ -46,6 +46,24 @@
           "settings": {
             "reasoningEffort": "max"
           }
+        },
+        "muse-glimmer": {
+          "name": "muse-glimmer",
+          "limit": {
+            "context": 131072,
+            "output": 65536
+          },
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "settings": {
+            "reasoningEffort": "xhigh"
+          }
         }
       }
     }
