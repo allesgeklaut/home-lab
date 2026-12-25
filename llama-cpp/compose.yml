@@ -101,7 +101,7 @@ services:
       --mmproj /models/muse-glimmer/mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf
       --no-mmproj-offload
       --spec-draft-model /models/muse-glimmer/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf
-      --spec-draft-ngl all --spec-draft-n-max 8
+      --spec-draft-ngl all --spec-draft-n-max 15
       --spec-draft-type-k q8_0 --spec-draft-type-v q8_0
       --host 0.0.0.0 --port 8080 --alias muse-glimmer
       --ctx-size 131072 --parallel 1 --flash-attn on
