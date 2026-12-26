@@ -93,7 +93,7 @@ model_list:
 
   # Muse Glimmer 1.5 30B on Radiance (`radiance-glimmer`, stack
   # /opt/stacks/radiance): IQ4R-S, 256K, about 55 tok/s on reasoning and 165 on
-  # code. Way back: api_base LLAMA_GLIMMER_API_BASE (llama.cpp, 128K).
+  # code.
   - model_name: muse-glimmer
     litellm_params:
       model: openai/muse-glimmer

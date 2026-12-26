@@ -33,7 +33,7 @@ outside this repository in `/opt/secrets/<stack>.env` and loaded via
 | `paperless`        | Document management (paperless-ngx)                    |
 | `playwright-mcp`   | Shared Playwright MCP server for the agents            |
 | `portainer`        | Container management UI                                |
-| [`strata`](strata/README.md) | Strata MoE engine, kept as the way back for Mistral 5 Nano (GPU) |
+| [`strata`](strata/README.md) | Eval tasks for the local models (the Strata server is gone) |
 | `sandbox`          | Sandbox for Claude Code and opencode                   |
 | `trilium`          | TriliumNext notes                                       |
 | `watchtower`       | Automatic container image updates                      |
@@ -274,15 +274,12 @@ at shell startup.
 ## llama.cpp
 
 LiteLLM starts the `bolt` container on demand: Nemotron 3.5 Bolt on port 8085
-(small and fast; the web scout uses it). `llama-glimmer` (Muse Glimmer 1.5 30B,
-port 8086) is kept but not routed: `muse-glimmer` and `qwen4-35b` run on
-[Radiance](radiance/README.md). Copy `llama-cpp/.env.example` to
-`llama-cpp/.env` for a new installation and set LLAMA_HOST_IP to the LAN address
-used by LiteLLM. The weights go in `llama-cpp/models/nemotron-bolt/` and
-`llama-cpp/models/muse-glimmer/`; the file names are in `.env.example` and
-`compose.yml`. Create the containers once with
-`docker compose create llama-bolt llama-glimmer`; do not start both, they share
-one GPU. Mistral 5 Nano runs on Radiance too.
+(small and fast; the web scout uses it). `muse-glimmer`, `qwen4-35b` and
+Mistral 5 Nano run on [Radiance](radiance/README.md). Copy
+`llama-cpp/.env.example` to `llama-cpp/.env` for a new installation and set
+LLAMA_HOST_IP to the LAN address used by LiteLLM. The weights go in
+`llama-cpp/models/nemotron-bolt/`; the file names are in `.env.example`. Create
+the container once with `docker compose create llama-bolt`.
 
 ## Setting up a new stack
 

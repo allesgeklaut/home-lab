@@ -8,9 +8,8 @@ the local server, Odroid and AdGuard Pi. Its image/update policy is unchanged.
 - Dashboard credential: list **all** containers and start/stop/restart them on
   the three configured environments, including containers created later there.
 - Separate LiteLLM and ComfyUI-proxy credentials: inspect running state and
-  start/stop only `llama-bolt`, `llama-glimmer`, `radiance-glimmer`,
-  `radiance-qwen4`, `radiance-nano`, `comfyui`,
-  `strata`, `strata-worker`, `strata-qwen4`, `strata-nano` on local environment 3. No remote environment,
+  start/stop only `llama-bolt`, `radiance-glimmer`, `radiance-qwen4`,
+  `radiance-nano` and `comfyui` on local environment 3. No remote environment,
   restart or arbitrary list access.
 - No create/delete/exec, configuration changes, arbitrary request bodies,
   query parameters, outbound destinations, forwarded headers or generic proxy.

@@ -58,22 +58,17 @@ other's requests:
   litellm (Open WebUI speaks ComfyUI's own protocol), so a proxy in front of
   ComfyUI does the same job.
 
-There are two local llama.cpp routes, both from `llama-cpp/compose.yml`:
+There is one local llama.cpp route, from `llama-cpp/compose.yml`:
 
 - `bolt` (`llama-bolt`, port 8085): Nemotron 3.5 Bolt E4B, Unsloth
   UD-Q4_K_XL with its DFlash drafter and Q8_0 vision projector, 64K
   (65536-token) context, q8_0 KV. Small and fast (loads in about 4 s, writes
   about 95 tok/s); the web scout uses it. The route allows
   `chat_template_kwargs`, whose boolean `enable_thinking` toggles thinking.
-- `llama-glimmer` (port 8086, no longer routed): Muse Glimmer 1.5 30B, Unsloth
-  UD-IQ3_M with its DFlash drafter and vision projector, 128K context. About
-  40 tok/s for prose and 55-60 for code on the RX 9060 XT. The 4-bit build does
-  not fit on the card and reached only 12-16 tok/s.
 
 `muse-glimmer`, `qwen4-35b` and `mistral-5-nano-ultra` run on Radiance
 (`../radiance/README.md`) and share a switch group, so none is stopped for
-another while busy. The llama.cpp Glimmer and Strata Nano containers stay as the
-ways back.
+another while busy.
 
 The bolt slot's runtime tuning (context, batch/ubatch, KV and cache-ram) lives
 in the `BOLT_*` block of `llama-cpp/.env` (gitignored, mirrored by
@@ -85,7 +80,7 @@ is heartbeat-only; the in-flight token is released by the streaming iterator's
 `finally` block (or terminal success/failure hooks). The watcher trusts the
 backend's "requests in flight" gauges — llama.cpp's `requests_processing` and
 `requests_deferred`, or vLLM's `num_requests_running` and `num_requests_waiting`
-for Strata — clears stale tokens only after three consecutive authoritative
+— clears stale tokens only after three consecutive authoritative
 idle checks, and treats missing/malformed metrics as unknown (fail-safe: keep
 running). `IDLE_TIMEOUT` remains 900 s. This describes the current guard, not a
 definitive account of historical triggers.
@@ -97,8 +92,7 @@ after the idle window and release of GPU resources.
 
 Each manager stops the other's tenants before starting its own:
 
-- litellm stops `EXTRA_GPU_CONTAINERS` (`comfyui` and the unrouted model
-  containers) and every other container in `MODEL_CONTAINERS` before a local
+- litellm stops `EXTRA_GPU_CONTAINERS` (`comfyui`) and every other container in `MODEL_CONTAINERS` before a local
   model's cold start.
 - the proxy stops `GPU_CONTAINERS` (every local model container, see
   `compose.yml`) before starting `comfyui`.

@@ -19,15 +19,6 @@ services:
     env_file:
       - /opt/secrets/litellm.env
       - /opt/secrets/mistral.env
-      # Unused since Nano moved to Radiance; kept for going back to Strata.
-      # Strata's service key, as API_KEY: the same file the strata container
-      # loads, so litellm's upstream auth and the idle manager's metrics probe
-      # read one value. Not a second copy in litellm.env.
-      # Hazard: later env_file entries win, and lifecycle-litellm.env is listed
-      # after this one — an API_KEY defined there would shadow this value and
-      # silently break both the route and the metrics probe. Use another name
-      # there if that file ever needs a key.
-      - /opt/secrets/strata.env
       - /opt/secrets/lifecycle-litellm.env
     environment:
       - STORE_MODEL_IN_DB=False
@@ -53,7 +44,6 @@ services:
       # Base URL for llama-bolt; kept in compose (not the secrets env) since it
       # carries no secret.
       - LLAMA_BOLT_API_BASE=http://${LAN_IP}:8085/v1
-      - LLAMA_GLIMMER_API_BASE=http://${LAN_IP}:8086/v1
       # Radiance (stack /opt/stacks/radiance), reached over the shared
       # radiance_llm network; it has no key and no LAN port.
       - RADIANCE_GLIMMER_API_BASE=http://radiance-glimmer:8000/v1
@@ -65,7 +55,7 @@ services:
       - PYTHONPATH=/config:/app
       # Non-llama GPU tenants stopped before a managed model cold-starts:
       # comfyui shares the same 16 GB card (see comfyui-proxy below).
-      - EXTRA_GPU_CONTAINERS=comfyui,llama-glimmer,strata-nano
+      - EXTRA_GPU_CONTAINERS=comfyui
       # OpenCode Go models (user-facing names). The OpenCodeGoSessionHeader
       # callback adds the mandatory x-opencode-session header and a fixed
       # User-Agent for these.
@@ -160,7 +150,7 @@ services:
       - COMFYUI_HEALTH=http://${LAN_IP}:8188/system_stats
       # GPU tenants to stop before starting ComfyUI. ollama is cloud-only and
       # never holds the GPU, so it is not listed.
-      - GPU_CONTAINERS=llama-bolt,llama-glimmer,radiance-glimmer,radiance-qwen4,radiance-nano,strata-nano
+      - GPU_CONTAINERS=llama-bolt,radiance-glimmer,radiance-qwen4,radiance-nano
       - IDLE_TIMEOUT=${COMFYUI_IDLE_TIMEOUT:-900}
       - BOOT_TIMEOUT=${COMFYUI_BOOT_TIMEOUT:-90}
       - COMFYUI_OUTPUT_DIR=/output

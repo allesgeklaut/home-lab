@@ -1,7 +1,7 @@
 {
   "environments": {"3": "local", "4": "odroid-hc4", "7": "adguardpi"},
   "gpu_environment": 3,
-  "gpu_containers": ["llama-bolt", "llama-glimmer", "radiance-glimmer", "radiance-qwen4", "radiance-nano", "comfyui", "strata", "strata-worker", "strata-qwen4", "strata-nano"],
+  "gpu_containers": ["llama-bolt", "radiance-glimmer", "radiance-qwen4", "radiance-nano", "comfyui"],
   "critical_containers": ["portainer", "portainer_agent", "portainer-agent", "lifecycle-gateway", "homelab-ctrl", "cloudflared", "adguard", "adguardhome", "watchtower"],
   "clients": {
     "dashboard": {"profile": "dashboard", "token": "REPLACE_WITH_INDEPENDENT_RANDOM_TOKEN"},

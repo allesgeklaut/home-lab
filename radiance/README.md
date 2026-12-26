@@ -81,25 +81,6 @@ tok/s in total and 55 alone; Strata did 65, one request at a time. Draft length
 
 ## Going back
 
-Only `muse-glimmer` has an old server left (`llama-glimmer`). Stop
-`radiance-glimmer` first (`docker stop radiance-glimmer`): once its entry is
-gone, LiteLLM no longer stops it. Then restore the route and its **whole** old
-entry in `MODEL_CONTAINERS` (`litellm/compose.yml`), and recreate LiteLLM.
-
-`qwen4-35b` has no old server any more: Strata's Qwen4 was removed on
-2026-12-26. `mistral-5-nano-ultra` can go back to Strata: see
-`../strata/README.md`.
-
-`muse-glimmer` on llama.cpp: set `api_base: os.environ/LLAMA_GLIMMER_API_BASE`
-in `litellm/config/config.yaml`, and the entry to
-
-```json
-"muse-glimmer":{"container":"llama-glimmer","health":"http://${LAN_IP}:8086/health","boot_timeout":180,"switch_group":"llm"}
-```
-
-That server has 128K context, so also set `muse-glimmer` back to 131072 in
-`opencode.json`, and in `security-watch-agent/runner/opencode.json` lower its
-`context` to 131072 and `input` to what leaves room for the output limit.
-
-Then take `llama-glimmer` out of `EXTRA_GPU_CONTAINERS`, which stops its members
-without asking whether they are busy.
+The older servers for these routes (llama.cpp Glimmer and Strata) were removed
+on 2026-12-26, with their model files. Git history has their services and
+settings; going back means restoring them and downloading the models again.
