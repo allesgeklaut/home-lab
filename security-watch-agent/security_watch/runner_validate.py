@@ -349,6 +349,10 @@ def _attribute(
     return None if tied else best
 
 
+# How review.ts words a search it refused; such a call never reached the web.
+_BUDGET_REFUSAL = "Search budget used up"
+
+
 def _reconstruct(
     events: list[dict[str, object]],
     inventory: Inventory,
@@ -356,6 +360,7 @@ def _reconstruct(
     started: dict[str, str] = {}
     fetched_urls = {}
     queries: dict[str, str] = {}
+    refused: set[str] = set()
 
     for event in events:
         kind = event.get("type")
@@ -364,6 +369,12 @@ def _reconstruct(
             continue
         call_id = data.get("id")
         if not isinstance(call_id, str):
+            continue
+
+        if kind == "session.tool.failed":
+            error = data.get("error")
+            if isinstance(error, dict) and str(error.get("message", "")).startswith(_BUDGET_REFUSAL):
+                refused.add(call_id)
             continue
 
         if kind == "session.tool.input.started":
@@ -383,7 +394,8 @@ def _reconstruct(
 
     terms = _component_terms(inventory)
     websearch_ids = [
-        call_id for call_id, name in started.items() if name == "websearch"
+        call_id for call_id, name in started.items()
+        if name == "websearch" and call_id not in refused
     ]
     components = {
         call_id: _attribute(queries.get(call_id, ""), inventory, terms)

@@ -17,7 +17,6 @@
           "name": "qwen4-35b",
           "limit": {
             "context": 262144,
-            "input": 253952,
             "output": 8192
           },
           "modalities": {
@@ -58,11 +57,21 @@
             }
           ]
         },
+        "mistral-5-nano-ultra": {
+          "name": "mistral-5-nano-ultra",
+          "limit": { "context": 262144, "output": 65536 },
+          "modalities": { "input": ["text"], "output": ["text"] },
+          "settings": { "reasoningEffort": "high" },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "max", "settings": { "reasoningEffort": "max" } }
+          ]
+        },
         "muse-glimmer": {
           "name": "muse-glimmer",
           "limit": {
             "context": 258048,
-            "input": 225280,
             "output": 65536
           },
           "modalities": {
@@ -110,7 +119,7 @@
     "security-news": {
       "description": "Research today's public cybersecurity news and advisories.",
       "mode": "primary",
-      "model": "llama-cpp/muse-glimmer#xhigh",
+      "model": "llama-cpp/mistral-5-nano-ultra#high",
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
         { "action": "websearch", "resource": "*", "effect": "allow" }
@@ -120,7 +129,7 @@
     "security-watch": {
       "description": "Daily security review over the full instance inventory with deterministic advisory receipts. Search the web and submit structured research for the local report assembler.",
       "mode": "primary",
-      "model": "llama-cpp/muse-glimmer#xhigh",
+      "model": "llama-cpp/mistral-5-nano-ultra#max",
       "permissions": [
         {
           "action": "*",
@@ -153,7 +162,7 @@
           "effect": "allow"
         }
       ],
-      "steps": 60
+      "steps": 100
     }
   }
 }
