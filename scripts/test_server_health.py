@@ -342,6 +342,12 @@ elif name == "df":
         print("Filesystem 1024-blocks Used Available Capacity Mounted on")
         print("/dev/test 1000 100 900 10% /")
 elif name == "systemctl":
+    if args[:1] == ["is-enabled"]:
+        sys.exit(int(os.environ.get("MOCK_FIREWALL_DISABLED", "0")))
+    if args[:1] == ["is-active"]:
+        sys.exit(int(os.environ.get("MOCK_FIREWALL_INACTIVE", "0")))
+    if "--state=auto-restart" in args and os.environ.get("MOCK_RESTART_LOOP"):
+        print(os.environ["MOCK_RESTART_LOOP"] + " loaded activating auto-restart Test unit")
     sys.exit(int(os.environ.get("MOCK_SYSTEMD_FAIL", "0")))
 elif name == "rocm-smi":
     print(json.dumps({"card0": {"Temperature (Sensor edge) (C)": 32}}))
@@ -422,6 +428,17 @@ class ShellTests(unittest.TestCase):
                 code, report = self.check_report({setting: "1"})
                 self.assertEqual(code, 1)
                 self.assertGreater(report["warnings"], 0)
+
+    def test_restart_loop_and_inactive_firewall_are_reported(self):
+        code, report = self.check_report({"MOCK_RESTART_LOOP": "homelab-ingress-firewall.service",
+                                          "MOCK_FIREWALL_INACTIVE": "3"})
+        messages = [i["message"] for i in report["issues"]]
+        self.assertEqual(code, 2)
+        self.assertIn("systemd unit(s) failing and restarting: homelab-ingress-firewall.service", messages)
+        self.assertTrue(any("enabled but not active" in m for m in messages))
+        code, report = self.check_report({"MOCK_FIREWALL_DISABLED": "1"})
+        self.assertEqual(code, 1)
+        self.assertTrue(any("firewall is not enabled" in i["message"] for i in report["issues"]))
 
     def test_hardware_critical_and_missing_permissions_flow_into_json(self):
         self.assertEqual(self.check_report({"MOCK_HARDWARE": "CRIT|fatal MCE"})[0], 2)

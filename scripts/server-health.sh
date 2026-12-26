@@ -13,7 +13,7 @@
 #            (intentionally stopped containers are allowed — see ALLOW_STOPPED)
 #   gpu      ROCm temperature / utilisation / power (if rocm-smi exists)
 #   hardware CPU/NVMe temperatures, read-only NVMe/SATA SMART health
-#   systemd  failed units
+#   systemd  failed units, restart loops, ingress firewall unit active
 #   kernel   MCE/EDAC, OOM, storage errors/lockups in last 25h across boots; zombies
 #   nas      NFS mounts reachable; nightly backup 'latest' freshness
 #
@@ -538,6 +538,24 @@ if command -v systemctl >/dev/null 2>&1; then
     fi
 else
     emit WARN "systemctl not available (systemd health unknown)"
+fi
+if command -v systemctl >/dev/null 2>&1; then
+    # A unit with Restart= that keeps failing waits in "auto-restart" and is
+    # never listed as failed: a dead ingress firewall went unnoticed this way.
+    if LOOP_OUT=$(probe systemctl list-units --all --state=auto-restart --no-legend --plain 2>/dev/null); then
+        LOOPING=$(awk 'NF{print $1}' <<< "$LOOP_OUT")
+        [ -z "$LOOPING" ] || emit WARN "systemd unit(s) failing and restarting: $(echo $LOOPING)"
+    else
+        emit WARN "systemd restart-loop check unavailable (coverage unknown)"
+    fi
+    # Unit state only; reading the rules themselves needs root.
+    FIREWALL_UNIT=homelab-ingress-firewall.service
+    if probe systemctl is-enabled --quiet "$FIREWALL_UNIT" 2>/dev/null; then
+        probe systemctl is-active --quiet "$FIREWALL_UNIT" 2>/dev/null \
+            || emit CRIT "ingress firewall is enabled but not active (incoming traffic is likely unfiltered)"
+    else
+        emit WARN "ingress firewall is not enabled ($FIREWALL_UNIT)"
+    fi
 fi
 
 # ------------------------------------------------------- Kernel / processes
