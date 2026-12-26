@@ -33,8 +33,7 @@ EFFORT = {"qwen4": "xhigh", "nano": "max", "glimmer": "xhigh"}
 # per written token as Qwen, so these give both about the same amount of work.
 LIMITS = {"qwen4": 600, "nano": 1320, "glimmer": 1320}
 # Per reply, the same for all, and generous: neither maker advises a tight limit
-# or a thinking budget. Sampling is left to the server (Strata applies each model
-# card's own values to a request that names none).
+# or a thinking budget. Sampling is left to the server.
 MAX_TOKENS = 65536
 # The order in which they run.
 SUITE = ["runner", "cache", "rotate", "cron", "migrator", "leases", "resolver",

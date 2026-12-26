@@ -687,9 +687,9 @@ class LlamaCppIdleManager(CustomLogger):
                         raise HTTPException(
                             status_code=503,
                             detail=(
-                                f"{container} did not become healthy (it exited, "
-                                "may not be checked, or took over "
-                                f"{cfg['boot_timeout']}s); see the proxy log"
+                                f"{container} did not become healthy: it exited, is "
+                                "missing or blocked by the lifecycle policy, or took "
+                                f"over {cfg['boot_timeout']}s; see the proxy log"
                             ),
                         )
                     self._health_confirmed.add(container)
@@ -711,9 +711,9 @@ class LlamaCppIdleManager(CustomLogger):
                         raise HTTPException(
                             status_code=503,
                             detail=(
-                                f"{container} did not become healthy (it exited, "
-                                "may not be checked, or took over "
-                                f"{cfg['boot_timeout']}s); see the proxy log"
+                                f"{container} did not become healthy: it exited, is "
+                                "missing or blocked by the lifecycle policy, or took "
+                                f"over {cfg['boot_timeout']}s; see the proxy log"
                             ),
                         )
                     self._health_confirmed.add(container)
