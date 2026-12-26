@@ -13,9 +13,10 @@ services:
     group_add:
       - "992"   # render GID
       - "44"    # video GID
-    # Radiance needs io_uring and locked memory (upstream's compose file sets both).
+    # Docker's default seccomp profile plus io_uring and the NUMA calls ROCm makes
+    # for host memory; the file is upstream's deploy/compose/seccomp-radiance.json.
     security_opt:
-      - seccomp=unconfined
+      - seccomp=./seccomp-radiance.json
       - no-new-privileges:true
     cap_drop:
       - ALL
@@ -25,8 +26,6 @@ services:
     stop_grace_period: 60s
     networks:
       - llm
-    ports:
-      - "127.0.0.1:8095:8000"   # this machine only, the server has no key
     volumes:
       - /opt/stacks/radiance/models:/models:ro
       - /opt/stacks/radiance/glimmer.yaml:/etc/radiance/radiance.yaml:ro
@@ -43,9 +42,10 @@ services:
     group_add:
       - "992"   # render GID
       - "44"    # video GID
-    # Radiance needs io_uring and locked memory (upstream's compose file sets both).
+    # Docker's default seccomp profile plus io_uring and the NUMA calls ROCm makes
+    # for host memory; the file is upstream's deploy/compose/seccomp-radiance.json.
     security_opt:
-      - seccomp=unconfined
+      - seccomp=./seccomp-radiance.json
       - no-new-privileges:true
     cap_drop:
       - ALL
@@ -55,13 +55,15 @@ services:
     stop_grace_period: 60s
     networks:
       - llm
-    ports:
-      - "127.0.0.1:8097:8000"   # this machine only, the server has no key
     volumes:
       - /opt/stacks/radiance/models:/models:ro
       - /opt/stacks/radiance/qwen4.yaml:/etc/radiance/radiance.yaml:ro
 
-# LiteLLM joins this network; nothing is published to the LAN.
+# LiteLLM and the dashboard's metrics relay join this network. It leads nowhere
+# else: no internet, no LAN, not this machine. So no port can be published.
 networks:
   llm:
     name: radiance_llm
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

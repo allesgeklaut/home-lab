@@ -4,13 +4,23 @@ A third-party AMD inference engine (Apache-2.0), run from the author's prebuilt
 image, pinned by digest (2.13.0). It serves two LiteLLM routes, one container
 each, started and stopped by the idle manager:
 
-| Container | Route | Model | Host port | Settings |
-|---|---|---|---|---|
-| `radiance-glimmer` | `muse-glimmer` | Muse Glimmer 1.5 30B `IQ4R-S` | 127.0.0.1:8095 | `glimmer.yaml` |
-| `radiance-qwen4` | `qwen4-35b` | Qwen4-35B-A3B `IQ4R` | 127.0.0.1:8097 | `qwen4.yaml` |
+| Container | Route | Model | Settings |
+|---|---|---|---|
+| `radiance-glimmer` | `muse-glimmer` | Muse Glimmer 1.5 30B `IQ4R-S` | `glimmer.yaml` |
+| `radiance-qwen4` | `qwen4-35b` | Qwen4-35B-A3B `IQ4R` | `qwen4.yaml` |
 
-LiteLLM reaches them over the `radiance_llm` network. The server has no key, so
-no port is published to the LAN.
+LiteLLM reaches them over the `radiance_llm` network. The server has no key and
+publishes no port. To talk to it by hand, go through LiteLLM.
+
+## What it can reach
+
+`radiance_llm` is internal and its gateway mode is `isolated`, so a Radiance
+container reaches LiteLLM and the dashboard's metrics relay, and nothing else:
+not the internet, the LAN or this machine. It needs none of them: the models are
+downloaded on the host and mounted read-only.
+
+Its system calls are filtered by `seccomp-radiance.json`: Docker's default plus
+io_uring and the NUMA memory calls.
 
 ```sh
 docker compose create        # both containers and the network
@@ -56,7 +66,6 @@ Qwen4's answer quality on Radiance has not been measured.
   `reasoning-effort-map` in the settings translates them.
 * Qwen4 keeps the experts that do not fit on the card in pinned RAM (about 26 GB).
 * Resizable BAR is off on this machine; Radiance warns about it at start.
-* `seccomp` is unconfined because Radiance needs io_uring.
 * The original repository (codeberg.org/StillDeadcode/radiance) stopped being
   publicly readable on 2026-12-25. A copy of the 2.13.0 source is in `source/`
   (not in git, commit `fdf733d9307e`, from github.com/ErikBAndersen/radiance).
