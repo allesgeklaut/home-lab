@@ -69,7 +69,7 @@ tok/s in total and 55 alone; Strata did 65, one request at a time. Draft length
 
 * Glimmer runs 2 requests at once; they share one pool of about 259K tokens.
   4 also loads, but cuts the pool to about 236K.
-* Both models reject some `reasoning_effort` names with an error;
+* All three models reject some `reasoning_effort` names with an error;
   `reasoning-effort-map` in the settings translates them.
 * Qwen4 and Nano keep the experts that do not fit on the card in pinned RAM.
   Nano needs about 48 GiB of memory available to load, so it can fail to start

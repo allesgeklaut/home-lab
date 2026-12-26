@@ -8,7 +8,7 @@ memory:
   gpu-headroom-mib: 96
   host-headroom-mib: 4096
 scheduler:
-  load-timeout: 900s
+  load-timeout: 600s
 models:
   mistral-5-nano:
     model: /models/nemochonk-iq3r-s/nemochonk-nano-iq3r-s-mtp.rad

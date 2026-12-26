@@ -391,7 +391,7 @@ class _IdleManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.health_calls = []
 
-        async def wait_health(url, timeout):
+        async def wait_health(url, timeout, container=None):
             self.health_calls.append(url)
             return True
 
@@ -1096,7 +1096,7 @@ class TestIdleLifecycle(_IdleManagerTestCase):
             self.started.append(container)
             return True
 
-        async def hanging_health(url, timeout):
+        async def hanging_health(url, timeout, container=None):
             health_started.set()
             await asyncio.Event().wait()
 
@@ -1117,7 +1117,7 @@ class TestIdleLifecycle(_IdleManagerTestCase):
 
         calls = []
 
-        async def healthy(url, timeout):
+        async def healthy(url, timeout, container=None):
             calls.append(url)
             return True
 

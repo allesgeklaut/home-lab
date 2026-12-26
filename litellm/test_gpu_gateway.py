@@ -126,6 +126,47 @@ class GatewayClientTests(unittest.TestCase):
             with self.subTest(payload=payload):
                 self.assertTrue(self._is_running_with_response(payload=payload))
 
+    def test_give_up_reason_only_for_proof_or_refusal(self):
+        client = self.client()
+
+        def reason(status, payload=None):
+            response = Mock(status=status, content_length=10)
+            response.json = AsyncMock(return_value=payload)
+            context = AsyncMock()
+            context.__aenter__.return_value = response
+            session = Mock()
+            session.get.return_value = context
+            session_context = AsyncMock()
+            session_context.__aenter__.return_value = session
+            with patch("gpu_containers.aiohttp.ClientSession", return_value=session_context):
+                return asyncio.run(client.give_up_reason("radiance-nano"))
+
+        self.assertIn("policy", reason(403))
+        self.assertIn("exist", reason(404))
+        self.assertIn("exited", reason(200, {"State": {"Running": False}}))
+        for status, payload in ((200, {"State": {"Running": True}}), (200, {}), (200, []), (500, None), (502, None)):
+            self.assertIsNone(reason(status, payload), (status, payload))
+
+    def test_wait_health_gives_up_only_with_a_container_name(self):
+        client = self.client()
+        client.give_up_reason = AsyncMock(return_value="it has exited")
+        session = Mock()
+        session.get.side_effect = OSError("down")
+        session_context = AsyncMock()
+        session_context.__aenter__.return_value = session
+
+        def wait(*args):
+            clock = iter(range(0, 1000, 3))
+            with patch("gpu_containers.aiohttp.ClientSession", return_value=session_context), \
+                    patch("gpu_containers.time.time", lambda: next(clock)), \
+                    patch("gpu_containers.asyncio.sleep", AsyncMock()):
+                return asyncio.run(client.wait_health("http://down/health", 60, *args))
+
+        self.assertFalse(wait())
+        client.give_up_reason.assert_not_awaited()
+        self.assertFalse(wait("radiance-nano"))
+        client.give_up_reason.assert_awaited_once_with("radiance-nano")
+
     def test_is_running_404_still_proves_stopped(self):
         self.assertFalse(self._is_running_with_response(status=404))
 
