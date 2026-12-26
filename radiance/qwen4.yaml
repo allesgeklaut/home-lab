@@ -1,0 +1,23 @@
+# Qwen4-35B-A3B (LiteLLM route qwen4-35b). See README.md.
+# host-pool-mib: the experts that do not fit on the 16 GB card stay in pinned RAM.
+server:
+  host: "0.0.0.0"
+  port: 8000
+memory:
+  gpu-headroom-mib: 96
+scheduler:
+  load-timeout: 600s
+models:
+  qwen4-35b:
+    model: /models/qwen4-35b-iq5r/qwen4-35b-a3b-iq5r-v4-df2-1215.rad
+    kv-cache-dtype: i8
+    max-model-len: 262144
+    max-num-seqs: 4
+    reasoning-effort-map: {medium: high, max: xhigh}   # names the template rejects
+    max-num-batched-tokens: 1024
+    placement: expert_tiered
+    host-pool-mib: 24000
+    ngram-placement: disk
+    prefix-cache-mib: 8192
+    checkpoint-slots: 32
+    vision-tower-placement: ram

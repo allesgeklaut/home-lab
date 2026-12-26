@@ -143,6 +143,7 @@ RSYNC_EXCLUDES=(
     # Large, re-downloadable model weights are not worth NAS space; restore by
     # re-running the documented download (e.g. `hf download`).
     --exclude=ollama/data/ --exclude=llama-cpp/models/ --exclude=comfyui/models/
+    --exclude=radiance/models/
     # Strata: 83.6 GB of GGUF shards (54.8 + 28.8), plus the prepared pack
     # (1.5 GB), the DFlash2 drafter (823 MB) and the conversation spill, which can
     # reach 32 GiB. All of it is re-downloadable/prepared by the stack's own

@@ -133,9 +133,43 @@ class PortainerContainers:
         print(f"[gpu] {container} did not exit within {timeout}s")
         return False
 
-    async def wait_health(self, url: str, boot_timeout: int) -> bool:
-        """Wait until *url* answers 200 twice in a row (server actually up)."""
+    async def give_up_reason(self, container: str) -> str | None:
+        """Why waiting for this container is pointless, or None to keep waiting.
+
+        Only for giving up on a start; it never justifies stopping anything.
+        Errors and unclear replies mean keep waiting.
+        """
+        try:
+            async with aiohttp.ClientSession() as c:
+                async with c.get(
+                    self._api(container, "/json"),
+                    headers=self._headers,
+                    ssl=self._ssl,
+                    timeout=LIFECYCLE_TIMEOUT,
+                    allow_redirects=False,
+                ) as r:
+                    if r.status == 403:
+                        return "the lifecycle policy does not allow it"
+                    if r.status == 404:
+                        return "it does not exist"
+                    if r.status != 200 or (r.content_length or 0) > 1048576:
+                        return None
+                    if (await r.json())["State"]["Running"] is False:
+                        return "it has exited"
+        except Exception:
+            return None
+        return None
+
+    async def wait_health(
+        self, url: str, boot_timeout: int, container: str | None = None
+    ) -> bool:
+        """Wait until *url* answers 200 twice in a row (server actually up).
+
+        With *container*, stop waiting early once the gateway says it cannot
+        become healthy (see give_up_reason).
+        """
         deadline = time.time() + boot_timeout
+        next_check = time.time() + 5
         consecutive_ok = 0
         timeout = aiohttp.ClientTimeout(total=5)
         async with aiohttp.ClientSession(timeout=timeout) as c:
@@ -152,5 +186,11 @@ class PortainerContainers:
                             consecutive_ok = 0
                 except Exception:
                     consecutive_ok = 0
+                if container and not consecutive_ok and time.time() >= next_check:
+                    next_check = time.time() + 5
+                    reason = await self.give_up_reason(container)
+                    if reason:
+                        print(f"[gpu] giving up on {container}: {reason}")
+                        return False
                 await asyncio.sleep(1)
         return False

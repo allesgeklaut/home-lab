@@ -53,37 +53,22 @@ other's requests:
   *through* litellm, so `async_pre_call_hook` cold-starts the requested
   llama.cpp container and a background watcher stops it after `IDLE_TIMEOUT`
   (900 s) without requests. Configured via `MODEL_CONTAINERS`. Despite the
-  name it manages every LLM tenant of the card, including the two Strata ones
-  (`/opt/stacks/strata`, ports 8090 and 8091).
+  name it manages every LLM tenant of the card: llama.cpp and Radiance.
 - **`comfyui-proxy`** (`comfyui_proxy/app.py`) — image traffic never touches
   litellm (Open WebUI speaks ComfyUI's own protocol), so a proxy in front of
   ComfyUI does the same job.
 
-There are two local llama.cpp routes, both from `llama-cpp/compose.yml`:
+There is one local llama.cpp route, from `llama-cpp/compose.yml`:
 
 - `bolt` (`llama-bolt`, port 8085): Nemotron 3.5 Bolt E4B, Unsloth
   UD-Q4_K_XL with its DFlash drafter and Q8_0 vision projector, 64K
   (65536-token) context, q8_0 KV. Small and fast (loads in about 4 s, writes
   about 95 tok/s); the web scout uses it. The route allows
   `chat_template_kwargs`, whose boolean `enable_thinking` toggles thinking.
-- `muse-glimmer` (`llama-glimmer`, port 8086): Muse Glimmer 1.5 30B, Unsloth
-  UD-IQ3_M with its DFlash drafter and vision projector, 128K context. About
-  40 tok/s for prose and 55-60 for code on the RX 9060 XT. The 4-bit build does
-  not fit on the card and reached only 12-16 tok/s.
 
-Strata serves `qwen3.8-flash-next` (`strata`, 8090), `qwen4-35b`
-(`strata-qwen4`, 8091), `qwen4-35b-worker` (`strata-worker`, 8092) and
-`mistral-5-nano-ultra` (`strata-nano`, 8093). The two Qwen4 profiles use
-the same UD-Q4_K_XL weights. All four use the managed-tenant pattern with
-three differences in their `MODEL_CONTAINERS` entries — a
-`?format=prometheus` metrics URL (the bare `/metrics` answers JSON), a
-`metrics_key_env` bearer token (`/metrics` is not anonymous), and a larger
-`boot_timeout` (600 for Flash-Next and the worker, 1800 for Qwen4 main
-and Nano Ultra). Their idle stop depends on that probe: `_idle_container` asks
-the backend before every stop and will not stop on `unknown`, so a recurring
-`[idle-manager] strata backend probe unknown; not stopping` in the proxy log
-means the idle-stop arm is silently dead and the model stays resident. The
-first-boot checks are in [strata/README.md](../strata/README.md).
+`muse-glimmer`, `qwen4-35b` and `mistral-5-nano-ultra` run on Radiance
+(`../radiance/README.md`) and share a switch group, so none is stopped for
+another while busy.
 
 The bolt slot's runtime tuning (context, batch/ubatch, KV and cache-ram) lives
 in the `BOLT_*` block of `llama-cpp/.env` (gitignored, mirrored by
@@ -95,7 +80,7 @@ is heartbeat-only; the in-flight token is released by the streaming iterator's
 `finally` block (or terminal success/failure hooks). The watcher trusts the
 backend's "requests in flight" gauges — llama.cpp's `requests_processing` and
 `requests_deferred`, or vLLM's `num_requests_running` and `num_requests_waiting`
-for Strata — clears stale tokens only after three consecutive authoritative
+— clears stale tokens only after three consecutive authoritative
 idle checks, and treats missing/malformed metrics as unknown (fail-safe: keep
 running). `IDLE_TIMEOUT` remains 900 s. This describes the current guard, not a
 definitive account of historical triggers.
@@ -107,9 +92,10 @@ after the idle window and release of GPU resources.
 
 Each manager stops the other's tenants before starting its own:
 
-- litellm stops `EXTRA_GPU_CONTAINERS` (`comfyui`) before a llama or Strata
-  cold start, and every other managed container in `MODEL_CONTAINERS`.
-- the proxy stops `GPU_CONTAINERS` (`llama-bolt`, `strata`, `strata-worker`, `strata-qwen4`, `strata-nano`) before starting `comfyui`.
+- litellm stops `EXTRA_GPU_CONTAINERS` (`comfyui`) and every other container in `MODEL_CONTAINERS` before a local
+  model's cold start.
+- the proxy stops `GPU_CONTAINERS` (every local model container, see
+  `compose.yml`) before starting `comfyui`.
 
 Both call Portainer through the shared `config/gpu_containers.py` helpers. There is no
 shared lock — with a single user the window for two simultaneous switches is

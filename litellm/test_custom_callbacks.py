@@ -391,7 +391,7 @@ class _IdleManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.health_calls = []
 
-        async def wait_health(url, timeout):
+        async def wait_health(url, timeout, container=None):
             self.health_calls.append(url)
             return True
 
@@ -425,18 +425,24 @@ class _IdleManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class TestStrataProfileSwitch(_IdleManagerTestCase):
-    def test_strata_tenants_share_a_switch_group(self):
+    def test_large_model_servers_share_a_switch_group(self):
         # Exercise the deployed mapping without loading any live env files.
         compose = (ROOT / "compose.yml").read_text()
         raw = next(line.strip().removeprefix("MODEL_CONTAINERS=")
                    for line in compose.splitlines()
                    if line.strip().startswith("MODEL_CONTAINERS="))
+        models = json.loads(raw)
         groups = {cfg["container"]: cfg.get("switch_group")
-                  for cfg in json.loads(raw).values()
-                  if cfg["container"].startswith("strata")}
-        self.assertIn("strata-nano", groups)
-        self.assertIn("strata-worker", groups)
-        self.assertEqual(set(groups.values()), {"strata"})
+                  for cfg in models.values()
+                  if cfg["container"].startswith(("strata", "radiance"))}
+        # none of them may be stopped for another one while it is generating
+        for container in ("radiance-nano", "radiance-glimmer", "radiance-qwen4"):
+            self.assertIn(container, groups)
+        self.assertEqual(set(groups.values()), {"llm"})
+        # Qwen4 is one Radiance server; the separate worker route is gone.
+        qwen = models["qwen4-35b"]
+        self.assertEqual(qwen["container"], "radiance-qwen4")
+        self.assertNotIn("qwen4-35b-worker", models)
 
     async def test_switch_waits_for_peer_to_be_idle(self):
         interactive = self.mgr.models["test-model"]
@@ -1090,7 +1096,7 @@ class TestIdleLifecycle(_IdleManagerTestCase):
             self.started.append(container)
             return True
 
-        async def hanging_health(url, timeout):
+        async def hanging_health(url, timeout, container=None):
             health_started.set()
             await asyncio.Event().wait()
 
@@ -1111,7 +1117,7 @@ class TestIdleLifecycle(_IdleManagerTestCase):
 
         calls = []
 
-        async def healthy(url, timeout):
+        async def healthy(url, timeout, container=None):
             calls.append(url)
             return True
 

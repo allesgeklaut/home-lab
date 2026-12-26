@@ -144,7 +144,7 @@ async def _ensure_running(app: web.Application) -> bool:
         if not await pc.start(COMFYUI_CONTAINER):
             log.error("failed to start %s via Portainer API", COMFYUI_CONTAINER)
             return False
-        if not await pc.wait_health(HEALTH_URL, BOOT_TIMEOUT):
+        if not await pc.wait_health(HEALTH_URL, BOOT_TIMEOUT, COMFYUI_CONTAINER):
             log.error(
                 "%s did not become healthy within %ss", COMFYUI_CONTAINER, BOOT_TIMEOUT
             )

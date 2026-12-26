@@ -155,7 +155,7 @@ test("manual switching with the configured options reaches only primary agents",
 
 test("tier workers keep concrete pinned models", async () => {
   const expected = {
-    "tier-0.md": "llama-cpp/qwen4-35b-worker#xhigh",
+    "tier-0.md": "llama-cpp/qwen4-35b#xhigh",
     "tier-1.md": "openai/gpt-6.2-sol#low",
     "tier-2.md": "openai/gpt-6.1-terra#high",
     "tier-3.md": "openai/gpt-6.2-sol#medium",

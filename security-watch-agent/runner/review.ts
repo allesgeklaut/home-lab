@@ -24,7 +24,12 @@ export class Channel {
   }
 }
 
-export function reviewPlugin(channel: Pick<Channel, "call">, deadline: number): Plugin.Plugin {
+// Web searches each agent may make in one run; further calls fail.
+export const SEARCH_BUDGET: Record<string, number> = { "security-news": 16, "security-watch": 42 };
+
+export function reviewPlugin(
+  channel: Pick<Channel, "call">, deadline: number, used = new Map<string, number>(),
+): Plugin.Plugin {
   return {
     id: "security-watch-review",
     async setup(ctx) {
@@ -44,6 +49,15 @@ export function reviewPlugin(channel: Pick<Channel, "call">, deadline: number): 
         if (event.tool === "webfetch") {
           const input = event.input as { url: string };
           input.url = new URL(input.url).href;
+        }
+      });
+      await ctx.tool.hook("execute.before", event => {
+        if (event.tool === "websearch" && event.agent in SEARCH_BUDGET) {
+          const n = (used.get(event.sessionID) ?? 0) + 1;
+          used.set(event.sessionID, n);
+          if (n > SEARCH_BUDGET[event.agent]) {
+            throw Error(`Search budget used up (${SEARCH_BUDGET[event.agent]}). Save what you have; disclose what is left.`);
+          }
         }
       });
       await ctx.tool.hook("execute.after", async event => {

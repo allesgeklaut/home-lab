@@ -327,6 +327,27 @@ def test_started_without_success_is_attempted_not_successful(tmp_path, capsys) -
     assert payload["evidence_entries"] == 1
 
 
+def test_search_refused_by_the_budget_is_not_an_attempt(tmp_path, capsys) -> None:
+    events = [
+        *_search("call-1", "Acme Web App advisory", [("Web App advisory", URL1)]),
+        _started("call-2"),
+        _called("call-2", "Acme API advisory"),
+        {
+            "type": "session.tool.failed",
+            "data": {
+                "id": "call-2",
+                "error": {"type": "unknown", "message": "Search budget used up (42). Save what you have."},
+            },
+        },
+    ]
+
+    code, payload, _ = _run(tmp_path, capsys, agent_payload(sources=[URL1]), events=events)
+
+    assert code == 0
+    assert payload["searches_attempted"] == 1
+    assert payload["searches_successful"] == 1
+
+
 def test_report_citing_missing_evidence_is_rejected(tmp_path, capsys) -> None:
     events = _search("call-1", "Acme Web App advisory", [("Web App advisory", URL1)])
     report = agent_payload(sources=[URL1, URL2])

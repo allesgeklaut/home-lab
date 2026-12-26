@@ -681,12 +681,15 @@ class LlamaCppIdleManager(CustomLogger):
                             status_code=503,
                             detail=f"Failed to start {container} via Portainer API",
                         )
-                    if not await self.portainer.wait_health(cfg["health"], cfg["boot_timeout"]):
+                    if not await self.portainer.wait_health(
+                        cfg["health"], cfg["boot_timeout"], container
+                    ):
                         raise HTTPException(
                             status_code=503,
                             detail=(
-                                f"{container} did not become healthy within "
-                                f"{cfg['boot_timeout']}s"
+                                f"{container} did not become healthy: it exited, is "
+                                "missing or blocked by the lifecycle policy, or took "
+                                f"over {cfg['boot_timeout']}s; see the proxy log"
                             ),
                         )
                     self._health_confirmed.add(container)
@@ -703,13 +706,14 @@ class LlamaCppIdleManager(CustomLogger):
                         "waiting"
                     )
                     if not await self.portainer.wait_health(
-                        cfg["health"], cfg["boot_timeout"]
+                        cfg["health"], cfg["boot_timeout"], container
                     ):
                         raise HTTPException(
                             status_code=503,
                             detail=(
-                                f"{container} is running but did not become "
-                                f"healthy within {cfg['boot_timeout']}s"
+                                f"{container} did not become healthy: it exited, is "
+                                "missing or blocked by the lifecycle policy, or took "
+                                f"over {cfg['boot_timeout']}s; see the proxy log"
                             ),
                         )
                     self._health_confirmed.add(container)

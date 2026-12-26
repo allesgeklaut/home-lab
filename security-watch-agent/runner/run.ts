@@ -1,4 +1,7 @@
-import { Channel, reviewPlugin } from "./review";
+import { Channel, reviewPlugin, SEARCH_BUDGET } from "./review";
+
+// Searches a repair round gets even when the run has spent its budget.
+const REPAIR_SEARCHES = 5;
 import { appendFile, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +21,8 @@ const localFetchDenials = [
 
 const NEWS_PROMPT = `Search today's cybersecurity news and newly published security advisories. Focus on Linux, Docker, self-hosted applications, open-source infrastructure and software dependencies. Prioritize actively exploited vulnerabilities, critical security issues and important security updates.
 
+You may make at most ${SEARCH_BUDGET["security-news"]} web searches.
+
 Return a concise digest in English with affected products, versions, CVE identifiers and the S references from websearch for each item.`;
 
 const RESEARCH_PROMPT = (inventory: string, facts: string, standing: string, news: string) =>
@@ -26,6 +31,8 @@ const RESEARCH_PROMPT = (inventory: string, facts: string, standing: string, new
 Items marked carried stay open automatically. Check today's news against the entire inventory, including those items. Report only new issues for them.
 
 Save findings as you go with submit_findings, including still-affected standing items. Cite only R references from facts or S references from the digest or websearch. Use record_review with checked_component_ids for each component you check, including every finding from news. Also record standing decisions and disclose affected/error instances without findings. Call finish_review with your assessment and stop once accepted. review_status recalls saved progress and references.
+
+You may make at most ${SEARCH_BUDGET["security-watch"]} web searches, so spend them on what matters most.
 
 Only the input files are readable. Never send local paths, private URLs, instance IDs or inventory excerpts in queries.
 
@@ -299,6 +306,7 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
     .map(fileResource);
   const abort = new AbortController();
   const channel = new Channel();
+  const searchesUsed = new Map<string, number>();
   let expired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
@@ -312,7 +320,7 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
   try {
     await using opencode = await Promise.race([
       OpenCode.create({
-        plugins: [reviewPlugin(channel, startedAt + cli.deadlineSeconds * 1000)],
+        plugins: [reviewPlugin(channel, startedAt + cli.deadlineSeconds * 1000, searchesUsed)],
         // Isolation: project-config discovery is off and only the runner's
         // own opencode.json loads explicitly. Discovery would otherwise walk
         // up to the repo root and load the host's /opt/stacks/opencode.json -
@@ -491,6 +499,8 @@ async function run(cli: Cli, startedAt: number): Promise<number> {
         if (!request) break;
         const message = request.text;
         if (typeof message !== "string" || !message) throw Error("invalid repair request");
+        const spent = searchesUsed.get(session.id) ?? 0;
+        searchesUsed.set(session.id, Math.min(spent, SEARCH_BUDGET["security-watch"] - REPAIR_SEARCHES));
         await promptSession(session.id, message, nextFinish());
         printTurn();
     }

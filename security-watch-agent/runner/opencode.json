@@ -13,39 +13,10 @@
         "apiKey": "{file:/opt/secrets/litellm.key}"
       },
       "models": {
-        "qwen3.8-flash-next-compactor": {
-          "modelID": "qwen3.8-flash-next",
-          "name": "qwen3.8-flash-next-compactor",
-          "limit": {
-            "context": 196608,
-            "input": 180224,
-            "output": 16384
-          },
-          "modalities": {
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "settings": {
-            "reasoningEffort": "off"
-          },
-          "variants": [
-            {
-              "id": "none",
-              "settings": {
-                "reasoningEffort": "none"
-              }
-            }
-          ]
-        },
         "qwen4-35b": {
           "name": "qwen4-35b",
           "limit": {
             "context": 262144,
-            "input": 253952,
             "output": 8192
           },
           "modalities": {
@@ -86,13 +57,22 @@
             }
           ]
         },
-        "qwen4-35b-compactor": {
-          "modelID": "qwen4-35b",
-          "name": "qwen4-35b-compactor",
+        "mistral-5-nano-ultra": {
+          "name": "mistral-5-nano-ultra",
+          "limit": { "context": 262144, "output": 65536 },
+          "modalities": { "input": ["text"], "output": ["text"] },
+          "settings": { "reasoningEffort": "high" },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "max", "settings": { "reasoningEffort": "max" } }
+          ]
+        },
+        "muse-glimmer": {
+          "name": "muse-glimmer",
           "limit": {
-            "context": 262144,
-            "input": 229376,
-            "output": 32768
+            "context": 258048,
+            "output": 65536
           },
           "modalities": {
             "input": [
@@ -103,41 +83,13 @@
             ]
           },
           "settings": {
-            "reasoningEffort": "off"
+            "reasoningEffort": "high"
           },
           "variants": [
             {
               "id": "none",
               "settings": {
                 "reasoningEffort": "off"
-              }
-            }
-          ]
-        },
-        "qwen3.8-flash-next": {
-          "name": "qwen3.8-flash-next",
-          "limit": {
-            "context": 196608,
-            "input": 188416,
-            "output": 8192
-          },
-          "modalities": {
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "settings": {
-            "reasoningEffort": "medium"
-          },
-          "variants": [
-            {
-              "id": "none",
-              "settings": {
-                "reasoningEffort": "none"
               }
             },
             {
@@ -147,9 +99,9 @@
               }
             },
             {
-              "id": "medium",
+              "id": "high",
               "settings": {
-                "reasoningEffort": "medium"
+                "reasoningEffort": "high"
               }
             },
             {
@@ -164,13 +116,10 @@
     }
   },
   "agents": {
-    "compaction": {
-      "model": "llama-cpp/qwen4-35b-compactor#none"
-    },
     "security-news": {
       "description": "Research today's public cybersecurity news and advisories.",
       "mode": "primary",
-      "model": "llama-cpp/qwen4-35b#xhigh",
+      "model": "llama-cpp/mistral-5-nano-ultra#high",
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
         { "action": "websearch", "resource": "*", "effect": "allow" }
@@ -180,7 +129,7 @@
     "security-watch": {
       "description": "Daily security review over the full instance inventory with deterministic advisory receipts. Search the web and submit structured research for the local report assembler.",
       "mode": "primary",
-      "model": "llama-cpp/qwen4-35b#xhigh",
+      "model": "llama-cpp/mistral-5-nano-ultra#max",
       "permissions": [
         {
           "action": "*",
@@ -213,7 +162,7 @@
           "effect": "allow"
         }
       ],
-      "steps": 60
+      "steps": 100
     }
   }
 }

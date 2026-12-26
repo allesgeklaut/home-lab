@@ -87,11 +87,11 @@ BACKUP_LATEST=${BACKUP_LATEST:-/mnt/nas-backup/popos/latest}
 # /proc/mounts (nfs/nfs4/cifs/smb3/sshfs).
 NAS_MOUNTS=${NAS_MOUNTS:-}
 # Containers that are stopped *intentionally*: idle-managed GPU tenants
-# (llama.cpp slots, both Strata tenants, comfyui), power-monitor (unused;
+# (llama.cpp and Radiance model servers, comfyui), power-monitor (unused;
 # kept stopped pending security hardening) and chatgpt-images (unused image-API
 # shim; stopped 2026-11-30, kept in the stack for a possible future re-add).
 # Space-separated; the word-splitting in the loops below is deliberate.
-ALLOW_STOPPED=${ALLOW_STOPPED:-"llama-bolt llama-glimmer comfyui strata strata-worker strata-qwen4 strata-nano power-monitor chatgpt-images"}
+ALLOW_STOPPED=${ALLOW_STOPPED:-"llama-bolt radiance-glimmer radiance-qwen4 radiance-nano comfyui power-monitor chatgpt-images"}
 
 NTFY_HOST=${NTFY_HOST:-http://localhost:10000}
 NTFY_TOPIC=${NTFY_TOPIC:-backup-popos}                # same topic as backup.sh
