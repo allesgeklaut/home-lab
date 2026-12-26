@@ -66,18 +66,18 @@ There are two local llama.cpp routes, both from `llama-cpp/compose.yml`:
   (65536-token) context, q8_0 KV. Small and fast (loads in about 4 s, writes
   about 95 tok/s); the web scout uses it. The route allows
   `chat_template_kwargs`, whose boolean `enable_thinking` toggles thinking.
-- `muse-glimmer` (`llama-glimmer`, port 8086): Muse Glimmer 1.5 30B, Unsloth
+- `llama-glimmer` (port 8086, no longer routed): Muse Glimmer 1.5 30B, Unsloth
   UD-IQ3_M with its DFlash drafter and vision projector, 128K context. About
   40 tok/s for prose and 55-60 for code on the RX 9060 XT. The 4-bit build does
   not fit on the card and reached only 12-16 tok/s.
 
-`muse-glimmer` and `qwen4-35b` now run on Radiance (`../radiance/README.md`);
-the llama.cpp Glimmer and Strata Qwen4 containers stay as the way back.
+`muse-glimmer` and `qwen4-35b` run on Radiance (`../radiance/README.md`); the
+llama.cpp Glimmer and Strata Qwen4 containers stay as the way back.
 
-Strata serves `qwen3.8-flash-next` (`strata`, 8090), `qwen4-35b`
-(`strata-qwen4`, 8091), `qwen4-35b-worker` (`strata-worker`, 8092) and
-`mistral-5-nano-ultra` (`strata-nano`, 8093). The two Qwen4 profiles use
-the same UD-Q4_K_XL weights. All four use the managed-tenant pattern with
+Strata serves `qwen3.8-flash-next` (`strata`, 8090) and `mistral-5-nano-ultra`
+(`strata-nano`, 8093). They share a switch group with the Radiance servers, so
+none is stopped for another while busy. The Strata tenants use the
+managed-tenant pattern with
 three differences in their `MODEL_CONTAINERS` entries — a
 `?format=prometheus` metrics URL (the bare `/metrics` answers JSON), a
 `metrics_key_env` bearer token (`/metrics` is not anonymous), and a larger
@@ -110,9 +110,11 @@ after the idle window and release of GPU resources.
 
 Each manager stops the other's tenants before starting its own:
 
-- litellm stops `EXTRA_GPU_CONTAINERS` (`comfyui`) before a llama or Strata
-  cold start, and every other managed container in `MODEL_CONTAINERS`.
-- the proxy stops `GPU_CONTAINERS` (`llama-bolt`, `strata`, `strata-worker`, `strata-qwen4`, `strata-nano`) before starting `comfyui`.
+- litellm stops `EXTRA_GPU_CONTAINERS` (`comfyui` and the unrouted model
+  containers) and every other container in `MODEL_CONTAINERS` before a local
+  model's cold start.
+- the proxy stops `GPU_CONTAINERS` (every local model container, see
+  `compose.yml`) before starting `comfyui`.
 
 Both call Portainer through the shared `config/gpu_containers.py` helpers. There is no
 shared lock — with a single user the window for two simultaneous switches is

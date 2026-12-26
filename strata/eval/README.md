@@ -2,7 +2,7 @@
 
 Both models work as OpenCode agents on the same ten tasks. Hidden tests score
 the result. `--agent vibe` uses Mistral Vibe instead of
-OpenCode, with `vibe.toml`. Muse Glimmer 1.5 (`glimmer`, on llama.cpp) can be
+OpenCode, with `vibe.toml`. Muse Glimmer 1.5 (`glimmer`, on Radiance) can be
 run as a third model.
 
 | Task | What the agent does |
@@ -37,7 +37,7 @@ Taken from the makers' model cards, not tuned on these tasks.
   `xhigh`).
 - **Sampling:** OpenCode sends none, so Strata applies the card's own values
   (Qwen 1.0 / top_p 0.95 / top_k 20; Nano 1.0 / top_p 1.0 / min_p 0.005).
-  For Glimmer, llama.cpp's settings apply.
+  For Glimmer, its server's settings apply.
 - **Earlier reasoning** is sent back with later steps.
 - **Output:** up to 64k tokens per reply, no thinking budget.
 

@@ -273,9 +273,10 @@ at shell startup.
 
 ## llama.cpp
 
-LiteLLM starts both containers on demand: the `bolt` route serves Nemotron 3.5
-Bolt on port 8085 (small and fast; the web scout uses it), and `muse-glimmer`
-serves Muse Glimmer 1.5 30B on port 8086. Copy `llama-cpp/.env.example` to
+LiteLLM starts the `bolt` container on demand: Nemotron 3.5 Bolt on port 8085
+(small and fast; the web scout uses it). `llama-glimmer` (Muse Glimmer 1.5 30B,
+port 8086) is kept but not routed: `muse-glimmer` and `qwen4-35b` run on
+[Radiance](radiance/README.md). Copy `llama-cpp/.env.example` to
 `llama-cpp/.env` for a new installation and set LLAMA_HOST_IP to the LAN address
 used by LiteLLM. The weights go in `llama-cpp/models/nemotron-bolt/` and
 `llama-cpp/models/muse-glimmer/`; the file names are in `.env.example` and

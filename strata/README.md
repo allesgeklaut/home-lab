@@ -22,10 +22,11 @@ client → litellm :4000 → (start strata, wait health) → strata :8090 → en
                         ↑ stops it again after 900 s without requests
 ```
 
-`strata-qwen4` (8091), `strata-worker` (8092) and `strata-nano` (8093) use the same path. The
-four entries share `switch_group: strata` in LiteLLM's `MODEL_CONTAINERS`.
-When another Strata tenant has active requests or its idle status is
-unknown, LiteLLM returns HTTP 503. Retry after the tenant becomes idle.
+`strata-nano` (8093) uses the same path; `strata-qwen4` (8091) and `strata-worker`
+(8092) are no longer routed. In LiteLLM's `MODEL_CONTAINERS`, `strata`,
+`strata-nano` and the two Radiance servers share `switch_group: llm`. While one of
+them has active requests or its idle status is unknown, a request for another
+returns HTTP 503. Retry after it becomes idle.
 
 Wiring, all in `litellm/`:
 
@@ -65,14 +66,11 @@ are a side benefit. Gotcha: the `KV=` env knob is NOT enough on this
 profile — the launcher silently re-derives k8v4 at PARALLEL=4 over it;
 only the STRATA_SET override wins.
 Cutting the window to 64K was tried and rejected: ~3 tok/s solo, nothing
-on aggregate. The original `strata` route keeps the QFN interactive profile;
-Deep Research and security-watch run on the Qwen4 tenant instead
-(switched 2026-12-10 — their runners' model line, `#xhigh` effort). All
-four Strata tenants share the `strata` switch group, so a request to
-another tenant gets a retryable 503 while any peer is still busy:
-create the worker with `docker compose create strata-worker` and
-let LiteLLM start it on demand. Dashboard
-deployments use `STRATA_WORKER_URL` to display the worker's metrics.
+on aggregate. The original `strata` route keeps the QFN interactive profile.
+Deep Research uses the `qwen4-35b` route and security-watch `muse-glimmer`, both
+on Radiance. Create the worker with `docker compose create strata-worker`; it
+has no LiteLLM route. Dashboard deployments use `STRATA_WORKER_URL` to display
+its metrics.
 
 The last two are the ones a rebuild forgets: the lifecycle gateway enforces its
 own container allowlist, so a correct `MODEL_CONTAINERS` entry still 403s until
@@ -483,9 +481,9 @@ Remove the Qwen4 tenant:
 
 ```sh
 cd /opt/stacks/strata && docker compose stop strata-qwen4 && docker compose rm -f strata-qwen4
-# then drop: the qwen4-35b entry in litellm/config/config.yaml, its
-# MODEL_CONTAINERS entry, STRATA_QWEN4_API_BASE, strata-qwen4 from
-# GPU_CONTAINERS (comfyui-proxy), strata-qwen4 from
+# the qwen4-35b route now belongs to Radiance: leave it and its
+# MODEL_CONTAINERS entry alone. Drop STRATA_QWEN4_API_BASE, strata-qwen4 from
+# EXTRA_GPU_CONTAINERS (litellm) and GPU_CONTAINERS (comfyui-proxy), strata-qwen4 from
 # scripts/server-health.sh ALLOW_STOPPED, `strata-qwen4` from the lifecycle
 # policy's gpu_containers, and .env-qwen4; restart litellm. The build's
 # files (GGUF parts, prepared trunk, expert profile, mtp-rt, picture

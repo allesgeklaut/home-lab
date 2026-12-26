@@ -135,10 +135,6 @@ model_list:
       allowed_openai_params:
         - reasoning_effort
 
-  # Dedicated tier-0 worker route. The worker serves UD-Q4_K_XL (same build
-  # as the main tenant). The client-facing alias selects the container
-  # (strata-worker, its own preset and serving profile) before forwarding.
-  # ------------------------------------------------------------------------
   # OpenCode Go subscription models (https://opencode.ai/docs/go/).
   # Key: OPENCODE_GO_API_KEY in /opt/secrets/litellm.env.
   # The Go gateway requires x-opencode-session on every request; the

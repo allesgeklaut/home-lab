@@ -299,6 +299,11 @@ def next_time(clock):
 
 def run(args):
     global LITELLM_URL, KEY_FILE
+    # proxy.py only takes host:port and speaks plain HTTP on the usual path
+    if args.upstream:
+        url = urlsplit(args.upstream)
+        if (url.scheme, url.path, url.query) != ("http", "/v1/chat/completions", "") or not url.netloc:
+            raise SystemExit("--upstream must be http://host:port/v1/chat/completions")
     out = Path(args.out or HERE / "results" / time.strftime("%Y%m%dT%H%M%S")).resolve()
     out.mkdir(parents=True, exist_ok=True)
     if args.upstream:  # another server: it must never get LiteLLM's key
@@ -308,6 +313,8 @@ def run(args):
     rows = load_results(out)
     if any(r.get("agent", "opencode") != args.agent for r in rows):
         raise SystemExit(f"{out} holds another agent's results; give a new --out")
+    if any(r.get("upstream") != args.upstream for r in rows):
+        raise SystemExit(f"{out} holds another server's results; give a new --out")
     done = {(r["model"], r["id"]) for r in rows if "error" not in r}
     names = [n for n in SUITE if not args.only or n in args.only]
     deadline = next_time(args.until)
@@ -331,7 +338,7 @@ def run(args):
                                         out / model / name, limit, socket)
                 except Exception as error:  # record it and carry on
                     result = {"error": f"{type(error).__name__}: {error}", "solved": False}
-                record = {"agent": args.agent, "model": model, "id": name,
+                record = {"agent": args.agent, "upstream": args.upstream, "model": model, "id": name,
                           "effort": EFFORT[model],
                           "limit": limit, **result}
                 with open(out / "results.jsonl", "a") as handle:

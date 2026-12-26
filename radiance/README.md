@@ -17,6 +17,17 @@ docker compose create        # both containers and the network
 docker start radiance-qwen4  # by hand; normally LiteLLM does this
 ```
 
+On a rebuild, in this order:
+
+1. Download the models (below) and run `docker compose create` here. This makes
+   `radiance_llm`, which `litellm/compose.yml` needs: LiteLLM does not start
+   without it.
+2. Add `radiance-glimmer` and `radiance-qwen4` to `gpu_containers` in
+   `/opt/secrets/lifecycle-policy.json` (see
+   `portainer/lifecycle/policy.example.json`) and restart `lifecycle-gateway`.
+   Without this LiteLLM cannot stop them, and local models answer 503.
+3. Start LiteLLM.
+
 ## Models
 
 In `models/` (not in git), downloaded with `hf download <repo> <file> --local-dir models/<folder>`:
@@ -52,8 +63,27 @@ Qwen4's answer quality on Radiance has not been measured.
 
 ## Going back
 
-In `litellm/config/config.yaml`, point the route at its old server:
-`LLAMA_GLIMMER_API_BASE` (llama.cpp), or model `openai/qwen4-35b-a3b` with
-`STRATA_QWEN4_API_BASE` and `api_key: os.environ/API_KEY`. Give the route's
-entry in `MODEL_CONTAINERS` (`litellm/compose.yml`) the old container and
-health URL again. Both old containers are kept.
+Both old containers are kept. Restore the route and its **whole** old entry in
+`MODEL_CONTAINERS` (`litellm/compose.yml`), then recreate LiteLLM.
+
+`muse-glimmer` on llama.cpp: set `api_base: os.environ/LLAMA_GLIMMER_API_BASE`
+in `litellm/config/config.yaml`, and the entry to
+
+```json
+"muse-glimmer":{"container":"llama-glimmer","health":"http://${LAN_IP}:8086/health","boot_timeout":180}
+```
+
+That server has 128K context, so also set `muse-glimmer` back to 131072 in
+`opencode.json`, and in `security-watch-agent/runner/opencode.json` lower its
+`context` to 131072 and `input` to what leaves room for the output limit.
+
+`qwen4-35b` on Strata: set model `openai/qwen4-35b-a3b`,
+`api_base: os.environ/STRATA_QWEN4_API_BASE` and `api_key: os.environ/API_KEY`,
+and the entry to
+
+```json
+"qwen4-35b":{"container":"strata-qwen4","health":"http://${LAN_IP}:8091/health","metrics":"http://${LAN_IP}:8091/metrics?format=prometheus","metrics_key_env":"API_KEY","boot_timeout":1800,"aliases":["qwen4-35b-a3b"],"switch_group":"llm"}
+```
+
+Then take that container out of `EXTRA_GPU_CONTAINERS`, which stops its members
+without asking whether they are busy.

@@ -425,7 +425,7 @@ class _IdleManagerTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class TestStrataProfileSwitch(_IdleManagerTestCase):
-    def test_strata_tenants_share_a_switch_group(self):
+    def test_large_model_servers_share_a_switch_group(self):
         # Exercise the deployed mapping without loading any live env files.
         compose = (ROOT / "compose.yml").read_text()
         raw = next(line.strip().removeprefix("MODEL_CONTAINERS=")
@@ -434,10 +434,11 @@ class TestStrataProfileSwitch(_IdleManagerTestCase):
         models = json.loads(raw)
         groups = {cfg["container"]: cfg.get("switch_group")
                   for cfg in models.values()
-                  if cfg["container"].startswith("strata")}
-        self.assertIn("strata", groups)
-        self.assertIn("strata-nano", groups)
-        self.assertEqual(set(groups.values()), {"strata"})
+                  if cfg["container"].startswith(("strata", "radiance"))}
+        # none of them may be stopped for another one while it is generating
+        for container in ("strata", "strata-nano", "radiance-glimmer", "radiance-qwen4"):
+            self.assertIn(container, groups)
+        self.assertEqual(set(groups.values()), {"llm"})
         # Qwen4 is one Radiance server; the separate worker route is gone.
         qwen = models["qwen4-35b"]
         self.assertEqual(qwen["container"], "radiance-qwen4")
