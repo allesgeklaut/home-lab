@@ -53,8 +53,7 @@ other's requests:
   *through* litellm, so `async_pre_call_hook` cold-starts the requested
   llama.cpp container and a background watcher stops it after `IDLE_TIMEOUT`
   (900 s) without requests. Configured via `MODEL_CONTAINERS`. Despite the
-  name it manages every LLM tenant of the card, including the two Strata ones
-  (`/opt/stacks/strata`, ports 8090 and 8091).
+  name it manages every LLM tenant of the card: llama.cpp, Radiance and Strata.
 - **`comfyui-proxy`** (`comfyui_proxy/app.py`) — image traffic never touches
   litellm (Open WebUI speaks ComfyUI's own protocol), so a proxy in front of
   ComfyUI does the same job.
@@ -72,21 +71,18 @@ There are two local llama.cpp routes, both from `llama-cpp/compose.yml`:
   not fit on the card and reached only 12-16 tok/s.
 
 `muse-glimmer` and `qwen4-35b` run on Radiance (`../radiance/README.md`); the
-llama.cpp Glimmer and Strata Qwen4 containers stay as the way back.
+llama.cpp Glimmer container stays as the way back for `muse-glimmer`.
 
-Strata serves `qwen3.8-flash-next` (`strata`, 8090) and `mistral-5-nano-ultra`
-(`strata-nano`, 8093). They share a switch group with the Radiance servers, so
-none is stopped for another while busy. The Strata tenants use the
-managed-tenant pattern with
-three differences in their `MODEL_CONTAINERS` entries — a
+Strata serves `mistral-5-nano-ultra` (`strata-nano`, 8093). It shares a switch
+group with the Radiance servers, so none is stopped for another while busy. Its
+`MODEL_CONTAINERS` entry differs from the others in three ways: a
 `?format=prometheus` metrics URL (the bare `/metrics` answers JSON), a
 `metrics_key_env` bearer token (`/metrics` is not anonymous), and a larger
-`boot_timeout` (600 for Flash-Next and the worker, 1800 for Qwen4 main
-and Nano Ultra). Their idle stop depends on that probe: `_idle_container` asks
-the backend before every stop and will not stop on `unknown`, so a recurring
-`[idle-manager] strata backend probe unknown; not stopping` in the proxy log
-means the idle-stop arm is silently dead and the model stays resident. The
-first-boot checks are in [strata/README.md](../strata/README.md).
+`boot_timeout` (1800, for the first download). Its idle stop depends on that
+probe: `_idle_container` asks the backend before every stop and will not stop on
+`unknown`, so a recurring `[idle-manager] strata-nano backend probe unknown; not
+stopping` in the proxy log means the idle-stop arm is silently dead and the model
+stays resident. See [strata/README.md](../strata/README.md).
 
 The bolt slot's runtime tuning (context, batch/ubatch, KV and cache-ram) lives
 in the `BOLT_*` block of `llama-cpp/.env` (gitignored, mirrored by

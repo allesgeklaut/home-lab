@@ -72,27 +72,24 @@ Qwen4's answer quality on Radiance has not been measured.
 
 ## Going back
 
-Both old containers are kept. Restore the route and its **whole** old entry in
-`MODEL_CONTAINERS` (`litellm/compose.yml`), then recreate LiteLLM.
+Only `muse-glimmer` has an old server left (`llama-glimmer`). Stop
+`radiance-glimmer` first (`docker stop radiance-glimmer`): once its entry is
+gone, LiteLLM no longer stops it. Then restore the route and its **whole** old
+entry in `MODEL_CONTAINERS` (`litellm/compose.yml`), and recreate LiteLLM.
+
+`qwen4-35b` has no old server any more: Strata's Qwen4 was removed on
+2026-12-26.
 
 `muse-glimmer` on llama.cpp: set `api_base: os.environ/LLAMA_GLIMMER_API_BASE`
 in `litellm/config/config.yaml`, and the entry to
 
 ```json
-"muse-glimmer":{"container":"llama-glimmer","health":"http://${LAN_IP}:8086/health","boot_timeout":180}
+"muse-glimmer":{"container":"llama-glimmer","health":"http://${LAN_IP}:8086/health","boot_timeout":180,"switch_group":"llm"}
 ```
 
 That server has 128K context, so also set `muse-glimmer` back to 131072 in
 `opencode.json`, and in `security-watch-agent/runner/opencode.json` lower its
 `context` to 131072 and `input` to what leaves room for the output limit.
 
-`qwen4-35b` on Strata: set model `openai/qwen4-35b-a3b`,
-`api_base: os.environ/STRATA_QWEN4_API_BASE` and `api_key: os.environ/API_KEY`,
-and the entry to
-
-```json
-"qwen4-35b":{"container":"strata-qwen4","health":"http://${LAN_IP}:8091/health","metrics":"http://${LAN_IP}:8091/metrics?format=prometheus","metrics_key_env":"API_KEY","boot_timeout":1800,"aliases":["qwen4-35b-a3b"],"switch_group":"llm"}
-```
-
-Then take that container out of `EXTRA_GPU_CONTAINERS`, which stops its members
+Then take `llama-glimmer` out of `EXTRA_GPU_CONTAINERS`, which stops its members
 without asking whether they are busy.

@@ -13,34 +13,6 @@
         "apiKey": "{file:/opt/secrets/litellm.key}"
       },
       "models": {
-        "qwen3.8-flash-next-compactor": {
-          "modelID": "qwen3.8-flash-next",
-          "name": "qwen3.8-flash-next-compactor",
-          "limit": {
-            "context": 196608,
-            "input": 180224,
-            "output": 16384
-          },
-          "modalities": {
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "settings": {
-            "reasoningEffort": "off"
-          },
-          "variants": [
-            {
-              "id": "none",
-              "settings": {
-                "reasoningEffort": "none"
-              }
-            }
-          ]
-        },
         "qwen4-35b": {
           "name": "qwen4-35b",
           "limit": {
@@ -86,39 +58,11 @@
             }
           ]
         },
-        "qwen4-35b-compactor": {
-          "modelID": "qwen4-35b",
-          "name": "qwen4-35b-compactor",
-          "limit": {
-            "context": 262144,
-            "input": 229376,
-            "output": 32768
-          },
-          "modalities": {
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "settings": {
-            "reasoningEffort": "off"
-          },
-          "variants": [
-            {
-              "id": "none",
-              "settings": {
-                "reasoningEffort": "off"
-              }
-            }
-          ]
-        },
         "muse-glimmer": {
           "name": "muse-glimmer",
           "limit": {
-            "context": 262144,
-            "input": 229376,
+            "context": 258048,
+            "input": 225280,
             "output": 65536
           },
           "modalities": {
@@ -158,88 +102,11 @@
               }
             }
           ]
-        },
-        "muse-glimmer-compactor": {
-          "modelID": "muse-glimmer",
-          "name": "muse-glimmer-compactor",
-          "limit": {
-            "context": 262144,
-            "input": 229376,
-            "output": 32768
-          },
-          "modalities": {
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "settings": {
-            "reasoningEffort": "off"
-          },
-          "variants": [
-            {
-              "id": "none",
-              "settings": {
-                "reasoningEffort": "off"
-              }
-            }
-          ]
-        },
-        "qwen3.8-flash-next": {
-          "name": "qwen3.8-flash-next",
-          "limit": {
-            "context": 196608,
-            "input": 188416,
-            "output": 8192
-          },
-          "modalities": {
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "settings": {
-            "reasoningEffort": "medium"
-          },
-          "variants": [
-            {
-              "id": "none",
-              "settings": {
-                "reasoningEffort": "none"
-              }
-            },
-            {
-              "id": "low",
-              "settings": {
-                "reasoningEffort": "low"
-              }
-            },
-            {
-              "id": "medium",
-              "settings": {
-                "reasoningEffort": "medium"
-              }
-            },
-            {
-              "id": "xhigh",
-              "settings": {
-                "reasoningEffort": "xhigh"
-              }
-            }
-          ]
         }
       }
     }
   },
   "agents": {
-    "compaction": {
-      "model": "llama-cpp/muse-glimmer-compactor#none"
-    },
     "security-news": {
       "description": "Research today's public cybersecurity news and advisories.",
       "mode": "primary",
