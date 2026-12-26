@@ -67,13 +67,13 @@ model_list:
     model_info:
       mode: embedding
 
-  # Mistral 5 Nano, served by Strata. The route name predates the switch from
-  # the Ultra pack to the IQ3_S GGUF (strata/.env-nano).
+  # Mistral 5 Nano on Radiance (`radiance-nano`): IQ3R-S, 256K, four requests
+  # in parallel. The route name predates this; it once served the Ultra pack.
   - model_name: mistral-5-nano-ultra
     litellm_params:
-      model: openai/nemochonk-ultra
-      api_base: os.environ/STRATA_NANO_API_BASE
-      api_key: os.environ/API_KEY
+      model: openai/mistral-5-nano
+      api_base: os.environ/RADIANCE_NANO_API_BASE
+      api_key: none
       allowed_openai_params:
         - reasoning_effort
 
@@ -103,7 +103,7 @@ model_list:
         - reasoning_effort
         - chat_template_kwargs
 
-  # Qwen4-35B-A3B on Radiance (`radiance-qwen4`): IQ4R, 256K, four requests in
+  # Qwen4-35B-A3B on Radiance (`radiance-qwen4`): IQ5R, 256K, four requests in
   # parallel, so the main session and its workers share it.
   - model_name: qwen4-35b
     litellm_params:

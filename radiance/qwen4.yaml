@@ -9,7 +9,7 @@ scheduler:
   load-timeout: 600s
 models:
   qwen4-35b:
-    model: /models/qwen4-35b-iq4r/qwen4-35b-a3b-iq4r-v4-df2-1215.rad
+    model: /models/qwen4-35b-iq5r/qwen4-35b-a3b-iq5r-v4-df2-1215.rad
     kv-cache-dtype: i8
     max-model-len: 262144
     max-num-seqs: 4

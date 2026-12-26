@@ -33,7 +33,7 @@ outside this repository in `/opt/secrets/<stack>.env` and loaded via
 | `paperless`        | Document management (paperless-ngx)                    |
 | `playwright-mcp`   | Shared Playwright MCP server for the agents            |
 | `portainer`        | Container management UI                                |
-| [`strata`](strata/README.md) | Strata MoE engine — Mistral 5 Nano, experts streamed (GPU) |
+| [`strata`](strata/README.md) | Strata MoE engine, kept as the way back for Mistral 5 Nano (GPU) |
 | `sandbox`          | Sandbox for Claude Code and opencode                   |
 | `trilium`          | TriliumNext notes                                       |
 | `watchtower`       | Automatic container image updates                      |
@@ -282,7 +282,7 @@ used by LiteLLM. The weights go in `llama-cpp/models/nemotron-bolt/` and
 `llama-cpp/models/muse-glimmer/`; the file names are in `.env.example` and
 `compose.yml`. Create the containers once with
 `docker compose create llama-bolt llama-glimmer`; do not start both, they share
-one GPU. Mistral 5 Nano runs in [Strata](strata/README.md).
+one GPU. Mistral 5 Nano runs on Radiance too.
 
 ## Setting up a new stack
 

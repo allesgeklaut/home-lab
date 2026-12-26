@@ -6,40 +6,23 @@ the rest from RAM. It serves an OpenAI-compatible API (`/v1/chat/completions`,
 `/v1/models`) and an Anthropic-compatible one (`/v1/messages`), plus a web chat
 and monitor.
 
-Here it serves one model, **Mistral 5 Nano** (`strata-nano`, port 8093), as
-LiteLLM's `mistral-5-nano-ultra`. Qwen4-35B moved to Radiance
-(`../radiance/`), and it and Qwen3.8-Flash-Next were removed from this stack on
-2026-12-26; git history has their services, settings and measurements.
+**Not in use since 2026-12-26:** `mistral-5-nano-ultra` moved to Radiance
+(`../radiance/`), like Qwen4-35B before it. This stack is kept as the way back.
+Qwen4 and Qwen3.8-Flash-Next were removed from it the same day; git history has
+their services, settings and measurements.
 
 ## Shape
 
-One service in `compose.yml`, `restart: "no"`: the card is 16 GB and only one
-tenant may hold it. LiteLLM cold-starts it on demand and stops it after
-`IDLE_TIMEOUT` without requests:
+One service in `compose.yml`, `restart: "no"`: `strata-nano`, port 8093. No
+LiteLLM route points at it. It stays in the comfyui-proxy and
+`EXTRA_GPU_CONTAINERS` lists, so it is stopped when another model needs the card,
+also while it is answering.
 
-```
-client → litellm :4000 → (start strata-nano, wait health) → :8093 → engine
-                        ↑ stops it again after 900 s without requests
-```
-
-It shares `switch_group: llm` with the two Radiance servers. While one of them
-has active requests or its idle status is unknown, a request for another returns
-HTTP 503. Retry after it becomes idle.
-
-Wiring:
-
-| What | Where |
-| --- | --- |
-| Route `mistral-5-nano-ultra` → `http://<lan>:8093/v1` | `litellm/config/config.yaml` |
-| Idle management of the container | `litellm/compose.yml` → `MODEL_CONTAINERS` |
-| Stopped before ComfyUI starts | `litellm/compose.yml` → `GPU_CONTAINERS` (comfyui-proxy) |
-| LiteLLM allowed to start/stop it | `portainer/lifecycle/policy.example.json` → `gpu_containers` (live copy: `/opt/secrets/lifecycle-policy.json`) |
-| Service key | `/opt/secrets/strata.env` (`API_KEY`), also loaded by LiteLLM |
-
-The last two are the ones a rebuild forgets: the lifecycle gateway enforces its
-own container allowlist, so a correct `MODEL_CONTAINERS` entry still 403s until
-`strata-nano` is in the policy — and a missing key file silently turns every
-metrics probe into `unknown` (see "Verify on first boot").
+To go back, restore from git history the route in `litellm/config/config.yaml`
+and the whole `mistral-5-nano-ultra` entry of `MODEL_CONTAINERS` with
+`STRATA_NANO_API_BASE` in `litellm/compose.yml`, stop `radiance-nano` first, and
+recreate LiteLLM. That entry carries the settings the idle manager needs for
+Strata (metrics URL, key, boot timeout).
 
 ## Mistral 5 Nano
 
@@ -93,42 +76,20 @@ cp .env-nano.example .env-nano
 docker compose create strata-nano
 ```
 
-Add `strata-nano` to the live lifecycle GPU allowlist, restart the gateway,
-recreate LiteLLM and comfyui-proxy, and request the model through LiteLLM.
 Strata downloads the [`IQ3_S` GGUF](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF)
 and its companions into `data/` on the first launch. Allow about 43 GB of disk
 space. Leave `MODEL_PATH` unset.
-
-## Verify on first boot
-
-The idle manager probes the backend *before every stop* and refuses to stop
-unless the probe answers `idle` (`custom_callbacks.py`, `_idle_container`). A
-metrics endpoint it cannot read means the model is never stopped and stays in
-RAM and VRAM, with one log line per tick as the only sign. With the model loaded
-and idle, both gauges must appear and read `0`:
-
-```sh
-KEY=$(docker exec strata-nano strata launch --show-key --preset nano-iq3s)
-curl -s -H "Authorization: Bearer $KEY" 'http://192.168.0.46:8093/metrics?format=prometheus' | grep -E 'vllm:num_requests_(running|waiting)'
-```
-
-A `401`, a JSON body or no lines at all breaks the stop gate: check the key, the
-`?format=prometheus` and the address. `docker logs litellm` must say `idle` for
-the backend probe, never `unknown; not stopping`.
 
 ## Removing it again
 
 ```sh
 cd /opt/stacks/strata && docker compose rm -sf strata-nano
-# then drop from litellm/: the mistral-5-nano-ultra entry in config.yaml, its
-# MODEL_CONTAINERS entry, STRATA_NANO_API_BASE, the /opt/secrets/strata.env
-# env_file line and `strata-nano` from the comfyui-proxy GPU_CONTAINERS list;
-# recreate litellm and comfyui-proxy.
 ```
 
-Also remove `strata-nano` from `gpu_containers` in
-`/opt/secrets/lifecycle-policy.json` (and restart the gateway) and from
-`scripts/server-health.sh`.
+Then take `strata-nano` out of `EXTRA_GPU_CONTAINERS` and `GPU_CONTAINERS` and
+drop the `/opt/secrets/strata.env` env_file line in `litellm/compose.yml`, remove
+it from `gpu_containers` in `/opt/secrets/lifecycle-policy.json` (restart the
+gateway) and from `scripts/server-health.sh`.
 
 ## Notes
 

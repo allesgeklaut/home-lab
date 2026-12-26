@@ -1,0 +1,44 @@
+# Mistral 5 Nano (NemoChonk 95B), LiteLLM's mistral-5-nano-ultra. See README.md.
+# The publisher sizes this file for two 24 GB cards. Here the routed experts
+# (37 GiB) that do not fit on the 16 GB card stay in pinned RAM.
+server:
+  host: "0.0.0.0"
+  port: 8000
+memory:
+  gpu-headroom-mib: 96
+  host-headroom-mib: 4096
+scheduler:
+  load-timeout: 900s
+models:
+  mistral-5-nano:
+    model: /models/nemochonk-iq3r-s/nemochonk-nano-iq3r-s-mtp.rad
+    placement: expert_tiered
+    host-pool-mib: 36000
+    kv-cache-dtype: fp8
+    state-cache-dtype: f32
+    embedding-placement: ram
+    vision-tower-placement: ram
+    num-speculative-tokens: 2
+    draft-window: fixed
+    draft-coupling: on
+    draft-verify: traversal
+    draft-depth: adaptive
+    draft-depth-max: 2
+    draft-depth-min: 1
+    draft-depth-stop: 0.45
+    draft-depth-load: on
+    draft-suffix: on
+    draft-suffix-max: 2
+    draft-hybrid: off
+    max-model-len: 262144
+    max-num-seqs: 4
+    max-num-batched-tokens: 1024
+    prefix-resume: nearest
+    prefix-cache-mib: 4096
+    checkpoint-dtype: bf16
+    checkpoint-slots: 16
+    reasoning-effort: high
+    reasoning-effort-map: {medium: high, xhigh: max}   # names the template rejects
+    temp: 1.0
+    top-p: 1.0
+    min-p: 0.005

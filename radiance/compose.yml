@@ -59,6 +59,35 @@ services:
       - /opt/stacks/radiance/models:/models:ro
       - /opt/stacks/radiance/qwen4.yaml:/etc/radiance/radiance.yaml:ro
 
+  radiance-nano:
+    container_name: radiance-nano
+    image: stilldeadcode/radiance@sha256:0e00ca2f8243da7e35f79df0eb0a57f76e0d1370034456f96bfada9d5ca0c328   # 2.13.0
+    restart: "no"
+    init: true
+    user: "1000:1000"
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - "992"   # render GID
+      - "44"    # video GID
+    # Docker's default seccomp profile plus io_uring and the NUMA calls ROCm makes
+    # for host memory; the file is upstream's deploy/compose/seccomp-radiance.json.
+    security_opt:
+      - seccomp=./seccomp-radiance.json
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ulimits:
+      memlock: -1
+    command: --config /etc/radiance/radiance.yaml
+    stop_grace_period: 60s
+    networks:
+      - llm
+    volumes:
+      - /opt/stacks/radiance/models:/models:ro
+      - /opt/stacks/radiance/nano.yaml:/etc/radiance/radiance.yaml:ro
+
 # LiteLLM and the dashboard's metrics relay join this network. It leads nowhere
 # else: no internet, no LAN, not this machine. So no port can be published.
 networks:

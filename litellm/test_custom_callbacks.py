@@ -436,7 +436,7 @@ class TestStrataProfileSwitch(_IdleManagerTestCase):
                   for cfg in models.values()
                   if cfg["container"].startswith(("strata", "radiance"))}
         # none of them may be stopped for another one while it is generating
-        for container in ("strata-nano", "radiance-glimmer", "radiance-qwen4"):
+        for container in ("radiance-nano", "radiance-glimmer", "radiance-qwen4"):
             self.assertIn(container, groups)
         self.assertEqual(set(groups.values()), {"llm"})
         # Qwen4 is one Radiance server; the separate worker route is gone.
