@@ -67,13 +67,13 @@ model_list:
     model_info:
       mode: embedding
 
-  # Mistral 5 Nano on Radiance (`radiance-nano`): IQ3R-S, 256K, four requests
-  # in parallel. The route name predates this; it once served the Ultra pack.
+  # Mistral 5 Nano on Strata (`strata-nano`): the Ultra pack, 256K, one request
+  # at a time (strata/.env-nano).
   - model_name: mistral-5-nano-ultra
     litellm_params:
-      model: openai/mistral-5-nano
-      api_base: os.environ/RADIANCE_NANO_API_BASE
-      api_key: none
+      model: openai/nemochonk-ultra
+      api_base: os.environ/STRATA_NANO_API_BASE
+      api_key: os.environ/API_KEY
       allowed_openai_params:
         - reasoning_effort
 

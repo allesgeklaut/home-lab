@@ -53,7 +53,7 @@ other's requests:
   *through* litellm, so `async_pre_call_hook` cold-starts the requested
   llama.cpp container and a background watcher stops it after `IDLE_TIMEOUT`
   (900 s) without requests. Configured via `MODEL_CONTAINERS`. Despite the
-  name it manages every LLM tenant of the card: llama.cpp and Radiance.
+  name it manages every LLM tenant of the card: llama.cpp, Radiance and Strata.
 - **`comfyui-proxy`** (`comfyui_proxy/app.py`) — image traffic never touches
   litellm (Open WebUI speaks ComfyUI's own protocol), so a proxy in front of
   ComfyUI does the same job.
@@ -66,9 +66,17 @@ There is one local llama.cpp route, from `llama-cpp/compose.yml`:
   about 95 tok/s); the web scout uses it. The route allows
   `chat_template_kwargs`, whose boolean `enable_thinking` toggles thinking.
 
-`muse-glimmer`, `qwen4-35b` and `mistral-5-nano-ultra` run on Radiance
-(`../radiance/README.md`) and share a switch group, so none is stopped for
+`muse-glimmer` and `qwen4-35b` run on Radiance (`../radiance/README.md`).
+`mistral-5-nano-ultra` runs on Strata (`strata-nano`, port 8093, see
+`../strata/README.md`). All three share a switch group, so none is stopped for
 another while busy.
+
+Nano's `MODEL_CONTAINERS` entry differs from the others: a `?format=prometheus`
+metrics URL (the bare `/metrics` answers JSON), a `metrics_key_env` bearer token
+(`/metrics` is not anonymous) and a `boot_timeout` of 1800. The watcher never
+stops a backend it cannot probe, so a repeating `[idle-manager] strata-nano
+backend probe unknown; not stopping` in the proxy log means the model will stay
+on the card.
 
 The bolt slot's runtime tuning (context, batch/ubatch, KV and cache-ram) lives
 in the `BOLT_*` block of `llama-cpp/.env` (gitignored, mirrored by

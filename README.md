@@ -33,7 +33,7 @@ outside this repository in `/opt/secrets/<stack>.env` and loaded via
 | `paperless`        | Document management (paperless-ngx)                    |
 | `playwright-mcp`   | Shared Playwright MCP server for the agents            |
 | `portainer`        | Container management UI                                |
-| [`strata`](strata/README.md) | Eval tasks for the local models (the Strata server is gone) |
+| [`strata`](strata/README.md) | Strata MoE engine (Mistral 5 Nano, GPU) and the local-model eval |
 | `sandbox`          | Sandbox for Claude Code and opencode                   |
 | `trilium`          | TriliumNext notes                                       |
 | `watchtower`       | Automatic container image updates                      |
@@ -274,8 +274,8 @@ at shell startup.
 ## llama.cpp
 
 LiteLLM starts the `bolt` container on demand: Nemotron 3.5 Bolt on port 8085
-(small and fast; the web scout uses it). `muse-glimmer`, `qwen4-35b` and
-Mistral 5 Nano run on [Radiance](radiance/README.md). Copy
+(small and fast; the web scout uses it). `muse-glimmer` and `qwen4-35b` run on
+[Radiance](radiance/README.md), Mistral 5 Nano on [Strata](strata/README.md). Copy
 `llama-cpp/.env.example` to `llama-cpp/.env` for a new installation and set
 LLAMA_HOST_IP to the LAN address used by LiteLLM. The weights go in
 `llama-cpp/models/nemotron-bolt/`; the file names are in `.env.example`. Create

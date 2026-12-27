@@ -436,9 +436,16 @@ class TestStrataProfileSwitch(_IdleManagerTestCase):
                   for cfg in models.values()
                   if cfg["container"].startswith(("strata", "radiance"))}
         # none of them may be stopped for another one while it is generating
-        for container in ("radiance-nano", "radiance-glimmer", "radiance-qwen4"):
+        for container in ("strata-nano", "radiance-glimmer", "radiance-qwen4"):
             self.assertIn(container, groups)
         self.assertEqual(set(groups.values()), {"llm"})
+        # Strata's /metrics needs the service key and the Prometheus format;
+        # without either the idle stop never fires.
+        nano = models["mistral-5-nano-ultra"]
+        self.assertEqual(nano["metrics_key_env"], "API_KEY")
+        self.assertTrue(nano["metrics"].endswith("/metrics?format=prometheus"))
+        self.assertIn("- /opt/secrets/strata.env", compose)
+        self.assertIn("radiance-qwen4,strata-nano", compose)
         # Qwen4 is one Radiance server; the separate worker route is gone.
         qwen = models["qwen4-35b"]
         self.assertEqual(qwen["container"], "radiance-qwen4")
