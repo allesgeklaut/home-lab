@@ -249,7 +249,8 @@ class ApiTests(unittest.TestCase):
         data["packages"] = [package]
         feed = {"vulnerabilities": [], "catalogVersion": "test"}
         for results, expected in [([{}], [{**package, "advisories": []}]),
-                                  ([], []), ([{"vulns": "invalid"}], [])]:
+                                  ([], []), ([{"vulns": "invalid"}], []),
+                                  ([{"vulns": [{"id": "A-1"}], "next_page_token": "x"}], [])]:
             with patch.object(watch, "request_json", side_effect=[{"results": results}, feed]):
                 checks = watch.advisory_checks(data)
             self.assertEqual(checks["osv_queries"], expected)

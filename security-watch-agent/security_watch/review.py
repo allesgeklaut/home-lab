@@ -15,6 +15,7 @@ from .evidence import normalize_url
 from .identity import advisory_ids, finding_key
 from .inventory import load_inventory
 from .models import Finding, ReportOverview
+from .prune import runtime_package
 from .runner_validate import (
     ReportInputError,
     _results,
@@ -145,6 +146,40 @@ def schemas():
     ]
 
 
+def _meets_target(component, target):
+    """Compare upstream releases when the target names this product's own.
+
+    Kernels need a listed fix on the installed stable branch; other products
+    need an explicit leading ">= release". Anything else stays undecided.
+    """
+    target = target or ""
+    if component.name == "Linux kernel" or component.name.startswith("linux-image-"):
+        installed = re.match(r"(?:\d+:)?(\d+)\.(\d+)\.(\d+)", component.version)
+        if not installed:
+            return False
+        major, minor, patch = map(int, installed.groups())
+        fixes = [
+            int(fix) for fix in re.findall(rf"(?<![\d.]){major}\.{minor}\.(\d+)(?!\d|\.\d)", target)
+        ]
+        return bool(fixes) and patch >= max(fixes)
+    minimum = re.match(
+        rf"(?:{re.escape(component.name)}\s*)?>=\s*v?(\d+(?:\.\d+)+)(?![\w+~:-]|\.\w)",
+        target,
+        re.IGNORECASE,
+    )
+    installed = re.fullmatch(r"v?(\d+(?:\.\d+)+)", component.version)
+    if not minimum or not installed:
+        return False
+    parts = [[int(n) for n in m[1].split(".")] for m in (installed, minimum)]
+    width = max(map(len, parts))
+    current, needed = (p + [0] * (width - len(p)) for p in parts)
+    return current >= needed
+
+
+def _same_page(url, urls):
+    return url.split("://")[-1] in {other.split("://")[-1] for other in urls}
+
+
 def _fixed_build(component, target):
     """Compare only stable patch releases on the same packaging branch."""
     installed = component.version
@@ -158,6 +193,10 @@ def _fixed_build(component, target):
         current = re.fullmatch(
             pattern + r"(?:-\d+~(?:debian|ubuntu)\.\d+(?:\.\d+)?~[a-z]+)?", installed
         )
+    elif component.name == "nodejs":
+        # NodeSource appends its own packaging revision to the upstream release.
+        pattern = r"(\d+\.\d+\.)(\d+)"
+        current = re.fullmatch(pattern + r"(?:-\d+nodesource\d+)?", installed)
     else:
         # Keep upstream, distro and revision prefix identical for Ubuntu updates.
         pattern = r"([\d.:+~-]+ubuntu\d+\.)(\d+)"
@@ -189,10 +228,21 @@ def _package_fix(prior, inventory, ids, results, receipts, standing):
                 if component.name == "docker-ce":
                     release = re.escape(version.split(":")[-1])
                     if re.search(
-                        rf"(?i:affected versions)\W+Docker Engine before {release}(?![\w+~:-]|\.\w)",
+                        r"(?:(?i:affected versions)\W+Docker Engine before"
+                        r"|(?i:(?<!not )fixed in)\W+Docker Engine"
+                        r"|(?i:(?<!not )affects) Docker Engine <)"
+                        rf" {release}(?![\w+~:-]|\.\w)",
                         text,
                     ):
                         return True
+            # The vendor announcement this item already cites may name the
+            # fixed release in its headline without repeating the CVE.
+            if (
+                component.name == "nodejs"
+                and _same_page(item.url, prior.get("sources", []))
+                and re.match(rf"Node\.js {build} fixes\b", item.title)
+            ):
+                return True
             # Ubuntu notices list several releases. Bind the package and
             # version to the same table row in this cited notice.
             if item.url.startswith(
@@ -252,7 +302,9 @@ class Journal:
         self.required = set()
         self.receipts = {}
         self.receipt_errors = set()
+        self.receipt_status = {}
         for cid, entry in facts["components"].items():
+            self.receipt_status[cid] = entry.get("receipt_status")
             if entry.get("receipt_status") == "error":
                 self.receipt_errors.add(cid)
             if entry.get("receipt_status") in ("affected", "error"):
@@ -345,6 +397,7 @@ class Journal:
         finding = Finding.model_validate(self.materialize(item))
         if finding.component_id not in self.ids:
             raise ValueError("Unknown component")
+        self.require_identifier(finding)
         identity = finding_key(finding.component_id, finding.title, finding.advisory)
         for key, old in findings.items():
             if old == item and (replace is None or replace == key):
@@ -363,6 +416,29 @@ class Journal:
         self.state["overview"] = None
         self.save()
         return key
+
+    def require_identifier(self, finding):
+        """An item without identifiers can never be matched or closed later."""
+        if advisory_ids(finding.advisory, finding.title):
+            return
+        package = runtime_package(
+            self.inventory, self.inventory.get_component(finding.component_id)
+        )
+        checked = package.id if package else finding.component_id
+        status = self.receipt_status.get(checked)
+        listed = sorted(
+            advisory_ids(*(a for cid, a, _ in self.receipts.values() if cid == checked))
+        )
+        if status == "affected" and listed:
+            raise ValueError(
+                "Name the CVE or GHSA in advisory. The lookup for this instance "
+                f"lists {', '.join(listed[:12])}"
+            )
+        if status == "clean":
+            raise ValueError(
+                "The lookup for this instance lists no advisories. Name the CVE "
+                "or GHSA that affects it, or record a disclosure instead"
+            )
 
     def record(self, data):
         review = Review.model_validate(data)
@@ -404,7 +480,9 @@ class Journal:
                 item["component_id"] == prior["component_id"]
                 and (
                     ids.intersection(advisory_ids(item.get("advisory"), item["title"]))
-                    or (not ids and item["title"] == prior["title"])
+                    # Identifiers are required now, so an older item without
+                    # any is restated by naming one for the same instance.
+                    or not ids
                 )
                 for item in self.state["findings"].values()
             ):
@@ -557,6 +635,14 @@ class Journal:
             component = inventory.get_component(cid)
             target = prior.get("fixed_version")
             if (
+                decision["disposition"] == "fixed"
+                and ids
+                and _meets_target(component, target)
+            ):
+                # The recorded target is a release of this same product, so
+                # the comparison needs no matching wording on a web page.
+                pass
+            elif (
                 decision["disposition"] == "fixed"
                 and component.ecosystem == "OS"
                 and target

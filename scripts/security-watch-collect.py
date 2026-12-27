@@ -745,6 +745,15 @@ def advisory_checks(inventory):
                 )
                 result["receipts"]["queries"].append(receipt)
                 continue
+            if matches.get("next_page_token"):
+                # A missing advisory must never read as a cleared one.
+                receipt["status"] = "error"
+                receipt["error"] = "OSV returned a partial advisory list"
+                result["errors"].append(
+                    f"{row['origin']}: OSV returned a partial advisory list for {row['name']}"
+                )
+                result["receipts"]["queries"].append(receipt)
+                continue
             identifiers = []
             for match in matches.get("vulns", []):
                 if not isinstance(match, dict) or not isinstance(match.get("id"), str):

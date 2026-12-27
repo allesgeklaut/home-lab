@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from .identity import ADVISORY_TOKEN, advisory_ids, finding_key
 from .inventory import InventoryError, load_inventory
 from .models import MAX_COMPONENTS, Inventory, InventoryComponent, SecurityReport
+from .prune import prune
 from .review import Journal, annotate, verify_references
 from .runner_validate import (
     RESEARCH_FILE,
@@ -210,6 +211,24 @@ GENERIC_IMAGE_NAMES = {
     "webapp",
     "web-app",
 }
+
+
+def _host_aliases(inventory: dict) -> list[str]:
+    hosts = [inventory.get("host", {})] + [
+        item.get("host", {})
+        for item in inventory.get("remote_hosts", [])
+        if isinstance(item, dict)
+    ]
+    return [
+        _slug(_clean(host.get("alias"), 60) or "host")
+        for host in hosts
+        if isinstance(host, dict)
+    ]
+
+
+def _hosts_complete(collected: Collected, mapped: Mapped) -> bool:
+    """Absence is only meaningful after a full read without omissions."""
+    return not collected.inventory.get("collection_errors") and not mapped.issues
 
 
 def _public_text(value: object, aliases: set[str], limit: int = 500) -> str:
@@ -1248,6 +1267,9 @@ def _standing_snapshot(
 ) -> dict:
     return {
         "component_id": finding.component_id,
+        "ecosystem": getattr(
+            mapped.inventory.get_component(finding.component_id), "ecosystem", None
+        ),
         "title": finding.title,
         "severity": finding.severity,
         "status": finding.status,
@@ -1307,7 +1329,11 @@ def _match_standing(
         for stored_key, item in stored.items():
             if stored_key in taken or item["component_id"] != finding.component_id:
                 continue
-            if ids_by_key[stored_key] & identifiers:
+            # An older item without identifiers is adopted by its title.
+            if ids_by_key[stored_key] & identifiers or (
+                not ids_by_key[stored_key]
+                and item["title"].strip().casefold() == finding.title.strip().casefold()
+            ):
                 matches[index] = stored_key
                 taken.add(stored_key)
                 break
@@ -2114,6 +2140,16 @@ def run(
             config,
         )
         _restore_signatures(state, stored_standing)
+        # Settle what inventory and lookups already answer before the review,
+        # so the agent only sees open questions.
+        stored_standing, pruned = prune(
+            stored_standing,
+            mapped.inventory,
+            facts,
+            _host_aliases(collected.inventory),
+            _hosts_complete(collected, mapped),
+            datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        )
         signatures = _review_signatures(mapped.inventory, facts)
         scoped, skipped = _review_scope(mapped.inventory, facts, stored_standing, signatures)
         pending = [
@@ -2253,6 +2289,10 @@ def run(
             set(mapped.inventory.component_ids()),
             resolutions,
         )
+        reported = {_finding_key(finding) for finding in validated.report.findings}
+        resolved = [
+            item for item in pruned if _snapshot_key(item) not in reported
+        ] + resolved
         carried = set(stored_standing).intersection(standing_next) - set(matches.values())
         for finding in validated.report.findings:
             standing_next[_finding_key(finding)]["review_signature"] = signatures.get(finding.component_id)
@@ -2317,7 +2357,7 @@ def run(
             notification,
             limitations,
         )
-        if stored_standing:
+        if stored_standing or pruned:
             archive["summary"] = _standing_summary(archive, len(standing_next), unresolved)
             if unresolved and archive["assessment"] == "no_actionable_findings" and not unchanged:
                 archive["assessment"] = "inconclusive"

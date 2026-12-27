@@ -5,7 +5,7 @@ import pytest
 
 from security_watch import orchestrate
 from security_watch.identity import finding_key
-from security_watch.review import Journal, annotate, reference
+from security_watch.review import Journal, _meets_target, annotate, reference
 from security_watch.runner_validate import ReportInputError, _load_research
 
 from .helpers import INVENTORY, URL1, URL2, agent_payload, inventory
@@ -82,7 +82,7 @@ def test_search_refs_and_disclosures(journal, tmp_path):
 
 def test_batch_retry_restart_and_correction(journal, tmp_path):
     ref = next(iter(journal.receipts))
-    correct = dict(finding(ref), component_id="api-service")
+    correct = dict(finding(ref), component_id="api-service", advisory="CVE-2025-9876")
     invalid = dict(correct, advisory="CVE-2025-1234")
     result = journal.call(
         "submit_findings",
@@ -458,3 +458,118 @@ def test_repeated_url_does_not_transfer_evidence_between_hosts(journal, tmp_path
     other[1]["data"]["input"]["query"] = "CVE-2025-1234"
     path.write_text("".join(json.dumps(event) + "\n" for event in first + other))
     assert journal.resolutions(path, inv)
+
+
+@pytest.mark.parametrize(
+    "excerpt, accepted",
+    [
+        ("| **Fixed in** | **Docker Engine 29.10.1**, released 24 November", True),
+        ("CVE-2025-1234 affects Docker Engine < 29.10.1. Check status", True),
+        ("Not fixed in Docker Engine 29.10.1", False),
+        ("Fixed in Docker Engine 29.10.10", False),
+        ("Fixed in Docker Engine 29.10.1-rc1", False),
+        ("CVE-2025-1234 affects Docker Engine < 29.10.10", False),
+    ],
+)
+def test_docker_fix_wordings(journal, tmp_path, excerpt, accepted):
+    decision = _resolve_package(
+        journal, tmp_path, "docker-ce", "5:29.10.2-1~debian.13~trixie", "5:29.10.1",
+        "CVE-2025-1234", URL1, excerpt,
+    )
+    assert bool(decision) is accepted
+
+
+@pytest.mark.parametrize(
+    "installed, title, source, accepted",
+    [
+        ("26.15.1-1nodesource1", "Node.js 26.15.1 fixes a parser bug", URL1, True),
+        ("26.15.2-1nodesource1", "Node.js 26.15.1 fixes a parser bug", URL1, True),
+        ("26.15.0-1nodesource1", "Node.js 26.15.1 fixes a parser bug", URL1, False),
+        ("27.0.0-1nodesource1", "Node.js 26.15.1 fixes a parser bug", URL1, False),
+        ("26.15.1-1nodesource1", "Node.js 26.15.10 fixes a parser bug", URL1, False),
+        ("26.15.1-1nodesource1", "Node.js 26.15.1 released", URL1, False),
+        ("26.15.1-1nodesource1", "Node.js 26.15.1 fixes a parser bug", URL2, False),
+    ],
+)
+def test_nodesource_fix_from_cited_announcement(
+    journal, tmp_path, installed, title, source, accepted
+):
+    journal.standing["W1"]["sources"] = [source.replace("https://", "http://")]
+    decision = _resolve_package(
+        journal, tmp_path, "nodejs", installed, "26.15.1", title, URL1, "Release notes"
+    )
+    assert bool(decision) is accepted
+
+
+def test_findings_name_an_identifier_when_a_lookup_can_check_it(journal, tmp_path):
+    ref = next(iter(journal.receipts))
+    unnamed = dict(finding(ref), component_id="api-service")
+    assert "advisory" not in unnamed
+    with pytest.raises(ValueError, match="CVE-2025-9876"):
+        journal.submit(unnamed)
+    assert journal.submit(dict(unnamed, advisory="CVE-2025-9876")) == "F1"
+    web = finding(search(journal, tmp_path))
+    journal.receipt_status["web-app"] = "clean"
+    with pytest.raises(ValueError, match="record a disclosure"):
+        journal.submit(web)
+    journal.receipt_status["web-app"] = "unchecked"  # No lookup exists for it.
+    assert journal.submit(web) == "F2"
+    # Unless its runtime package is the same software and was looked up.
+    container = journal.inventory.get_component("web-app")
+    container.ecosystem = "container"
+    journal.inventory.components.append(
+        container.model_copy(update={"id": "web-app-web-app", "ecosystem": "PyPI"})
+    )
+    journal.receipt_status["web-app-web-app"] = "clean"
+    with pytest.raises(ValueError, match="record a disclosure"):
+        journal.submit(dict(web, title="Reworded"))
+
+
+@pytest.mark.parametrize(
+    "name, version, target, accepted",
+    [
+        ("Linux kernel", "7.3.9-76070309-generic", "7.3.9 / mainline 7.4-rc6", True),
+        ("Linux kernel", "7.3.9-76070309-generic", "7.3.7/7.3.8 (mainline); RHEL 5.14.0-741.35.1", True),
+        ("Linux kernel", "7.3.9-76070309-generic", "7.3.11 (7.3.8 for one CVE)", False),
+        ("Linux kernel", "7.3.9-76070309-generic", "7.3.8 for one, all in 7.3.11.", False),
+        ("Linux kernel", "7.3.9-76070309-generic", "7.2.10 or 6.18.68", False),
+        ("Linux kernel", "7.3.9-76070309-generic", "not stated", False),
+        ("linux-image-rpi-v8", "1:6.18.71-1+rpt1", "6.18.71 or later", True),
+        ("linux-image-rpi-v8", "1:6.18.65-1+rpt1", "6.18.65 (RPi >=6.18.71)", False),
+        ("litellm", "1.115.0", "LiteLLM >= 1.113.3 (orjson replaced)", True),
+        ("litellm", "1.113.2", "LiteLLM >= 1.113.3 (orjson replaced)", False),
+        ("litellm", "1.115.0", ">=1.115", True),
+        ("litellm", "1.115.0", ">=1.115.0rc1", False),
+        ("litellm", "1.115.0", None, False),
+        # Another product's release says nothing about this one.
+        ("containerd.io", "2.4.4", "runc >=1.5.4 / 1.6.0", False),
+    ],
+)
+def test_recorded_release_target(name, version, target, accepted):
+    component = inventory().get_component("web-app")
+    component.name, component.version = name, version
+    assert _meets_target(component, target) is accepted
+
+
+def test_recorded_target_still_needs_an_upgrade_and_a_fixed_decision(journal, tmp_path):
+    ref = search(journal, tmp_path)
+    inv = journal.inventory
+    component = inv.get_component("web-app")
+    component.name, component.ecosystem = "Linux kernel", "OS"
+    component.version = "7.3.9-1-generic"
+    journal.standing["W1"].update(fixed_version="7.3.9", installed_version="7.2.15-1-generic")
+    decision = {
+        "checked_component_ids": [], "disclosures": {}, "standing_id": "W1",
+        "disposition": "fixed", "verified_version": "7.3.9-1-generic",
+        "reason": "Upgraded", "evidence_refs": [ref],
+    }
+
+    def resolve(**change):
+        journal.state["decisions"]["W1"] = dict(decision, **change)
+        return bool(journal.resolutions(tmp_path / "events.jsonl", inv))
+
+    assert resolve()
+    assert not resolve(disposition="still_affected")
+    assert not resolve(evidence_refs=["Sunknown"])
+    journal.standing["W1"]["installed_version"] = "7.3.9-1-generic"
+    assert not resolve()

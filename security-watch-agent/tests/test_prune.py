@@ -1,0 +1,202 @@
+"""Deterministic closing of standing items before the daily review."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from security_watch import orchestrate
+from security_watch.models import Inventory
+from security_watch.prune import prune
+
+from .helpers import report_payload
+from .test_orchestrate import CLEAN_INVENTORY, _standing_item, run_once
+
+OSV = "https://osv.dev/vulnerability/"
+
+
+def setup(*components, **receipts):
+    """components: (id, name, version, ecosystem); receipts: id -> ids or None."""
+    receipts = {key.replace("__", "-"): value for key, value in receipts.items()}
+    inventory = Inventory.model_validate(
+        {
+            "schema_version": 1,
+            "environment": "test",
+            "components": [
+                {
+                    "id": cid, "name": name, "version": version, "ecosystem": ecosystem,
+                    "notes": "host package" if ecosystem == "OS" else None,
+                }
+                for cid, name, version, ecosystem in components
+            ],
+        }
+    )
+    facts = {"components": {}}
+    for cid, *_ in components:
+        listed = receipts.get(cid, "unchecked")
+        facts["components"][cid] = {
+            "receipt_status": listed if isinstance(listed, str)
+            else "affected" if listed else "clean",
+            "advisories": [
+                {"id": row, "url": OSV + row} for row in listed
+            ] if not isinstance(listed, str) else [],
+        }
+    return inventory, facts
+
+
+def item(cid, title="Known issue", advisory="not stated", sources=("https://a.test/",), **more):
+    return dict(
+        _standing_item(cid), title=title, advisory=advisory, sources=list(sources), **more
+    )
+
+
+def closed(items, inventory, facts, complete=True):
+    stored = {str(number): value for number, value in enumerate(items)}
+    kept, gone = prune(stored, inventory, facts, ["main", "pi"], complete, "now")
+    assert len(kept) + len(gone) == len(items)
+    assert all(row["resolution"] and row["resolved_at"] == "now" for row in gone)
+    return sorted(set(map(int, stored)) - set(map(int, kept)))
+
+
+SUDO = ("main-sudo", "sudo", "1.9-3+deb13u9", "OS")
+
+
+@pytest.mark.parametrize("complete, expected", [(True, [0, 2]), (False, [])])
+def test_uninstalled_host_packages(complete, expected):
+    items = [
+        item("main-linux-image-7.1.5-generic", advisory="CVE-2026-1000"),
+        item("main-other", advisory="CVE-2026-1000"),  # Kind unknown: keep.
+        item("main-curl", advisory="CVE-2026-1000", ecosystem="OS"),
+        item("web", advisory="CVE-2026-1000", ecosystem="container"),  # May be stopped.
+        item("pi-linux-image-6.12.1-v8", advisory="CVE-2026-1000"),  # Host not read.
+    ]
+    assert closed(items, *setup(SUDO), complete) == expected
+
+
+@pytest.mark.parametrize(
+    "listed, advisory, sources, expected",
+    [
+        (["DEBIAN-CVE-2026-2000"], "DEBIAN-CVE-2026-1000", ["https://a.test/"], [0]),
+        ([], "CVE-2026-1000", [OSV + "DEBIAN-CVE-2026-1000"], [0]),
+        ([], "not stated", [OSV + "DEBIAN-CVE-2026-1000"], [0]),
+        (["DEBIAN-CVE-2026-1000"], "DEBIAN-CVE-2026-1000", ["https://a.test/"], []),
+        # Partly fixed, never a distro record, unclear notice, no usable lookup.
+        (["DEBIAN-CVE-2026-1000"], "DEBIAN-CVE-2026-1000 / DEBIAN-CVE-2026-3000", ["x"], []),
+        ([], "CVE-2026-1000", ["https://news.test/CVE-2026-1000"], []),
+        (["USN-1234-1"], "UBUNTU-CVE-2026-1000", ["https://a.test/"], []),
+        ("error", "DEBIAN-CVE-2026-1000", ["https://a.test/"], []),
+        ("unchecked", "DEBIAN-CVE-2026-1000", ["https://a.test/"], []),
+    ],
+)
+def test_distro_records(listed, advisory, sources, expected):
+    items = [item("main-sudo", advisory=advisory, sources=sources)]
+    assert closed(items, *setup(SUDO, main__sudo=listed)) == expected
+
+
+GHSA = "GHSA-82w8-qh3p-5jfq"
+APP = [
+    ("tool-starlette", "starlette", "1.10.0", "PyPI"),
+    ("tool-fastapi", "fastapi", "0.168.3", "PyPI"),
+    ("old-starlette", "starlette", "0.52.1", "PyPI"),
+]
+
+
+def test_misread_python_version_closes_only_with_proof_of_coverage():
+    items = [
+        item(cid, advisory="CVE-2026-54283", sources=["https://github.com/advisories/" + GHSA])
+        for cid in ("tool-starlette", "tool-fastapi", "old-starlette")
+    ]
+    known = dict(tool__starlette=[], tool__fastapi=[], old__starlette=[GHSA])
+    assert closed(items, *setup(*APP, **known)) == [0, 1]
+    # Nobody lists it: the database may simply not know the advisory.
+    assert closed(items, *setup(*APP, **dict(known, old__starlette=[]))) == []
+    assert closed(items, *setup(*APP, **dict(known, tool__starlette=[GHSA]))) == []
+    assert closed(items, *setup(*APP, **dict(known, tool__starlette="error"))) == []
+
+
+@pytest.mark.parametrize(
+    "package_version, listed, change, expected",
+    [
+        ("1.115.0", [], {}, [0, 1]),
+        ("1.115.0", [GHSA], {}, []),
+        ("1.115.0", "error", {}, []),
+        ("1.115.0", [], {"status": "confirmed"}, []),
+        ("1.115.0", [], {"advisory": "CVE-2026-1000"}, []),
+        ("1.115.0", [], {"sources": ["https://github.com/advisories/" + GHSA]}, []),
+        ("1.114.0", [], {}, [1]),  # The container runs something else.
+    ],
+)
+def test_unnamed_claim_against_clean_lookup(package_version, listed, change, expected):
+    items = [
+        item(cid, **{"status": "possible", **change}) for cid in ("litellm", "litellm-litellm")
+    ]
+    inventory, facts = setup(
+        ("litellm", "litellm", "1.115.0", "container"),
+        ("litellm-litellm", "litellm", package_version, "PyPI"),
+        litellm__litellm=listed,
+    )
+    assert closed(items, inventory, facts) == expected
+
+
+def test_failed_sibling_lookup_keeps_the_item_open():
+    parts = [(f"{o}-{n}", n, "1", "PyPI") for o in ("tool", "old") for n in ("a", "b")]
+    items = [item("tool-a", advisory="CVE-2026-1", sources=["https://x.test/" + GHSA])]
+    known = dict(tool__a=[], tool__b=[], old__a=[GHSA], old__b=[GHSA])
+    assert closed(items, *setup(*parts, **known)) == [0]
+    assert closed(items, *setup(*parts, **dict(known, tool__b="error"))) == []
+
+
+def test_duplicates_keep_the_item_that_names_the_advisories():
+    systemd = ("main-systemd", "systemd", "255", "OS")
+    record = "UBUNTU-CVE-2026-40228"
+    items = [
+        item("main-systemd", "flagged by two advisories"),
+        item("main-systemd", "still flagged", record),
+        item("main-systemd", "one cleared", record + " (UBUNTU-CVE-2026-121876 cleared)",
+             first_seen="2026-12-26T00:00:00+00:00"),
+        item("main-systemd", "news item", "CVE-2026-9999"),
+    ]
+    assert closed(items, *setup(systemd, main__systemd=[record])) == [0, 2]
+    # A listed advisory that no named item covers keeps the general one open.
+    more = [record, "UBUNTU-CVE-2026-5000"]
+    assert closed(items, *setup(systemd, main__systemd=more)) == [2]
+    alone = [items[0], item("main-systemd", "Flagged again")]
+    assert closed(alone, *setup(systemd, main__systemd=[record])) == []
+
+
+def test_same_title_merges_into_the_named_item():
+    lib = ("mcpo-cryptography", "cryptography", "46.0.5", "PyPI")
+    items = [
+        item("mcpo-cryptography", "Same", status="confirmed"),
+        item("mcpo-cryptography", "same", "CVE-2026-1000"),
+        item("mcpo-cryptography", "Other", status="confirmed"),
+    ]
+    assert closed(items, *setup(lib, mcpo__cryptography=[GHSA])) == [0]
+    items[1]["severity"] = "low"  # Never fold into a milder item.
+    assert closed(items, *setup(lib, mcpo__cryptography=[GHSA])) == []
+    twins = [item("mcpo-cryptography", "Same", status="confirmed") for _ in range(2)]
+    assert len(closed(twins, *setup(lib, mcpo__cryptography=[GHSA]))) == 1
+
+
+def test_run_reports_and_commits_pruned_items(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    gone = item("main-linux-image-1.0.0-generic", "Old kernel", "CVE-2026-1000")
+    (state_dir / "standing.json").write_text(json.dumps({"x": gone}))
+    inventory = json.loads(json.dumps(CLEAN_INVENTORY))
+    inventory["host"].update(
+        alias="main", packages=[{"name": "sudo", "version": "1.9", "source": "sudo"}]
+    )
+    clear = orchestrate.SecurityReport.model_validate(
+        report_payload(
+            assessment="no_actionable_findings", findings=[],
+            checked_component_ids=["web-app"],
+        )
+    )
+    _, _, state = run_once(tmp_path, value=clear, inventory=inventory)
+    assert len(json.loads((state_dir / "standing.json").read_text())) == 1  # Manual run.
+    _, _, state = run_once(tmp_path, notify=True, value=clear, inventory=inventory)
+    assert "1 resolved" in state["notify"][0]["body"]
+    archive = json.loads((state_dir / "latest.json").read_text())
+    assert "no longer installed" in archive["resolved_findings"][0]["resolution"]
+    assert json.loads((state_dir / "standing.json").read_text()) == {}

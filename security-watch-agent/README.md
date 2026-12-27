@@ -161,10 +161,28 @@ current version, a reason and a search result or successfully fetched page
 attributed to that component.
 A fix also requires a change from the recorded prior version.
 A known advisory identifier must match the
-evidence. Conflicting receipts and matching findings prevent resolution.
+evidence. A recorded fix release of the same product (the kernel's installed
+stable branch, or an explicit `>= x.y.z`) is compared by version instead. Conflicting receipts and matching findings prevent resolution.
 Resolved items are appended to
 `resolved_findings` in `latest.json` with a resolution text and `resolved_at`,
 and the notification body lists it. Items without that evidence remain open.
+
+Before the review, `security_watch/prune.py` closes items that today's
+inventory and lookups already settle, so the agent only sees open questions:
+
+- a host package that is no longer installed, if every host was read without
+  errors and the inventory was not capped;
+- an OS item whose identifiers all came from Ubuntu or Debian records that a
+  successful lookup no longer lists for the installed version;
+- a Python item citing a GHSA that today's lookup lists for another instance of
+  that package, but not for the one in this container;
+- an unconfirmed Python item that neither names nor links an advisory while the
+  lookup is clean;
+- a duplicate of an item that is at least as severe: the same title, or no
+  advisory beyond those that other items on the instance already name.
+
+New findings must name a CVE or GHSA when a lookup covers the instance.
+Without one, later runs could neither match nor close them.
 
 ## Config
 
