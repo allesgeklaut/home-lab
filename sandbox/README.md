@@ -25,11 +25,16 @@ agentbox ── Claude Code or opencode
 **Only the installed copy in `~/.local/lib/agentbox` runs.** Agents can edit this folder,
 so look at `git diff` before you install again. `./setup.sh unswitch` goes back.
 
-For the agents to reach another server, add their key there:
+For the agents to reach another server, create a dedicated `agents` account
+there without sudo or Docker access. On OMV it needs the `_ssh` group.
+Install the public key from `~/.local/share/agentbox/ssh_key.pub` on that
+account with the `restrict` option to disable forwarding and PTYs. Add a
+`User agents` entry for the target in `ssh_config` before installing.
 
-```bash
-ssh-copy-id -f -i ~/.local/share/agentbox/ssh_key.pub user@server
-```
+Test `ssh agents@server id` inside the sandbox. When migrating, remove only
+the Agentbox key from the old account after testing. Check that the old
+login now fails from the sandbox: setting a default user alone still allows
+an explicit username.
 
 Never add it to this machine: that would be a way out of the sandbox. The same goes for
 a server that can itself log in here.
