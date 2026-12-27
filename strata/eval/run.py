@@ -32,6 +32,8 @@ EFFORT = {"qwen4": "xhigh", "nano": "max", "glimmer": "xhigh"}
 # Seconds per task. Over a whole run, reading included, Nano took 2.18 times as long
 # per written token as Qwen, so these give both about the same amount of work.
 LIMITS = {"qwen4": 600, "nano": 1320, "glimmer": 1320}
+# These tasks get the same time for every model, and their prompt states it.
+TASK_LIMITS = {"tariff": 2700}
 # Per reply, the same for all, and generous: neither maker advises a tight limit
 # or a thinking budget. Sampling is left to the server.
 MAX_TOKENS = 65536
@@ -331,7 +333,7 @@ def run(args):
             for name in todo:
                 if time.time() >= deadline:
                     break
-                limit = args.limit or LIMITS[model]
+                limit = args.limit or TASK_LIMITS.get(name) or LIMITS[model]
                 try:
                     result = run_coding(args.agent, model, TASKS / name,
                                         out / model / name, limit, socket)

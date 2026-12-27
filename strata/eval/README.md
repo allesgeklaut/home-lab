@@ -48,10 +48,11 @@ Taken from the makers' model cards, not tuned on these tasks.
 
 ## Time
 
-Qwen gets 10 minutes per task, Nano and Glimmer 22 (`--limit` overrides it). The `tariff`
-results of 2026-12-26 used 44 minutes for every model (`--limit 2640`); at 22
-Glimmer had not written any code. On this machine Nano writes about 38 and
-reads about 480 tokens a second, Qwen about 80 and 1470. Most of a run is writing,
+Qwen gets 10 minutes per task, Nano and Glimmer 22. `tariff` gets 45 minutes for
+every model, and its prompt says so and asks to save working code early; runs
+from before 2026-12-27 had neither line and do not compare. `--limit` overrides
+the times, which then no longer match that prompt. On this machine Nano writes
+about 38 and reads about 480 tokens a second, Qwen about 80 and 1470. Most of a run is writing,
 and over a whole run Nano took 2.18 times as long per written token. A task stopped
 at its limit is still tested on what is on disk. Nothing new starts after `--until`
 (default 05:30, ahead of the 07:00 security watch). Loading any other local model
