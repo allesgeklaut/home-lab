@@ -218,6 +218,10 @@
       }
     }
   },
+  "policies": [
+    { "action": "provider.use", "resource": "opencode-go", "effect": "deny" },
+    { "action": "provider.use", "resource": "mistral", "effect": "deny" }
+  ],
   "permissions": [
     { "action": "cloudflare_*", "resource": "*", "effect": "ask" },
     { "action": "cloudflare_*_get", "resource": "*", "effect": "allow" },

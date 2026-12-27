@@ -12,7 +12,7 @@ lifecycle of every GPU-holding container on the host.
 | **comfyui-proxy** | ComfyUI-protocol lifecycle proxy on `:8189`. Open WebUI's ComfyUI image engine points here instead of at ComfyUI. |
 
 Secrets: master key in `/opt/secrets/litellm.key`; provider credentials in
-`/opt/secrets/litellm.env`; Mistral's `MISTRAL_API_KEY` in
+`/opt/secrets/litellm.env`; Mistral's `MISTRAL_API_KEY` (parked, see below) in
 `/opt/secrets/mistral.env`; Strata's `API_KEY` for Nano requests and metrics
 in `/opt/secrets/strata.env`; separate restricted lifecycle credentials in
 `/opt/secrets/lifecycle-litellm.env` and `/opt/secrets/lifecycle-comfyui-proxy.env`.
@@ -22,8 +22,32 @@ After changing an env file, recreate the LiteLLM container to load it;
 a plain restart does not reload Compose `env_file` values.
 When rotating Strata's key, also recreate `strata-nano` (leave it stopped)
 and the dashboard's `radiance-metrics` relay if installed.
-When adding or removing a route, keep `OPENCODE_GO_MODELS` in compose.yml in
+When adding or removing a Go route, keep `OPENCODE_GO_MODELS` in compose.yml in
 sync so the session-header callback keeps tagging the Go routes.
+
+## Parked providers
+
+OpenCode Go and the Mistral API are switched off since 2026-12 because their
+subscriptions ended. Keys, callbacks and model settings are kept.
+
+To bring back **OpenCode Go**:
+
+1. `config/config.yaml`: uncomment the `PARKED: OpenCode Go` block. If the key
+   changed, update `OPENCODE_GO_API_KEY` in `/opt/secrets/litellm.env`.
+   Then `docker compose up -d --force-recreate --no-deps litellm`.
+2. `../opencode.json`: delete the `opencode-go` line under `policies`, and
+   `/connect` again if the key changed.
+3. `../dashboard/.env`: `OPENCODE_GO_ENABLED=true`, then in `../dashboard`
+   `docker compose up -d --force-recreate --no-deps homelab-ctrl`.
+4. `../webui/opencode/config/opencode.json`: allow `opencode-go` under
+   `policies` and in the plugin's `models`; `docker restart open-terminal`.
+5. Optional, these ran on Go before: the Open WebUI system models
+   (`system_model.default` and `.external`, was `hy4-flash`) and
+   `../.opencode/agent/vision.md` (was `opencode-go/deepseek-v4.1-flash#low`).
+
+To bring back **Mistral**: uncomment the `PARKED: Mistral API` block, recreate
+LiteLLM, and delete the `mistral` line under `policies` in `../opencode.json`.
+Speech now runs locally; `../webui/README.md` has the old Voxtral values.
 
 ## Response speed in Open WebUI
 

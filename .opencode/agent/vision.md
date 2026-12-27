@@ -1,7 +1,7 @@
 ---
 description: Read-only image describer for models without vision. Reads image files (sprites, sheets, screenshots, mock-ups) and returns structured, objective visual reports answering specific questions. Cannot edit files, run commands, or delegate.
 mode: subagent
-model: opencode-go/deepseek-v4.1-flash#low
+model: openai/gpt-6-luna#low
 steps: 8
 permissions:
   - action: "*"

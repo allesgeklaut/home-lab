@@ -1,5 +1,5 @@
 model_list:
-  # ChatGPT subscription via Codex OAuth, distinct from OpenCode Go aliases.
+  # ChatGPT subscription via Codex OAuth, under chatgpt-* aliases.
   - model_name: chatgpt-gpt-6.2-sol
     litellm_params:
       model: chatgpt/gpt-6.2-sol
@@ -24,48 +24,51 @@ model_list:
     model_info:
       mode: responses
 
-  # Mistral voice + embedding only (chat moved to OpenCode Go). Key loaded
-  # from /opt/secrets/mistral.env; these routes die when Mistral Pro is
-  # cancelled and get self-hosted replacements then.
-  # Voxtral TTS 3 for Open WebUI voice chat, exposed on the OpenAI speech route
-  # (POST /v1/audio/speech). The `voice` value Open WebUI sends is rewritten by
-  # the VoxtralVoiceAlias callback (see custom_callbacks.py): readable names
-  # (heidi, mary, mary-uk, harriet, paul-cheerful, ...) map to Mistral preset
-  # voice IDs, and
-  # "auto" uses a lightweight per-chunk language heuristic (umlauts + common
-  # word lists): German -> Heidi, English -> Mary (UK); ties/ambiguous chunks
-  # and other languages default to Heidi. "harriet" remains an explicit alias
-  # for Harriet. OpenAI voice names (alloy, nova, ...) are auto-mapped by
-  # litellm; preset IDs and UUIDs pass through.
-  - model_name: voxtral-tts
-    litellm_params:
-      model: mistral/voxtral-mini-tts-3-0
-      api_key: os.environ/MISTRAL_API_KEY
-    model_info:
-      mode: audio_speech
-
-  # Voxtral Small Transcribe 3 batch transcription for Open WebUI voice input
-  # (POST /v1/audio/transcriptions). Open WebUI records, then transcribes;
-  # the realtime variant is for streaming pipelines and not used here. The
-  # VoxtralSttContextBias callback injects a home-lab vocabulary context_bias
-  # into every request (see custom_callbacks.py).
-  - model_name: voxtral-stt
-    litellm_params:
-      model: mistral/voxtral-small-transcribe-3-0
-      api_key: os.environ/MISTRAL_API_KEY
-    model_info:
-      mode: audio_transcription
-
-  # Mistral Embed for Open WebUI document RAG (POST /v1/embeddings).
-  # The plain model name is the always-current alias (no -latest suffix).
-  # Switching the embedding model requires re-embedding existing documents
-  # (Open WebUI Admin -> Documents -> Reindex); see webui README.
-  - model_name: mistral-embed
-    litellm_params:
-      model: mistral/mistral-embed
-      api_key: os.environ/MISTRAL_API_KEY
-    model_info:
-      mode: embedding
+  # >>> PARKED: Mistral API (subscription ended 2026-12). To restore, uncomment
+  # to the <<< line and follow "Parked providers" in README.md.
+  # # Mistral voice + embedding only (chat moved to OpenCode Go). Key loaded
+  # # from /opt/secrets/mistral.env; these routes die when Mistral Pro is
+  # # cancelled and get self-hosted replacements then.
+  # # Voxtral TTS 3 for Open WebUI voice chat, exposed on the OpenAI speech route
+  # # (POST /v1/audio/speech). The `voice` value Open WebUI sends is rewritten by
+  # # the VoxtralVoiceAlias callback (see custom_callbacks.py): readable names
+  # # (heidi, mary, mary-uk, harriet, paul-cheerful, ...) map to Mistral preset
+  # # voice IDs, and
+  # # "auto" uses a lightweight per-chunk language heuristic (umlauts + common
+  # # word lists): German -> Heidi, English -> Mary (UK); ties/ambiguous chunks
+  # # and other languages default to Heidi. "harriet" remains an explicit alias
+  # # for Harriet. OpenAI voice names (alloy, nova, ...) are auto-mapped by
+  # # litellm; preset IDs and UUIDs pass through.
+  # - model_name: voxtral-tts
+  #   litellm_params:
+  #     model: mistral/voxtral-mini-tts-3-0
+  #     api_key: os.environ/MISTRAL_API_KEY
+  #   model_info:
+  #     mode: audio_speech
+  #
+  # # Voxtral Small Transcribe 3 batch transcription for Open WebUI voice input
+  # # (POST /v1/audio/transcriptions). Open WebUI records, then transcribes;
+  # # the realtime variant is for streaming pipelines and not used here. The
+  # # VoxtralSttContextBias callback injects a home-lab vocabulary context_bias
+  # # into every request (see custom_callbacks.py).
+  # - model_name: voxtral-stt
+  #   litellm_params:
+  #     model: mistral/voxtral-small-transcribe-3-0
+  #     api_key: os.environ/MISTRAL_API_KEY
+  #   model_info:
+  #     mode: audio_transcription
+  #
+  # # Mistral Embed for Open WebUI document RAG (POST /v1/embeddings).
+  # # The plain model name is the always-current alias (no -latest suffix).
+  # # Switching the embedding model requires re-embedding existing documents
+  # # (Open WebUI Admin -> Documents -> Reindex); see webui README.
+  # - model_name: mistral-embed
+  #   litellm_params:
+  #     model: mistral/mistral-embed
+  #     api_key: os.environ/MISTRAL_API_KEY
+  #   model_info:
+  #     mode: embedding
+  # <<< PARKED: Mistral API
 
   # Mistral 5 Nano on Strata (`strata-nano`): the Ultra pack, 256K, one request
   # at a time (strata/.env-nano).
@@ -113,56 +116,61 @@ model_list:
       allowed_openai_params:
         - reasoning_effort
 
-  # OpenCode Go subscription models (https://opencode.ai/docs/go/).
-  # Key: OPENCODE_GO_API_KEY in /opt/secrets/litellm.env.
-  # The Go gateway requires x-opencode-session on every request; the
-  # OpenCodeGoSessionHeader callback in custom_callbacks.py adds it (and a
-  # fixed User-Agent) for the model names in OPENCODE_GO_MODELS (compose.yml).
-  # All four use the OpenAI-compatible chat/completions endpoint and accept
-  # reasoning_effort. Keep this list and OPENCODE_GO_MODELS in sync.
-  # ------------------------------------------------------------------------
-  - model_name: glm-5.3
-    litellm_params:
-      model: openai/glm-5.3
-      api_base: https://opencode.ai/zen/go/v1
-      api_key: os.environ/OPENCODE_GO_API_KEY
-      # Go supports reasoning_effort (budget-mapped upstream); without this
-      # litellm rejects the param as unsupported for the model.
-      allowed_openai_params:
-        - reasoning_effort
-
-  # DeepSeek V4.1 Flash 1214 (canonical deepseek/deepseek-v4.1-flash-1214).
-  - model_name: deepseek-v4.1-flash
-    litellm_params:
-      model: openai/deepseek-v4.1-flash
-      api_base: https://opencode.ai/zen/go/v1
-      api_key: os.environ/OPENCODE_GO_API_KEY
-      # Go supports reasoning_effort (budget-mapped upstream); without this
-      # litellm rejects the param as unsupported for the model.
-      allowed_openai_params:
-        - reasoning_effort
-
-  - model_name: kimi-k3.1-pro
-    litellm_params:
-      model: openai/kimi-k3.1-pro
-      api_base: https://opencode.ai/zen/go/v1
-      api_key: os.environ/OPENCODE_GO_API_KEY
-      allowed_openai_params:
-        - reasoning_effort
-
-  # Open WebUI utility/task model (task.model.default and task.model.external).
-  - model_name: hy4-flash
-    litellm_params:
-      model: openai/hy4-flash
-      api_base: https://opencode.ai/zen/go/v1
-      api_key: os.environ/OPENCODE_GO_API_KEY
-      allowed_openai_params:
-        - reasoning_effort
+  # >>> PARKED: OpenCode Go (subscription ended 2026-12). To restore, uncomment
+  # to the <<< line and follow "Parked providers" in README.md.
+  # # OpenCode Go subscription models (https://opencode.ai/docs/go/).
+  # # Key: OPENCODE_GO_API_KEY in /opt/secrets/litellm.env.
+  # # The Go gateway requires x-opencode-session on every request; the
+  # # OpenCodeGoSessionHeader callback in custom_callbacks.py adds it (and a
+  # # fixed User-Agent) for the model names in OPENCODE_GO_MODELS (compose.yml).
+  # # All four use the OpenAI-compatible chat/completions endpoint and accept
+  # # reasoning_effort. Keep this list and OPENCODE_GO_MODELS in sync.
+  # # ------------------------------------------------------------------------
+  # - model_name: glm-5.3
+  #   litellm_params:
+  #     model: openai/glm-5.3
+  #     api_base: https://opencode.ai/zen/go/v1
+  #     api_key: os.environ/OPENCODE_GO_API_KEY
+  #     # Go supports reasoning_effort (budget-mapped upstream); without this
+  #     # litellm rejects the param as unsupported for the model.
+  #     allowed_openai_params:
+  #       - reasoning_effort
+  #
+  # # DeepSeek V4.1 Flash 1214 (canonical deepseek/deepseek-v4.1-flash-1214).
+  # - model_name: deepseek-v4.1-flash
+  #   litellm_params:
+  #     model: openai/deepseek-v4.1-flash
+  #     api_base: https://opencode.ai/zen/go/v1
+  #     api_key: os.environ/OPENCODE_GO_API_KEY
+  #     # Go supports reasoning_effort (budget-mapped upstream); without this
+  #     # litellm rejects the param as unsupported for the model.
+  #     allowed_openai_params:
+  #       - reasoning_effort
+  #
+  # - model_name: kimi-k3.1-pro
+  #   litellm_params:
+  #     model: openai/kimi-k3.1-pro
+  #     api_base: https://opencode.ai/zen/go/v1
+  #     api_key: os.environ/OPENCODE_GO_API_KEY
+  #     allowed_openai_params:
+  #       - reasoning_effort
+  #
+  # # Open WebUI utility/task model (task.model.default and task.model.external).
+  # - model_name: hy4-flash
+  #   litellm_params:
+  #     model: openai/hy4-flash
+  #     api_base: https://opencode.ai/zen/go/v1
+  #     api_key: os.environ/OPENCODE_GO_API_KEY
+  #     allowed_openai_params:
+  #       - reasoning_effort
+  # <<< PARKED: OpenCode Go
 
 litellm_settings:
   # Register the idle-manager callback (pre-call start + idle-stop), the
   # OpenCode Go session-header callback, the Voxtral voice-alias/language-router
   # callback, and the Voxtral STT context-bias (home-lab vocabulary) callback.
+  # The last three only act on parked routes; they stay registered so restoring
+  # a provider needs no change here.
   callbacks:
     # Start timing before the idle manager can cold-start a local model.
     - custom_callbacks.inference_metrics
