@@ -23,6 +23,8 @@ services:
     command:
       - --port=8931
       - --host=127.0.0.1
+      # Clients use either name; by default only localhost is accepted (403 otherwise).
+      - --allowed-hosts=localhost:8931,127.0.0.1:8931
       - --headless
       - --browser=chromium
       - --isolated
