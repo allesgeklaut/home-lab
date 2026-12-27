@@ -65,7 +65,7 @@ services:
       - EXTRA_GPU_CONTAINERS=comfyui
       # OpenCode Go models (user-facing names). The OpenCodeGoSessionHeader
       # callback adds the mandatory x-opencode-session header and a fixed
-      # User-Agent for these.
+      # User-Agent for these. Inert while the routes are parked (README.md).
       - >-
         OPENCODE_GO_MODELS=glm-5.3,deepseek-v4.1-flash,kimi-k3.1-pro,hy4-flash
       # Shared entrypoint wrapper: reads the master key from the mounted
