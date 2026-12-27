@@ -37,10 +37,9 @@ Taken from the makers' model cards, not tuned on these tasks.
 
 - **Thinking:** each model's highest level (Qwen `xhigh`, Nano `max`, Glimmer
   `xhigh`).
-- **Sampling:** OpenCode sends none, so the server's settings apply: Radiance
-  uses `radiance/nano.yaml`'s values for Nano (1.0 / top_p 1.0 / min_p 0.005)
-  and its defaults for the other files. Earlier Qwen and Nano results ran on
-  Strata, with each model card's own values.
+- **Sampling:** OpenCode omits sampling parameters, so Nano uses Strata's
+  model defaults and Qwen4 and Glimmer use Radiance's defaults. Earlier
+  Radiance Nano runs used temperature 1.0, top_p 1.0 and min_p 0.005.
 - **Earlier reasoning** is sent back with later steps.
 - **Output:** up to 64k tokens per reply, no thinking budget.
 

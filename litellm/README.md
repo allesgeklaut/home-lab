@@ -13,12 +13,15 @@ lifecycle of every GPU-holding container on the host.
 
 Secrets: master key in `/opt/secrets/litellm.key`; provider credentials in
 `/opt/secrets/litellm.env`; Mistral's `MISTRAL_API_KEY` in
-`/opt/secrets/mistral.env`; separate restricted lifecycle credentials in
+`/opt/secrets/mistral.env`; Strata's `API_KEY` for Nano requests and metrics
+in `/opt/secrets/strata.env`; separate restricted lifecycle credentials in
 `/opt/secrets/lifecycle-litellm.env` and `/opt/secrets/lifecycle-comfyui-proxy.env`.
 The Portainer administrator credential belongs only to the lifecycle gateway.
 Keep secret files outside the repository with restricted permissions (`0600`).
 After changing an env file, recreate the LiteLLM container to load it;
 a plain restart does not reload Compose `env_file` values.
+When rotating Strata's key, also recreate `strata-nano` (leave it stopped)
+and the dashboard's `radiance-metrics` relay if installed.
 When adding or removing a route, keep `OPENCODE_GO_MODELS` in compose.yml in
 sync so the session-header callback keeps tagging the Go routes.
 
