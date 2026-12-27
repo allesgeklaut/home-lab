@@ -1,6 +1,6 @@
 # Local model comparison: Qwen4 vs Mistral 5 Nano Ultra
 
-Both models work as OpenCode agents on the same ten tasks. Hidden tests score
+Both models work as OpenCode agents on the same twelve tasks. Hidden tests score
 the result. `--agent vibe` uses Mistral Vibe instead of
 OpenCode, with `vibe.toml`. Muse Glimmer 1.5 (`glimmer`, on Radiance) can be
 run as a third model.
@@ -17,6 +17,8 @@ run as a third model.
 | `query` | write a SQL SELECT engine that behaves like SQLite |
 | `sheet` | write a spreadsheet engine with cycles, row changes and speed limits |
 | `journal` | find the bugs that break a crash-safe key-value store |
+| `memo` | write an incremental engine that runs exactly the functions its rules allow |
+| `tariff` | work out a fee calculator's rules from 2500 past bills and an outdated leaflet |
 
 Each task folder has `prompt.md`, `repo/` (what the agent gets), `hidden/` (tests
 it never sees) and `solution/` (proves the task can be done).
@@ -46,7 +48,9 @@ Taken from the makers' model cards, not tuned on these tasks.
 
 ## Time
 
-Qwen gets 10 minutes per task, Nano and Glimmer 22 (`--limit` overrides it). On this machine Nano writes about 38 and
+Qwen gets 10 minutes per task, Nano and Glimmer 22 (`--limit` overrides it). The `tariff`
+results of 2026-12-26 used 44 minutes for every model (`--limit 2640`); at 22
+Glimmer had not written any code. On this machine Nano writes about 38 and
 reads about 480 tokens a second, Qwen about 80 and 1470. Most of a run is writing,
 and over a whole run Nano took 2.18 times as long per written token. A task stopped
 at its limit is still tested on what is on disk. Nothing new starts after `--until`
@@ -77,9 +81,11 @@ compare them with newer ones.
 
 ## Reading the results
 
-- Ten tasks, one run each: only a clear gap means anything.
+- Twelve tasks, one run each: only a clear gap means anything.
 - `query`, `sheet` and `journal` were added on 2026-12-23, after Nano had solved the
   other seven, to be harder.
+- `memo` and `tariff` were added on 2026-12-26, after Glimmer had solved the three
+  before them.
 - The `leases` start code already passes 6 of its 8 tests (behaviour is right, speed
   is not), so look at solved tasks before the share of tests.
 - The first seven are meant to have Qwen pass about half. All were chosen by judgement.
