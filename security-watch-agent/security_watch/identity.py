@@ -10,6 +10,18 @@ ADVISORY_TOKEN = re.compile(
 )
 
 
+# Models copy the review's own W numbers into titles. They change every run.
+_REVIEW_PREFIX = re.compile(
+    r"^\s*(?:standing\s+)?W\d+(?:\s*/\s*W\d+)*"
+    r"(?:\s+(?:still affected|reconfirmed)(?:\s+\d{4}-\d{2}-\d{2})?)?\s*:\s*",
+    re.IGNORECASE,
+)
+
+
+def clean_title(title: str) -> str:
+    return _REVIEW_PREFIX.sub("", title)
+
+
 def advisory_ids(*texts: str | None) -> set[str]:
     """Upper-cased GHSA/CVE identifiers found in the given texts."""
 

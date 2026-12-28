@@ -20,7 +20,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from .identity import ADVISORY_TOKEN, advisory_ids, finding_key
+from .identity import ADVISORY_TOKEN, advisory_ids, clean_title, finding_key
 from .inventory import InventoryError, load_inventory
 from .models import MAX_COMPONENTS, Inventory, InventoryComponent, SecurityReport
 from .prune import prune
@@ -696,6 +696,7 @@ def _canonicalize_standing(
     key_map: dict[str, str] = {}
     survivors: dict[str, str] = {}
     for key, item in stored.items():
+        item = dict(item, title=clean_title(item["title"]))
         new_key = _snapshot_key(item)
         key_map[key] = new_key
         previous = canonical.get(new_key)

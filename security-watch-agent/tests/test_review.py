@@ -4,7 +4,7 @@ import time
 import pytest
 
 from security_watch import orchestrate
-from security_watch.identity import finding_key
+from security_watch.identity import clean_title, finding_key
 from security_watch.review import Journal, _meets_target, annotate, reference
 from security_watch.runner_validate import ReportInputError, _load_research
 
@@ -379,23 +379,29 @@ def test_docker_fixed_threshold(journal, tmp_path, version, accepted):
     assert bool(decision) is accepted
 
 
-def test_wrong_docker_threshold_and_attributed_older_build(journal, tmp_path):
-    for query, version, target in [
-        ("updates", "5:29.10.2", "29.10.10"),
-        ("docker-ce", "5:29.10.2", "29.10.10"),
-        ("docker-ce", "5:29.10.0", "29.10.1"),
-    ]:
-        assert not _resolve_package(
-            journal,
-            tmp_path,
-            "docker-ce",
-            version,
-            "5:29.10.1",
-            "CVE-2025-1234",
-            URL1,
-            f"Affected versions: Docker Engine before {target}",
-            query,
-        )
+@pytest.mark.parametrize(
+    "name, installed, target, accepted",
+    [
+        ("docker-ce", "5:29.10.2-1~debian.13~trixie", "5:29.10.1", True),
+        ("docker-ce", "5:29.10.0-1~debian.13~trixie", "5:29.10.1", False),
+        ("docker-ce", "5:29.10.2-1~debian.13~trixie", "29.10.1", False),  # No epoch.
+        ("containerd.io", "2.4.4-1~ubuntu.24.04~noble", "2.4.4", True),
+        ("containerd.io", "2.4.5-1~debian.13~trixie", "2.4.4", True),
+        ("containerd.io", "2.4.3-1~debian.13~trixie", "2.4.4", False),
+        ("containerd.io", "2.3.9-1~debian.13~trixie", "2.4.4", False),
+        ("containerd.io", "2.4.4~rc1", "2.4.4", False),
+        ("containerd.io", "2.4.4-1~ubuntu.24.04~noble", "not stated", False),
+        ("containerd.io", "2.4.4-1~ubuntu.24.04~noble", "runc >=1.5.4 / 1.6.0", False),
+    ],
+)
+def test_docker_packages_need_no_matching_sentence(
+    journal, tmp_path, name, installed, target, accepted
+):
+    decision = _resolve_package(
+        journal, tmp_path, name, installed, target,
+        "CVE-2025-1234", URL1, "Release notes",
+    )
+    assert bool(decision) is accepted
 
 
 @pytest.mark.parametrize(
@@ -458,25 +464,6 @@ def test_repeated_url_does_not_transfer_evidence_between_hosts(journal, tmp_path
     other[1]["data"]["input"]["query"] = "CVE-2025-1234"
     path.write_text("".join(json.dumps(event) + "\n" for event in first + other))
     assert journal.resolutions(path, inv)
-
-
-@pytest.mark.parametrize(
-    "excerpt, accepted",
-    [
-        ("| **Fixed in** | **Docker Engine 29.10.1**, released 24 November", True),
-        ("CVE-2025-1234 affects Docker Engine < 29.10.1. Check status", True),
-        ("Not fixed in Docker Engine 29.10.1", False),
-        ("Fixed in Docker Engine 29.10.10", False),
-        ("Fixed in Docker Engine 29.10.1-rc1", False),
-        ("CVE-2025-1234 affects Docker Engine < 29.10.10", False),
-    ],
-)
-def test_docker_fix_wordings(journal, tmp_path, excerpt, accepted):
-    decision = _resolve_package(
-        journal, tmp_path, "docker-ce", "5:29.10.2-1~debian.13~trixie", "5:29.10.1",
-        "CVE-2025-1234", URL1, excerpt,
-    )
-    assert bool(decision) is accepted
 
 
 @pytest.mark.parametrize(
@@ -573,3 +560,32 @@ def test_recorded_target_still_needs_an_upgrade_and_a_fixed_decision(journal, tm
     assert not resolve(evidence_refs=["Sunknown"])
     journal.standing["W1"]["installed_version"] = "7.3.9-1-generic"
     assert not resolve()
+
+
+@pytest.mark.parametrize(
+    "title, cleaned",
+    [
+        ("W1: running main kernel", "running main kernel"),
+        ("Standing W17 still affected 2026-12-23: libssl", "libssl"),
+        ("Standing W15 reconfirmed 2026-12-24: sudo", "sudo"),
+        ("W10/W11: runc", "runc"),
+        ("W3C parser: overflow", "W3C parser: overflow"),
+        ("Upgrade needed (W24)", "Upgrade needed (W24)"),
+    ],
+)
+def test_review_numbers_leave_titles(title, cleaned):
+    assert clean_title(title) == cleaned
+
+
+def test_submitted_and_stored_titles_lose_review_numbers(journal, tmp_path):
+    item = dict(finding(search(journal, tmp_path)), title="W1: Web App issue")
+    assert journal.submit(item) == "F1"
+    assert journal.state["findings"]["F1"]["title"] == "Web App issue"
+    stored = {
+        "old": {
+            "component_id": "web-app", "title": "W3: Web App issue",
+            "advisory": "CVE-2025-1234", "first_seen": "a", "last_checked": "b",
+        }
+    }
+    items, _, _ = orchestrate._canonicalize_standing(stored)
+    assert [row["title"] for row in items.values()] == ["Web App issue"]

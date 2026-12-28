@@ -12,7 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .evidence import normalize_url
-from .identity import advisory_ids, finding_key
+from .identity import advisory_ids, clean_title, finding_key
 from .inventory import load_inventory
 from .models import Finding, ReportOverview
 from .prune import runtime_package
@@ -146,13 +146,21 @@ def schemas():
     ]
 
 
+DOCKER_PACKAGES = {"docker-ce", "containerd.io"}
+
+
 def _meets_target(component, target):
     """Compare upstream releases when the target names this product's own.
+
+    Docker's own packages only differ from the release by their suffix, so a
+    newer patch on the recorded branch is enough.
 
     Kernels need a listed fix on the installed stable branch; other products
     need an explicit leading ">= release". Anything else stays undecided.
     """
     target = target or ""
+    if component.name in DOCKER_PACKAGES:
+        return _fixed_build(component, target)
     if component.name == "Linux kernel" or component.name.startswith("linux-image-"):
         installed = re.match(r"(?:\d+:)?(\d+)\.(\d+)\.(\d+)", component.version)
         if not installed:
@@ -187,9 +195,10 @@ def _fixed_build(component, target):
         return False
     if installed == target:
         return True
-    # Debian Docker CE packages add an epoch and a distribution revision.
-    if component.name == "docker-ce":
-        pattern = r"(\d+:\d+\.\d+\.)(\d+)"
+    # Docker's repository adds a revision, a distribution and, for docker-ce,
+    # an epoch.
+    if component.name in DOCKER_PACKAGES:
+        pattern = r"((?:\d+:)?\d+\.\d+\.)(\d+)"
         current = re.fullmatch(
             pattern + r"(?:-\d+~(?:debian|ubuntu)\.\d+(?:\.\d+)?~[a-z]+)?", installed
         )
@@ -225,16 +234,6 @@ def _package_fix(prior, inventory, ids, results, receipts, standing):
                     rf"(?:^|[.!?]\s+)(?i:fixed in)\s+{build}(?=\.?(?:$|\s))", text
                 ):
                     return True
-                if component.name == "docker-ce":
-                    release = re.escape(version.split(":")[-1])
-                    if re.search(
-                        r"(?:(?i:affected versions)\W+Docker Engine before"
-                        r"|(?i:(?<!not )fixed in)\W+Docker Engine"
-                        r"|(?i:(?<!not )affects) Docker Engine <)"
-                        rf" {release}(?![\w+~:-]|\.\w)",
-                        text,
-                    ):
-                        return True
             # The vendor announcement this item already cites may name the
             # fixed release in its headline without repeating the CVE.
             if (
@@ -389,6 +388,8 @@ class Journal:
             raise TypeError("Expected finding object")
         item = dict(raw)
         replace = item.pop("replace_id", None)
+        if isinstance(item.get("title"), str):
+            item["title"] = clean_title(item["title"])
         findings = self.state["findings"]
         if replace is not None and (
             not isinstance(replace, str) or replace not in findings
