@@ -116,6 +116,8 @@ It copies generated MP4s into owned chat storage and adds a playable inline
 player automatically. Standard MCP clients still receive the same poster/URL
 results; no MP4 base64 is added.
 
+Images are saved under **`output/mcp-video/images/`** (H3 images under `h3/`),
+which Open WebUI can read for full-size attachments.
 Video/GIF outputs and posters are saved under **`output/mcp-video/`**;
 conditioning intermediates and staged latents use its `conditioning/` and
 `staged/` subfolders. Existing experiment files/links are left untouched.

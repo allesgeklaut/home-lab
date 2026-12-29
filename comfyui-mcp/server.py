@@ -829,6 +829,13 @@ def image_status() -> str:
     return "\n".join(lines)
 
 
+def _save_in_server_folder(workflow):
+    """Keep image results under VIDEO_PREFIX, which Open WebUI can read."""
+    save_node, save = _node_by_class(workflow, "SaveImage")
+    save["inputs"]["filename_prefix"] = f"{VIDEO_PREFIX}/images/{save['inputs']['filename_prefix']}"
+    return save_node
+
+
 def _generate_once(prompt, negative_prompt, width, height, steps, gen_seed):
     """Build and run one text-to-image pass; return (entry, save_node)."""
     workflow = _load_workflow(T2I_WORKFLOW)
@@ -845,7 +852,7 @@ def _generate_once(prompt, negative_prompt, width, height, steps, gen_seed):
         # identical to max(w,h) only for squares, correct for every aspect
         te["inputs"]["resolution"] = round((width * height) ** 0.5 / 32) * 32
     _apply_sampler(workflow, gen_seed, steps)
-    save_node, _ = _node_by_class(workflow, "SaveImage")
+    save_node = _save_in_server_folder(workflow)
 
     return _submit_and_wait(workflow), save_node
 
@@ -947,7 +954,7 @@ def _edit_once(uploads, prompt, steps, gen_seed):
     _, te = _node_by_class(workflow, "TextEncodeQwenImage21")
     te["inputs"]["prompt"] = prompt
     _apply_sampler(workflow, gen_seed, steps)
-    save_node, _ = _node_by_class(workflow, "SaveImage")
+    save_node = _save_in_server_folder(workflow)
 
     return _submit_and_wait(workflow), save_node
 

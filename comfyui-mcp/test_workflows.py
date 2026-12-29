@@ -26,10 +26,11 @@ def load_cleaner():
 def load_builder(path, name="_edit_once"):
     # Exercise the real builder without importing/registering the MCP server.
     source = ast.parse((ROOT / "comfyui-mcp/server.py").read_text())
-    names = {"_load_workflow", "_node_by_class", "_load_image_nodes", "_apply_sampler", name}
+    names = {"_load_workflow", "_node_by_class", "_load_image_nodes", "_apply_sampler", "_save_in_server_folder", name}
     functions = [n for n in source.body if isinstance(n, ast.FunctionDef) and n.name in names]
     namespace = {
         "json": json,
+        "VIDEO_PREFIX": "mcp-video",
         "EDIT_WORKFLOW": str(path),
         "T2I_WORKFLOW": str(path),
         "_submit_and_wait": lambda workflow: workflow,
