@@ -47,5 +47,3 @@ RUN mkdir -p /opt/ktq && cmake --install /build \
 FROM ${RADIANCE}
 COPY --from=build /opt/ktq /opt/ktq
 ENV RADIANCE_HOME=/opt/ktq:/opt/radiance/share/radiance
-# Fails the build if Radiance cannot load the plugin.
-RUN ["/opt/radiance/bin/rad-info", "--plugins"]

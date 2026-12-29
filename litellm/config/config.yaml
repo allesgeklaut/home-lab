@@ -95,8 +95,7 @@ model_list:
         - chat_template_kwargs
 
   # Muse Glimmer 1.5 30B on Radiance (`radiance-glimmer`, stack
-  # /opt/stacks/radiance): IQ4R-S, 256K, about 55 tok/s on reasoning and 165 on
-  # code.
+  # /opt/stacks/radiance): KTQ m335, 208K, about 100 tok/s.
   - model_name: muse-glimmer
     litellm_params:
       model: openai/muse-glimmer
