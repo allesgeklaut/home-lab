@@ -22,7 +22,7 @@ also owns `/view` (serves saved output files while ComfyUI is stopped).
 | `generate_gif(prompt, size=384, seconds=1.0, width=360, fps=8, colors=128, seed=None)` | meme/reaction preset: LTX render, then a small looping GIF returned inline. |
 | `h3_image(prompt, width=0, height=0, seed=None)` | MiniMax H3-Image t2i: photoreal, RGB only (no alpha), 6-step distilled; `0/0` = native 2048×2048, up to 4096². |
 | `h3_edit_image(image_path, prompt, seed=None)` | MiniMax H3-Image instruction edit; address the image as `<Picture 1>`. |
-| `h3_video(prompt, seconds=8.0, width=1344, height=768, seed=None)` | MiniMax H3 t2v: photoreal with native stereo audio; 4-step turbo, ~10–25 min for 8 s (CPU-contention dependent). |
+| `h3_video(prompt, seconds=8.0, width=1344, height=768, seed=None)` | MiniMax H3 t2v: photoreal with native stereo audio; 4-step turbo, about 10 min for 8 s. |
 | `h3_i2v(image_path, prompt, seconds=5.0, width=1344, height=768, seed=None)` | MiniMax H3 first-frame image-to-video; same pipeline and constraints as `h3_video`. |
 
 The image tools return the saved path(s) under the ComfyUI output directory
@@ -69,21 +69,22 @@ stylized/animation looks and its staged refinement chain.
 
 Constraints and behavior:
 
-- The 32B text encoder runs **on the CPU** (`CLIPLoader device="cpu"`, nvfp4
-  weights) in every H3 template: the GPU int8_convrot path destabilized host
-  RAM, and triton's nvfp4 kernels crashed the process while the encoder ran
-  on the GPU. The CPU recipe held host RAM flat (~38/64 GiB peak) across all
-  tested modes. The offline tests pin `device="cpu"` so a template edit
-  cannot silently regress to the unstable path.
+- The 32B text encoder (nvfp4) runs **on the GPU** in every H3 template.
+  ComfyUI's Dynamic VRAM (ROCm 7.14+) streams its weights: an H3 image went from
+  175 s to 16 s with over 40 GiB of host RAM free. On the older stack it was
+  pinned to the CPU because the GPU path crashed. H3 video has not been run
+  since the move; watch host RAM on the first one.
+- `h3_edit_image` scales the input to about 4 MP first. The model is made for
+  large canvases, and a 1.6 MP edit came out oversaturated.
 - `h3_video`/`h3_i2v`: `seconds` 1..8 rounded to a multiple of 4 frames
   (24..192 at 24 fps); width/height multiples of 32, each edge 384..1344,
   short edge ≤ 768 (the turbo LoRA is 768p-calibrated; validated at
-  1344×768). Expect ~10 min for an 8 s clip unloaded, ~22 min with a CPU-bound
-  job competing (an LTX prompt encode doubled it in testing); these two tools
+  1344×768). About 10 min for an 8 s clip (measured with the
+  encoder still on the CPU); these two tools
   wait up to 40 minutes (2400 s) before interrupting, instead of the shared
   900 s poll budget the LTX-sized jobs use.
 - `h3_image`: `width`/`height` must be given together; 0/0 (default) =
-  native 2048×2048 (~4 MP, 2–4 min); explicit sizes are multiples of 32
+  native 2048×2048 (~4 MP); explicit sizes are multiples of 32
   up to 4096² (~16 MP — slow here).
 - H3 outputs land under **`output/mcp-video/h3/`**; videos return the MP4
   path plus a poster frame, like the LTX tools.
@@ -214,7 +215,7 @@ alone at `1`, the model's official path, where the negative prompt is ignored.
 The H3 templates carry the validated model set: `minimax_h3_image_pruned_w4a8`
 (image DiT, 6-step distilled), `minimax_h3_fl2va_pruned_w6a8` (video DiT) with
 the 4-step 768p turbo LoRA, the int8 video VAE, the fp32 audio VAE, and the
-fp16 image VAE — all behind the nvfp4 encoder pinned to the CPU as described
+fp16 image VAE — all behind the nvfp4 encoder on the GPU as described
 above.
 
 The image workflows run the Turbo UNet (`qwen_image_2.1_turbo_int8_convrot`) on
@@ -269,17 +270,17 @@ audio-driven lip-sync, which this tool does not expose yet.
 The first call after ComfyUI has idled out takes about a minute (container
 start plus model load). Measured on the RX 9060 XT / 64 GB host:
 
-- `h3_image()` at 2048×2048: 117.5 s warm, 217.9 s cold (A/B runs); the CPU
-  encoder dominates the cold start
+- `h3_image()` at 1536×1024: 16 s with ComfyUI already running (2026-12-29);
+  `h3_edit_image()` at 4 MP: 90 s
 - `h3_video()` t2v, 1344×768, 192 frames (8 s): 575.2 s end to end through the
   MCP tool path (cold start and model load included; the prompt itself ran
   566 s), output verified 1344×768 / 24 fps / 8.00 s / stereo AAC, host RAM
-  peaked ~38/64 GiB. The earlier A/B run took ~22 min for the same job while a
-  concurrent LTX Gemma CPU encode competed — budget for contention.
+  peaked ~38/64 GiB. Measured before the text encoder moved to the GPU.
 
-- `generate_image()` at 2048×2048, warm: ~60 s (1024×1024 is ~25–55 s)
-- `edit_image()` at a 1024 resolution budget: ~90 s for one image; multi-reference
-  edits cost more (two-reference smoke test: ~168 s)
+- `generate_image()` with ComfyUI already running: 2048×2048 38 s, 1024×1024 9 s
+  (2026-12-29)
+- `edit_image()` at the 1536 resolution budget: about 2 min for one image, most
+  of it in the text encoder (2026-12-29); more references cost more
 - `generate_video()` draft, 512×512: ~2 min at 4 s, ~2–3 min at 10 s
   (cached prompt; runs include the cold start, so expect ±1 min)
 - `generate_video()` final, 1024×576, 10 s: ~6 min
@@ -328,7 +329,7 @@ MCP builder and positional WebUI upload wiring, including alpha preservation and
 cleanup. Video tests cover draft/staged I2V links, all four staged phases,
 output prefixes, scoped latent cleanup, safe cancellation, bounded alpha
 previews, and image/video exclusion. H3 tests cover the four templates' model
-references (no deleted files, encoder pinned to the CPU), graph patching for
+references (no deleted files, encoder not pinned to the CPU), graph patching for
 t2i/edit/t2v/i2v, frame rounding, size validation, and result shaping. These
 are not a substitute for live tests.
 

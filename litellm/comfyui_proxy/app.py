@@ -59,7 +59,7 @@ log = logging.getLogger("comfyui-proxy")
 COMFYUI_CONTAINER = os.environ.get("COMFYUI_CONTAINER", "comfyui")
 UPSTREAM = os.environ.get("COMFYUI_UPSTREAM", "http://127.0.0.1:8188").rstrip("/")
 WS_UPSTREAM = UPSTREAM.replace("http://", "ws://", 1).replace("https://", "wss://", 1)
-HEALTH_URL = os.environ.get("COMFYUI_HEALTH", f"{UPSTREAM}/system_stats")
+HEALTH_URL = os.environ.get("COMFYUI_HEALTH", f"{UPSTREAM}/api/system_stats")
 GPU_CONTAINERS = [
     c.strip()
     for c in os.environ.get("GPU_CONTAINERS", "").split(",")
@@ -173,6 +173,11 @@ async def inflight_middleware(request: web.Request, handler):
 
 
 # ---------------------------------------------------------------- handlers
+
+
+def _route(path: str) -> str:
+    """ComfyUI serves its API both with and without /api; match on one form."""
+    return path.removeprefix("/api") if path.startswith("/api/") else path
 
 
 async def handle_ws(request: web.Request) -> web.StreamResponse:
@@ -292,7 +297,7 @@ async def handle_view(request: web.Request) -> web.StreamResponse:
 
 async def handle_catchall(request: web.Request) -> web.Response:
     app = request.app
-    path = request.path
+    path = _route(request.path)
 
     if path == "/health":
         return await handle_health(request)
@@ -305,7 +310,7 @@ async def handle_catchall(request: web.Request) -> web.Response:
         # mutating calls (prompt/queue/interrupt/upload) need the GPU
         if not await _ensure_running(app):
             return web.json_response({"error": "comfyui unavailable"}, status=503)
-        if request.path == "/prompt":
+        if path == "/prompt":
             # strip unused multi-reference slots before ComfyUI sees them
             # (Open WebUI cannot remove nodes; see prompt_clean.py)
             return await _forward(
@@ -377,6 +382,7 @@ def create_app() -> web.Application:
 
     app.router.add_get("/ws", handle_ws)
     app.router.add_get("/view", handle_view)
+    app.router.add_get("/api/view", handle_view)
     app.router.add_route("*", "/{tail:.*}", handle_catchall)
 
     app.on_startup.append(_on_startup)

@@ -151,8 +151,8 @@ class VideoTests(unittest.TestCase):
             self.ns["_get_json"] = lambda _: {"queue_running": [[0, running]]}
             self.ns["_post_json"] = lambda path, body, **kw: calls.append((path, body))
             self.ns["_cancel_job"]("mine")
-            self.assertIn(("/queue", {"delete": ["mine"]}), calls)
-            self.assertEqual(("/interrupt", {}) in calls, running == "mine")
+            self.assertIn(("/api/queue", {"delete": ["mine"]}), calls)
+            self.assertEqual(("/api/interrupt", {}) in calls, running == "mine")
             self.assertFalse(any(body.get("clear") for _, body in calls))
 
     def test_large_inline_preview_is_bounded_and_preserves_alpha_and_original(self):

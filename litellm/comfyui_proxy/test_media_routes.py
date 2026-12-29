@@ -12,9 +12,10 @@ from unittest.mock import AsyncMock
 
 def routes():
     tree = ast.parse(Path(__file__).with_name("app.py").read_text())
-    names = {"handle_view"}
+    names = {"handle_view", "handle_catchall", "_route"}
     functions = [node for node in tree.body
-                 if isinstance(node, ast.AsyncFunctionDef) and node.name in names]
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                 and node.name in names]
     web = SimpleNamespace(
         Request=object, Response=object, StreamResponse=object,
         json_response=lambda data, status=200: SimpleNamespace(data=data, status=status),
@@ -56,6 +57,21 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             ]:
                 self.req.query = query
                 self.assertEqual((await self.ns["handle_view"](self.req)).status, expected)
+
+    async def test_prompt_is_cleaned_with_and_without_api_prefix(self):
+        sent = []
+
+        async def forward(request, url, body=None):
+            sent.append((url, body))
+
+        self.ns.update(_forward=forward, _ensure_running=AsyncMock(return_value=True),
+                       clean_prompt_body=lambda body: b"cleaned")
+        for path in ("/prompt", "/api/prompt"):
+            request = SimpleNamespace(app=self.app, method="POST", path=path,
+                                      path_qs=path, read=AsyncMock(return_value=b"raw"))
+            await self.ns["handle_catchall"](request)
+        self.assertEqual(sent, [("http://upstream/prompt", b"cleaned"),
+                                ("http://upstream/api/prompt", b"cleaned")])
 
 
 if __name__ == "__main__":

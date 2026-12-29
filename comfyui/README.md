@@ -7,7 +7,8 @@ This stack deliberately builds a local ComfyUI image from a **pinned AMD ROCm/Py
 ## Stack
 
 - GPU: AMD Radeon RX 9060 XT, 16 GB (RDNA 4 / gfx1200)
-- Base image: `rocm/pytorch:rocm7.2.1_ubuntu24.04_py3.12_pytorch_release_2.9.1`
+- Base image: `rocm/pytorch:rocm7.14.1_ubuntu24.04_py3.12_pytorch_release_2.12.0` (7.14 is the
+  first ROCm where ComfyUI turns on Dynamic VRAM for AMD)
 - Runtime: Docker Compose with `/dev/kfd` and `/dev/dri` passed through
 - UI: ComfyUI on port `8188`
 - Clients: lifecycle proxy on port `8189` (Open WebUI and MCP)
@@ -115,12 +116,8 @@ Refresh the ComfyUI browser tab after adding a model. A container restart is not
 ### Qwen-Image-2.1-Turbo (active, int8)
 
 7B MMDiT with native 2K output, RGBA/alpha, generation and editing in one
-checkpoint, and up to 10 reference images. The image is pinned to a master
-commit via `COMFYUI_REF` in `compose.yml` (2026-12-07: MiniMax H3 + H3-Image
-support, template pack 0.11.127). The 16 GB card cannot hold the quantized
-UNet (~6.9 GB) and the 8B text encoder (~9.0 GB) resident at once; with
-64 GiB of host RAM, ComfyUI's default smart memory keeps models cached and
-offloads between stages as needed.
+checkpoint, and up to 10 reference images. The image is pinned to a ComfyUI
+release via `COMFYUI_REF` in `compose.yml` (v0.50.0).
 
 Download the active Turbo set:
 
@@ -169,8 +166,8 @@ The base-model rollback pair `qwen_image_2_1_{t2i,edit}_api.json` retains
 `diffusion_models/qwen_image_2.1_int8_convrot.safetensors` from the same
 Comfy-Org repository. Do not apply the base model's 40-step advice to Turbo.
 
-Peak VRAM is ~10 GB (the phases run sequentially: int8 text encoder ~9.9 GB,
-then UNet ~8.1 GB, then VAE decode), leaving headroom on the 16 GB card.
+Dynamic VRAM fills the card (about 15.5 GiB peak) and streams the rest as
+needed, so a high number is normal.
 
 The int8 text encoder is the encoder the official template ships with. It is
 heavier and slower than `w4a8`; historically measured here with the Prompt Enhancer in front
@@ -211,16 +208,12 @@ Turbo end-to-end timings. The 8-step column is directly measured and the
 run, so it is not used. The attention timings above use the `w4a8` text
 encoder; with the int8 encoder add roughly 14 s at 25 steps.
 
-`--disable-smart-memory --disable-pinned-memory` are back on as the permanent
-configuration (user decision 2026-12-08): the int8_convrot MiniMax H3 32B text
-encoder runs on GPU only with both of them (measured T2I with that encoder:
-108.3 s, no swap growth; with smart memory on, 126.1 s and a 15 GiB swap spike).
-`--cache-none` stays off, so node-result caching is on. The trade-off: with
-smart memory off, Qwen repeat runs pay a model reload each generation.
-Historical measured Turbo timings are in
-`../comfyui-mcp/README.md` (about 60 s for warm 2K generation and 90 s for a
-single-reference 1024 edit, varying with the prompt and model reloads). Editing
-now defaults to 1536; timings for that budget have not yet been measured.
+### Memory
+
+No memory flags are set. Dynamic VRAM handles it; without it (ROCm below 7.14)
+a freshly started ComfyUI ran out of VRAM in the VAE decode at 1536×1024.
+Measured 2026-12-29: 1536×1024 in 20 s as the first job, 1024² in 9 s and
+2048² in 38 s after that, with over 40 GiB of host RAM free and no swapping.
 
 Upstream references:
 - [Comfy-Org model files and Turbo guidance](https://huggingface.co/Comfy-Org/Qwen-Image-2.1)
@@ -310,6 +303,9 @@ A good baseline for Juggernaut XL v9:
 Keep the seed fixed while comparing sampler, CFG, or step-count changes. Change it to randomize only after selecting settings you like.
 
 ## Open WebUI integration
+
+As of 2026-12-29 Open WebUI's image button uses the ChatGPT adapter, and chats
+reach ComfyUI through the MCP tools. To point the button at ComfyUI instead:
 
 In Open WebUI, go to **Admin Panel → Settings → Images**:
 

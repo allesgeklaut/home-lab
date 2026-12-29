@@ -87,13 +87,13 @@ LTX_ENCODER = "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"
 LTX_HQ_VIDEO_VAE = "ltx-2.5-video-vae-bf16.safetensors"
 LTX_UPSCALER = "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
 
-# MiniMax H3 (photoreal image + video). The 32B text encoder runs on the CPU
-# by design: the GPU int8_convrot path destabilized host RAM, and triton's
-# nvfp4 kernels crashed the process while it ran on the GPU, so every H3
-# template pins CLIPLoader device="cpu" with the nvfp4_awq weights. That recipe
-# held host RAM flat (~38/64 GiB peak) across every tested mode. H3-Image is
-# RGB only — MiniMax documents transparent backgrounds as unsupported; use the
-# Qwen routes for alpha assets. Validated graphs live in webui/workflows/.
+# MiniMax H3 (photoreal image + video). The 32B text encoder (nvfp4_awq) runs
+# on the GPU: ComfyUI's Dynamic VRAM (ROCm 7.14+) streams its weights, which
+# took an H3 image from 175 s to 16 s with over 40 GiB of host RAM free. It was
+# pinned to the CPU before that, on the older stack, where the GPU path crashed.
+# H3 video has not been run since the move. H3-Image is RGB only - MiniMax
+# documents transparent backgrounds as unsupported; use the Qwen routes for
+# alpha assets. Validated graphs live in webui/workflows/.
 H3_T2I_WORKFLOW = os.path.join(WORKFLOWS_DIR, "h3_t2i_api.json")
 H3_EDIT_WORKFLOW = os.path.join(WORKFLOWS_DIR, "h3_edit_api.json")
 H3_T2V_WORKFLOW = os.path.join(WORKFLOWS_DIR, "h3_t2v_api.json")
@@ -111,7 +111,7 @@ server = MCPServer(
         "image, and generate_video for LTX video. For photoreal work the MiniMax "
         "H3 routes are stronger: h3_image and h3_edit_image for images (RGB only, "
         "no alpha — use Qwen for sprites/transparent assets), h3_video and h3_i2v "
-        "for photoreal video with native stereo audio (slow: ~10-25 min for an "
+        "for photoreal video with native stereo audio (slow: about 10 min for an "
         "8 s clip on this GPU). Image generation defaults to "
         "2048x2048; edits preserve input alpha and aspect ratio at a 1536 "
         "resolution budget. Up to 9 extra reference_images can accompany an "
@@ -205,12 +205,12 @@ def _cancel_job(prompt_id):
     another client's pending work.
     """
     try:
-        queue = _get_json("/queue")
+        queue = _get_json("/api/queue")
         running = [item[1] for item in queue.get("queue_running", [])]
         if running == [prompt_id]:
-            _post_json("/interrupt", {}, timeout=30)
+            _post_json("/api/interrupt", {}, timeout=30)
         # Delete only this job; never clear another client's pending work.
-        _post_json("/queue", {"delete": [prompt_id]}, timeout=30)
+        _post_json("/api/queue", {"delete": [prompt_id]}, timeout=30)
     except Exception:
         pass
 
@@ -225,13 +225,13 @@ def _submit_and_wait(workflow, timeout_s=None):
     so the budget must always exceed the job's own worst-case runtime.
     """
     budget = timeout_s if timeout_s is not None else POLL_TIMEOUT
-    prompt_id = _post_json("/prompt", {"prompt": workflow, "client_id": str(uuid.uuid4())})[
+    prompt_id = _post_json("/api/prompt", {"prompt": workflow, "client_id": str(uuid.uuid4())})[
         "prompt_id"
     ]
     deadline = time.monotonic() + budget
     try:
         while time.monotonic() < deadline:
-            history = _get_json(f"/history/{prompt_id}")
+            history = _get_json(f"/api/history/{prompt_id}")
             if history:
                 entry = history[prompt_id]
                 status = entry.get("status", {})
@@ -278,7 +278,7 @@ def _image_result(images, note):
         query = urllib.parse.urlencode(
             {"filename": img["filename"], "subfolder": img.get("subfolder", ""), "type": img.get("type", "output")}
         )
-        _, body, _ = _request(f"{BASE}/view?{query}", timeout=60)
+        _, body, _ = _request(f"{BASE}/api/view?{query}", timeout=60)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         with open(dest, "wb") as fh:
             fh.write(body)
@@ -532,7 +532,7 @@ def _media_url(item):
         "subfolder": item.get("subfolder", ""),
         "type": item.get("type", "output"),
     })
-    return f"{PUBLIC_URL}/view?{query}"
+    return f"{PUBLIC_URL}/api/view?{query}"
 
 
 def _video_result(entry, note):
@@ -801,8 +801,7 @@ def _h3_run_video(workflow_path, prompt, width, height, frames, gen_seed,
     note = (
         f"MiniMax H3 {label} {width}x{height}, {frames} frames at 24 fps "
         f"({frames / 24:.1f} s); seed {gen_seed}; photoreal with native stereo "
-        "audio. The 32B text encoder runs on the CPU, so expect ~10 minutes "
-        "(~22 min with a CPU-bound job competing, e.g. an LTX prompt encode)."
+        "audio."
     )
     # 2400 s covers the measured ~10 min render (575 s end-to-end, cold start
     # included) with headroom for CPU contention and queue wait; the shared
@@ -822,7 +821,7 @@ def image_status() -> str:
     health = _get_json("/health")
     lines = [f"proxy: {BASE}", f"comfyui: {health.get('comfyui', 'unknown')}"]
     try:
-        info = _get_json("/object_info")
+        info = _get_json("/api/object_info")
         unet = info.get("UNETLoader", {}).get("input", {}).get("required", {}).get("unet_name", [[]])[0]
         lines.append("diffusion models: " + ", ".join(unet))
     except Exception as e:  # object_info is best-effort
@@ -1240,11 +1239,9 @@ def h3_image(
     generate_image (Qwen-Image-2.1), which produces native RGBA.
 
     `width`/`height` default to 0 = the model's native 2048x2048 (~4 MP, the
-    recommended size for this GPU; 2-4 min). They must be given together, as
+    recommended size for this GPU). They must be given together, as
     multiples of 32, up to 4096x4096 (~16 MP, the model's native strength —
-    expect a long run on this card). The 32B text encoder runs on the CPU for
-    host-RAM stability, which makes the first pass noticeably slower than
-    Qwen's.
+    expect a long run on this card).
 
     Returns the saved file path(s) and the image itself.
     """
@@ -1287,7 +1284,8 @@ def h3_edit_image(
     ComfyUI). Address the image as `<Picture 1>` in the prompt — that is
     H3's editing convention (e.g. "Edit <Picture 1>: replace the sleeping cat
     with a corgi wearing headphones, keep everything else unchanged"). The
-    output follows the input image's resolution; output is RGB (no alpha).
+    input is scaled to about 4 MP with its aspect ratio kept (smaller edits come
+    out oversaturated), so the output is that size; RGB (no alpha).
 
     Returns the saved result path(s) and the image. Uses the same warm
     ComfyUI process as the other tools; the GPU is single-tenant.
@@ -1334,10 +1332,8 @@ def h3_video(
     each edge 384..1344, with the short edge at most 768 (the turbo LoRA is
     768p-calibrated).
 
-    Slow by design on this GPU: the 32B text encoder runs on the CPU for
-    host-RAM stability, so expect ~10 minutes for an 8 s clip (~22 min
-    with a CPU-bound job competing, e.g. an LTX prompt encode); the tool
-    waits up to 40 minutes before interrupting. The GPU is single-tenant,
+    Slow on this GPU (about 10 minutes for an 8 s clip when last measured); the
+    tool waits up to 40 minutes before interrupting. The GPU is single-tenant,
     so a video job blocks image generation until it finishes.
 
     Returns the MP4 path and a poster frame.
@@ -1372,8 +1368,7 @@ def h3_i2v(
     frame and `prompt` describes the motion, camera, and sound (H3 generates
     native stereo audio). Uses the same photoreal pipeline and constraints as
     h3_video: `seconds` 1..8 (default 5), width/height multiples of 32 with
-    the short edge at most 768, ~10 minutes for an 8 s clip on this GPU
-    (~22 min under CPU contention).
+    the short edge at most 768, ~10 minutes for an 8 s clip on this GPU.
 
     Returns the MP4 path and a poster frame.
     """

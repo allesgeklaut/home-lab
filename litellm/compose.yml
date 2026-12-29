@@ -154,7 +154,7 @@ services:
       - PYTHONPATH=/config
       - COMFYUI_CONTAINER=comfyui
       - COMFYUI_UPSTREAM=http://${LAN_IP}:8188
-      - COMFYUI_HEALTH=http://${LAN_IP}:8188/system_stats
+      - COMFYUI_HEALTH=http://${LAN_IP}:8188/api/system_stats
       # GPU tenants to stop before starting ComfyUI. ollama is cloud-only and
       # never holds the GPU, so it is not listed.
       - GPU_CONTAINERS=llama-bolt,radiance-glimmer,radiance-qwen4,strata-nano

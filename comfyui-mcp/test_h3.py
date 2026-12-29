@@ -2,8 +2,8 @@
 
 Exercises the MiniMax H3 graph builders against the real templates in
 ../webui/workflows/, including the two guards that keep the recipe stable on
-this host: the 32B encoder must stay on the CPU (nvfp4 weights), and no
-template may reference the deleted int8_convrot model files.
+this host: the 32B encoder keeps the default device (GPU with Dynamic VRAM),
+and no template may reference the deleted int8_convrot model files.
 """
 
 import ast
@@ -70,7 +70,7 @@ class TemplateTests(unittest.TestCase):
                 for deleted in DELETED_MODELS:
                     self.assertNotIn(deleted, raw)
 
-    def test_encoder_stays_on_cpu(self):
+    def test_encoder_is_not_pinned_to_cpu(self):
         for name in H3_TEMPLATES:
             with self.subTest(template=name):
                 graph = json.loads((WORKFLOWS / name).read_text())
@@ -79,7 +79,7 @@ class TemplateTests(unittest.TestCase):
                 self.assertEqual(len(loaders), 1)
                 self.assertEqual(loaders[0]["inputs"]["clip_name"],
                                  "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors")
-                self.assertEqual(loaders[0]["inputs"]["device"], "cpu")
+                self.assertEqual(loaders[0]["inputs"]["device"], "default")
 
     def test_video_templates_have_poster_and_audio(self):
         for name in ("h3_t2v_api.json", "h3_i2v_api.json"):
@@ -121,7 +121,9 @@ class GraphBuilderTests(unittest.TestCase):
                     if n["class_type"] == "MiniMaxH3ImageConditioning")
         self.assertEqual(cond["inputs"]["width"], 0)  # follows image_1
         self.assertEqual(cond["inputs"]["height"], 0)
-        self.assertEqual(cond["inputs"]["images.image_1"], ["4", 0])
+        # edited at about 4 MP: smaller canvases come out oversaturated
+        self.assertEqual(cond["inputs"]["images.image_1"], ["10", 0])
+        self.assertEqual(graph["10"]["inputs"]["megapixels"], 4.0)
 
     def test_t2v_graph_patches(self):
         graph = self.ns["_h3_graph"](
