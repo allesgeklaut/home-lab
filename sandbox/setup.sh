@@ -54,9 +54,11 @@ install_all() {
     # Keeps the two services running while nobody is logged in.
     loginctl enable-linger 2>/dev/null || say "Please run: sudo loginctl enable-linger $USER"
 
-    # Claude Code reads the same skills as opencode.
+    # Claude Code reads the same skills as opencode, except `review`: that one needs
+    # opencode's reviewer agent, and Claude Code has its own /code-review.
     mkdir -p "$HOME/.claude/skills"
     for skill in /opt/stacks/.opencode/skills/*/; do
+        [ "$(basename "$skill")" = review ] && continue
         target=$HOME/.claude/skills/$(basename "$skill")
         [ -e "$target" ] || ln -s "${skill%/}" "$target"
     done
