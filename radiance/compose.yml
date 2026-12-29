@@ -3,7 +3,8 @@
 services:
   radiance-glimmer:
     container_name: radiance-glimmer
-    image: stilldeadcode/radiance@sha256:0e00ca2f8243da7e35f79df0eb0a57f76e0d1370034456f96bfada9d5ca0c328   # 2.13.0
+    build: ./ktq   # Radiance 2.14.0 plus the KTQ plugin
+    image: radiance-ktq:2.14.0-r0.7.16
     restart: "no"
     init: true
     user: "1000:1000"
