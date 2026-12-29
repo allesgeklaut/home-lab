@@ -153,7 +153,7 @@ class AdapterTests(FakeUpstreamMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["path"], "/v1/responses")
         self.assertEqual(call["auth"], HEADERS["Authorization"])
         payload = call["payload"]
-        self.assertEqual(payload["model"], "chatgpt-gpt-6.1-sol")
+        self.assertEqual(payload["model"], "chatgpt-gpt-6.2-sol")
         self.assertEqual(payload["tool_choice"], {"type": "image_generation"})
         self.assertEqual(payload["tools"], [{"type": "image_generation", "model": "gpt-image-2.5-sunburst",
                                               "output_format": "png", "quality": "medium"}])
@@ -331,7 +331,7 @@ class EditTests(FakeUpstreamMixin, unittest.IsolatedAsyncioTestCase):
         data = await response.json()
         self.assertEqual(data["data"], [{"b64_json": png()}])
         payload = self.calls[0]["payload"]
-        self.assertEqual(payload["model"], "chatgpt-gpt-6.1-sol")
+        self.assertEqual(payload["model"], "chatgpt-gpt-6.2-sol")
         self.assertEqual(payload["tools"], [{"type": "image_generation", "model": "gpt-image-2.5-sunburst",
                                               "output_format": "png", "quality": "high", "action": "edit"}])
         self.assertEqual(payload["tool_choice"], {"type": "image_generation"})
@@ -511,11 +511,12 @@ class WebUIConfigTests(unittest.TestCase):
             root = Path(directory)
             database, key = root / "webui.db", root / "key"
             key.write_bytes(KEY)
+            comfyui = {"id": "local", "type": "comfyui", "url": "http://comfyui:8188", "config": {"enable": True}}
             with sqlite3.connect(database) as connection:
                 connection.execute("CREATE TABLE config(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)")
                 connection.executemany("INSERT INTO config VALUES(?,?,?)", [
-                    ("image_generation.engine", '"comfyui"', 123),
-                    ("images.edit.engine", '"comfyui"', 126),
+                    ("images.connections", json.dumps([comfyui]), 123),
+                    ("image_generation.default_model", '"local:qwen"', 126),
                     ("openai.api_configs", '{"unchanged":true}', 125),
                 ])
                 before = connection.execute("SELECT * FROM config ORDER BY key").fetchall()
@@ -528,11 +529,14 @@ class WebUIConfigTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(backup.parent.stat().st_mode), 0o700)
             with sqlite3.connect(database) as connection:
                 config = dict(connection.execute("SELECT key,value FROM config"))
-            self.assertEqual(json.loads(config["image_generation.engine"]), "openai")
-            self.assertEqual(json.loads(config["images.edit.engine"]), "openai")
-            self.assertEqual(json.loads(config["image_generation.openai.api_key"]), KEY.decode())
-            self.assertEqual(json.loads(config["images.edit.openai.api_key"]), KEY.decode())
-            self.assertEqual(json.loads(config["image_generation.openai.params"])["quality"], "high")
+            old, shim = json.loads(config["images.connections"])
+            self.assertEqual(old, {**comfyui, "config": {"enable": False}})
+            self.assertEqual((shim["type"], shim["url"]), ("openai", "http://chatgpt-images:8180/v1"))
+            self.assertEqual(shim["key"], KEY.decode())
+            self.assertTrue(shim["config"]["enable"])
+            self.assertEqual(shim["config"]["params"]["quality"], "high")
+            for default in ("image_generation.default_model", "images.edit.default_model"):
+                self.assertEqual(json.loads(config[default]), f"{shim['id']}:chatgpt-image")
             self.assertEqual(config["openai.api_configs"], '{"unchanged":true}')
             subprocess.check_output(command + ["--restore", str(backup)], text=True)
             with sqlite3.connect(database) as connection:
