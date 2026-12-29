@@ -220,8 +220,18 @@ Measured 2026-12-29: 1536×1024 in 20 s as the first job, 1024² in 9 s and
 Tracked in git under `custom_nodes/`. It speeds up the Qwen3-VL picture reader,
 used by Qwen edits and MiniMax edits: its opening convolution runs on a very
 slow path while ComfyUI has MIOpen off, and its attention needed 6.5 GiB of
-scratch memory. Reading a picture for a 1536 edit went from 94 s to 24 s with the
-same output. Check after a ComfyUI update whether it is still needed.
+scratch memory. It also lets the Qwen edit node reuse the picture result for the
+negative prompt. Reading a picture for a 1536 edit went from 94 s to 19 s with
+the same output (runs differ by about 0.5 of 255 per pixel either way). Check
+after a ComfyUI update whether it is still needed.
+
+### Edit cache in system RAM
+
+The Turbo edit workflow sets `QwenImage21Cache` to `device: cpu`, which only
+stores the cache of the reference pictures in system RAM; the model still runs
+on the GPU. With `auto`, four pictures at 1536 made a 37 GB cache that was paged
+through the card, and the result was an empty image after 190 s. In RAM the same
+job takes 66 s (at least 23 GiB of RAM stayed free) and all four are used.
 
 Upstream references:
 - [Comfy-Org model files and Turbo guidance](https://huggingface.co/Comfy-Org/Qwen-Image-2.1)
