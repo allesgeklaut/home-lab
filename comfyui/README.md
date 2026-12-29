@@ -103,7 +103,8 @@ Single-file SDXL checkpoints instead go in:
 /opt/stacks/comfyui/models/checkpoints/
 ```
 
-An optional, previously tested SDXL starter is **Juggernaut XL v9**:
+No SDXL checkpoint is installed. The saved `sdxl-juggernaut-*` workflows need
+Juggernaut XL v9, which was removed on 2026-12-29:
 
 ```bash
 hf download RunDiffusion/Juggernaut-XL-v9 \
@@ -174,8 +175,9 @@ heavier and slower than `w4a8`; historically measured here with the Prompt Enhan
 (same prompt, byte-identical rewritten prompt, 20 steps at 1024×1024) int8 took
 **168.5 s vs 123.3 s** for `w4a8` (~43 s more), and the two images were close
 (PSNR 22.6 dB) with int8 looking slightly more realistic. int8 is kept as the
-default for that reason; swap `text_encoders/qwen3vl_8b_w4a8.safetensors` into
-each workflow's generation `CLIPLoader` to trade fidelity back for speed.
+default for that reason. `w4a8` is no longer installed; to trade fidelity back
+for speed, download `text_encoders/qwen3vl_8b_w4a8.safetensors` from
+`Comfy-Org/Qwen-Image-2.1` and select it in each workflow's `CLIPLoader`.
 
 #### Direct prompts (no Prompt Enhancer)
 
@@ -291,35 +293,6 @@ Open WebUI uses the native MCP endpoint `http://comfyui-mcp:8000/mcp` for these
 tools; opencode uses the tailnet-only endpoint `https://<tailnet-host>:8444/mcp`
 (resolved from a private file via `{file:...}` in `opencode.json`).
 
-## Optional SDXL workflow (not the active default)
-
-A previously tested alternative is standard SDXL text-to-image:
-
-```text
-Load Checkpoint
-  ├─ MODEL ───────────────────────────────────────> KSampler
-  ├─ CLIP ─> CLIP Text Encode (positive) ─────────> KSampler
-  ├─ CLIP ─> CLIP Text Encode (negative) ─────────> KSampler
-  └─ VAE ─────────────────────────────────────────> VAE Decode
-
-Empty Latent Image ───────────────────────────────> KSampler
-KSampler ─────────────────────────────────────────> VAE Decode ─> Save Image
-```
-
-A good baseline for Juggernaut XL v9:
-
-| Setting | Starting value |
-|---|---|
-| Resolution | `1024×1024`, `832×1216`, or `1216×832` |
-| Sampler | `dpmpp_2m` |
-| Scheduler | `karras` |
-| Steps | `30–40` |
-| CFG | `5` (reasonable range: `3–7`) |
-| Denoise | `1.0` for text-to-image |
-| Batch size | `1` |
-
-Keep the seed fixed while comparing sampler, CFG, or step-count changes. Change it to randomize only after selecting settings you like.
-
 ## Open WebUI integration
 
 As of 2026-12-29 Open WebUI's image button uses the ChatGPT adapter, and chats
@@ -412,4 +385,4 @@ Test a stock workflow with a standard checkpoint before adding custom nodes or a
 
 ### Black or blank output
 
-Verify that the checkpoint's VAE output is connected to `VAE Decode`. Only add a separate VAE if the checkpoint/workflow requires one; Juggernaut XL v9 supplies a VAE through its checkpoint loader.
+Verify that the checkpoint's VAE output is connected to `VAE Decode`. Only add a separate VAE if the checkpoint/workflow requires one.
