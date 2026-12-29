@@ -91,7 +91,7 @@ LTX_UPSCALER = "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
 # on the GPU: ComfyUI's Dynamic VRAM (ROCm 7.14+) streams its weights, which
 # took an H3 image from 175 s to 16 s with over 40 GiB of host RAM free. It was
 # pinned to the CPU before that, on the older stack, where the GPU path crashed.
-# H3 video has not been run since the move. H3-Image is RGB only - MiniMax
+# H3 video runs there too (39 GiB of RAM stayed free). H3-Image is RGB only - MiniMax
 # documents transparent backgrounds as unsupported; use the Qwen routes for
 # alpha assets. Validated graphs live in webui/workflows/.
 H3_T2I_WORKFLOW = os.path.join(WORKFLOWS_DIR, "h3_t2i_api.json")

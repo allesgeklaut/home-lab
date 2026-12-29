@@ -22,7 +22,8 @@
 # 1b. comfyui — config tracked in mono repo, data ignored below
 # ------------------------------------------------------------
 /comfyui/models/
-/comfyui/custom_nodes/
+/comfyui/custom_nodes/*
+!/comfyui/custom_nodes/homelab_fast_patch_embed/
 /comfyui/output/
 /comfyui/input/
 /comfyui/user/

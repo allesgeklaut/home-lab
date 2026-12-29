@@ -72,15 +72,15 @@ Constraints and behavior:
 - The 32B text encoder (nvfp4) runs **on the GPU** in every H3 template.
   ComfyUI's Dynamic VRAM (ROCm 7.14+) streams its weights: an H3 image went from
   175 s to 16 s with over 40 GiB of host RAM free. On the older stack it was
-  pinned to the CPU because the GPU path crashed. H3 video has not been run
-  since the move; watch host RAM on the first one.
+  pinned to the CPU because the GPU path crashed. A 2 s H3 video ran on the GPU
+  with at least 39 GiB of host RAM free.
 - `h3_edit_image` scales the input to about 4 MP first. The model is made for
   large canvases, and a 1.6 MP edit came out oversaturated.
 - `h3_video`/`h3_i2v`: `seconds` 1..8 rounded to a multiple of 4 frames
   (24..192 at 24 fps); width/height multiples of 32, each edge 384..1344,
   short edge ≤ 768 (the turbo LoRA is 768p-calibrated; validated at
-  1344×768). About 10 min for an 8 s clip (measured with the
-  encoder still on the CPU); these two tools
+  1344×768). A 2 s clip took 94 s (2026-12-29); 8 s took about
+  10 min with the encoder still on the CPU. These two tools
   wait up to 40 minutes (2400 s) before interrupting, instead of the shared
   900 s poll budget the LTX-sized jobs use.
 - `h3_image`: `width`/`height` must be given together; 0/0 (default) =
@@ -279,8 +279,9 @@ start plus model load). Measured on the RX 9060 XT / 64 GB host:
 
 - `generate_image()` with ComfyUI already running: 2048×2048 38 s, 1024×1024 9 s
   (2026-12-29)
-- `edit_image()` at the 1536 resolution budget: about 2 min for one image, most
-  of it in the text encoder (2026-12-29); more references cost more
+- `edit_image()` at the 1536 resolution budget: 54 s for one image (2026-12-29,
+  with the `homelab_fast_patch_embed` custom node; 2 min without it); more
+  references cost more
 - `generate_video()` draft, 512×512: ~2 min at 4 s, ~2–3 min at 10 s
   (cached prompt; runs include the cold start, so expect ±1 min)
 - `generate_video()` final, 1024×576, 10 s: ~6 min

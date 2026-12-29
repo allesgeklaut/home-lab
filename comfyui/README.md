@@ -215,6 +215,14 @@ a freshly started ComfyUI ran out of VRAM in the VAE decode at 1536×1024.
 Measured 2026-12-29: 1536×1024 in 20 s as the first job, 1024² in 9 s and
 2048² in 38 s after that, with over 40 GiB of host RAM free and no swapping.
 
+### Custom node: `homelab_fast_patch_embed`
+
+Tracked in git under `custom_nodes/`. It speeds up the Qwen3-VL picture reader,
+used by Qwen edits and MiniMax edits: its opening convolution runs on a very
+slow path while ComfyUI has MIOpen off, and its attention needed 6.5 GiB of
+scratch memory. Reading a picture for a 1536 edit went from 94 s to 24 s with the
+same output. Check after a ComfyUI update whether it is still needed.
+
 Upstream references:
 - [Comfy-Org model files and Turbo guidance](https://huggingface.co/Comfy-Org/Qwen-Image-2.1)
 - [Official Turbo pipeline and sigma schedule](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/model_index.json)
