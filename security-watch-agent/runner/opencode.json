@@ -71,7 +71,7 @@
         "muse-glimmer": {
           "name": "muse-glimmer",
           "limit": {
-            "context": 258048,
+            "context": 204800,
             "output": 65536
           },
           "modalities": {
