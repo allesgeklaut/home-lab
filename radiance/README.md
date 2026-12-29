@@ -58,8 +58,9 @@ downloads are for other cards (gfx1201), so `ktq/Dockerfile` compiles it for thi
 one (gfx1200) and puts it on top of Radiance 2.14.0. The source is fetched at a
 fixed commit during the build; there is no clone to keep.
 
-A plugin build fits exactly one Radiance version. To update, change both pins in
-`ktq/Dockerfile` and the tag in `compose.yml`, then:
+A plugin build fits exactly one Radiance version. To update, change the pins in
+`ktq/Dockerfile` (Radiance, the plugin's commit, and the ROCm image if Radiance
+moved to another ROCm) and the tag in `compose.yml`, then:
 
 ```sh
 docker compose build radiance-glimmer

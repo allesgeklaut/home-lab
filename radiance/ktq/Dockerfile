@@ -2,7 +2,7 @@
 # Radiance 2.14.0 plus the KTQ plugin for Muse Glimmer, compiled for the
 # RX 9060 XT (gfx1200). The plugin's own downloads are gfx1201 only.
 # Source: https://git.stilldeadco.de/ktquant/radiance-ktq (Apache-2.0).
-# A plugin build fits exactly one Radiance version: change both pins together.
+# A plugin build fits exactly one Radiance version: change the pins together.
 ARG RADIANCE=stilldeadcode/radiance@sha256:4ffffc0fc6415aedb17a276ee1eb28c2e49bb73b7756714040c02ae59ef571b2
 
 FROM ${RADIANCE} AS radiance
