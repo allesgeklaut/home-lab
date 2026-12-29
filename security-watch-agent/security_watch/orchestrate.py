@@ -1410,10 +1410,68 @@ def _dashboard_status(status: str) -> str:
     }.get(status, "unknown")
 
 
-def _dashboard_priority(severity: str, status: str) -> str:
-    if status == "confirmed" and severity in {"critical", "high"}:
+@dataclass(frozen=True)
+class Urgency:
+    """What today's collection says about how pressing a finding is."""
+
+    installable: frozenset = frozenset()
+    exploited_cves: frozenset = frozenset()
+
+    def exploited(self, advisory: str | None, reported: str | None) -> str:
+        cited = re.findall(r"CVE-\d{4}-\d+", advisory or "", re.IGNORECASE)
+        if any(cve.upper() in self.exploited_cves for cve in cited):
+            return "yes"
+        return reported or "unknown"
+
+
+def _urgency(collected: Collected) -> Urgency:
+    """Waiting updates per host package, and CVEs on CISA's exploited list.
+
+    Updates come from each host's local apt cache. Container libraries never
+    count as installable: that needs a newer image, which apt cannot tell.
+    """
+    source = collected.inventory
+    hosts = [source.get("host", {})] + [
+        item.get("host", {})
+        for item in source.get("remote_hosts", [])
+        if isinstance(item, dict)
+    ]
+    installable = set()
+    for position, host in enumerate(hosts):
+        if not isinstance(host, dict):
+            continue
+        alias = _clean(host.get("alias"), 60) or "host"
+        for update in host.get("pending_updates_from_local_cache", []):
+            if not isinstance(update, dict):
+                continue
+            name = _clean(update.get("name"), 120).split(":")[0]
+            if not name:
+                continue
+            installable.add(_slug(f"{alias}-{name}"))
+            # The running kernel is the first host's, under its own id.
+            if position == 0 and name.startswith("linux-image"):
+                installable.add("linux-kernel")
+    return Urgency(
+        frozenset(installable),
+        frozenset(
+            _clean(item.get("cveID"), 40).upper()
+            for item in collected.checks.get("kev_candidates", [])
+            if isinstance(item, dict) and item.get("cveID")
+        ),
+    )
+
+
+def _dashboard_priority(
+    severity: str, status: str, exploited: str | None = None, installable: bool = False
+) -> str:
+    """act_now: confirmed and exploited, critical, or high with a waiting update."""
+    if status == "confirmed" and (
+        exploited == "yes"
+        or severity == "critical"
+        or (severity == "high" and installable)
+    ):
         return "act_now"
-    if severity == "critical" or (status == "confirmed" and severity == "medium") or (
+    if severity == "critical" or (status == "confirmed" and severity in {"high", "medium"}) or (
         status == "possible" and severity == "high"
     ):
         return "update_soon"
@@ -1443,7 +1501,9 @@ def _dashboard_finding(
     fixed_version: str | None,
     exploited: str | None,
     confidence: str | None,
+    urgency: Urgency,
 ) -> dict:
+    exploited = urgency.exploited(advisory, exploited)
     return {
         "component": component_id,
         "advisory": advisory or "not stated",
@@ -1454,15 +1514,17 @@ def _dashboard_finding(
         "fixed_version": fixed_version or "not stated",
         "reason": impact,
         "action": recommendation,
-        "priority": _dashboard_priority(severity, status),
+        "priority": _dashboard_priority(
+            severity, status, exploited, component_id in urgency.installable
+        ),
         "status": _dashboard_status(status),
-        "exploited": exploited or "unknown",
+        "exploited": exploited,
         "confidence": _dashboard_confidence(status, confidence),
         "sources": [str(source) for source in sources],
     }
 
 
-def _archive_finding(finding, mapped: Mapped) -> dict:
+def _archive_finding(finding, mapped: Mapped, urgency: Urgency) -> dict:
     return _dashboard_finding(
         component_id=finding.component_id,
         title=finding.title,
@@ -1478,10 +1540,11 @@ def _archive_finding(finding, mapped: Mapped) -> dict:
         fixed_version=finding.fixed_version,
         exploited=finding.exploited,
         confidence=finding.confidence,
+        urgency=urgency,
     )
 
 
-def _archive_standing(item: dict) -> dict:
+def _archive_standing(item: dict, urgency: Urgency) -> dict:
     return _dashboard_finding(
         component_id=item["component_id"],
         title=item["title"],
@@ -1497,21 +1560,32 @@ def _archive_standing(item: dict) -> dict:
         fixed_version=item.get("fixed_version"),
         exploited=item.get("exploited"),
         confidence=item.get("confidence"),
+        urgency=urgency,
     )
 
 
-def _archive_resolved(item: dict) -> dict:
+def _archive_resolved(item: dict, urgency: Urgency) -> dict:
     return {
-        **_archive_standing(item),
+        **_archive_standing(item, urgency),
         "resolution": item["resolution"],
         "resolved_at": item["resolved_at"],
     }
 
 
-def _urgent(findings: list) -> bool:
+def _finding_priority(finding, urgency: Urgency) -> str:
+    advisory = finding.advisory or _first_advisory(finding.title)
+    return _dashboard_priority(
+        finding.severity,
+        finding.status,
+        urgency.exploited(advisory, finding.exploited),
+        finding.component_id in urgency.installable,
+    )
+
+
+def _urgent(findings: list, urgency: Urgency) -> bool:
     return any(
         finding.severity == "critical"
-        or (finding.severity == "high" and finding.status == "confirmed")
+        or _finding_priority(finding, urgency) == "act_now"
         for finding in findings
     )
 
@@ -1689,6 +1763,7 @@ def _archive(
 ) -> dict:
     report = validated.report
     aliases = _remote_aliases(collected.inventory)
+    urgency = _urgency(collected)
     matches = []
     for item in collected.checks.get("osv_matches", []):
         if not isinstance(item, dict):
@@ -1761,7 +1836,9 @@ def _archive(
         "summary": report.summary,
         "checked_components": list(report.checked_component_ids),
         "limitations": _unique([*limitations, *report.limitations]),
-        "findings": [_archive_finding(finding, mapped) for finding in report.findings],
+        "findings": [
+            _archive_finding(finding, mapped, urgency) for finding in report.findings
+        ],
         "searches": searches,
         "usage": usage,
         "inventory": collected.inventory,
@@ -1801,6 +1878,7 @@ def _archive(
                 "title": finding.title,
                 "severity": finding.severity,
                 "status": finding.status,
+                "priority": _finding_priority(finding, urgency),
                 "sources": [str(url) for url in finding.sources],
                 "fingerprint": _fingerprint(finding),
             }
@@ -1810,7 +1888,7 @@ def _archive(
     }
     if resolved:
         payload["resolved_findings"] = [
-            _archive_resolved(item) for item in resolved
+            _archive_resolved(item, urgency) for item in resolved
         ]
     return payload
 
@@ -1845,7 +1923,7 @@ def _standing_summary(archive: dict, open_count: int, unresolved: int) -> str:
     priorities = ("act_now", "update_soon", "monitor")
     ranked = sorted(
         alerts,
-        key=lambda a: priorities.index(_dashboard_priority(a["severity"], a["status"])),
+        key=lambda a: priorities.index(a["priority"]),
     )
     for alert in ranked[:3]:
         parts.append(f"{alert['component_id']} — {_md(alert['title'], 180)}")
@@ -2332,7 +2410,7 @@ def run(
             "resolved": len(resolved),
             "new_branches": len(new_branches),
             "new_coverage_issues": len(new_issue_labels),
-            "urgent": _urgent(alerts),
+            "urgent": _urgent(alerts, _urgency(collected)),
         }
         coverage = {
             "receipt_components": facts_notes["receipt_components"],
@@ -2366,7 +2444,7 @@ def run(
             if archive["assessment"] == "no_actionable_findings":
                 archive["assessment"] = "actionable_findings"
             for item in unchanged:
-                prior = _archive_standing(item)
+                prior = _archive_standing(item, _urgency(collected))
                 prior["last_checked"] = item["last_checked"]
                 prior["reason"] = f"Carried forward from {item['last_checked']}. " + prior["reason"]
                 archive["findings"].append(prior)
@@ -2392,7 +2470,7 @@ def run(
                     resolved,
                 )
                 try:
-                    notifier(config, body, _urgent(alerts))
+                    notifier(config, body, _urgent(alerts, _urgency(collected)))
                 except Exception as error:  # noqa: BLE001 - delivery boundary
                     raise OrchestrateError(
                         f"Notification failed ({type(error).__name__})"

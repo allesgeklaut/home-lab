@@ -162,7 +162,8 @@ attributed to that component.
 A fix also requires a change from the recorded prior version.
 A known advisory identifier must match the
 evidence. A recorded fix release of the same product (the kernel's installed
-stable branch, or an explicit `>= x.y.z`) is compared by version instead. Conflicting receipts and matching findings prevent resolution.
+stable branch, or an explicit `>= x.y.z`) is compared by version instead, and
+so are `docker-ce` and `containerd.io` against the item's fix version. Conflicting receipts and matching findings prevent resolution.
 Resolved items are appended to
 `resolved_findings` in `latest.json` with a resolution text and `resolved_at`,
 and the notification body lists it. Items without that evidence remain open.
@@ -221,9 +222,14 @@ Contract findings map as: `component` ← component ID; `reason` ← impact;
 `action` ← recommendation; installed version ← authoritative mapped inventory
 version; advisory/affected/fixed/exploited/confidence ← the optional contract
 fields with original-format fallbacks. Status maps `unverified` → `unknown`.
-Priority is `act_now` for critical/high confirmed, `update_soon` for high
-possible or medium confirmed, otherwise `monitor`. Additive archive keys are
-retained by the dashboard. The orchestrator test suite imports the dashboard
+Priority is `act_now` for a confirmed finding that is exploited, critical, or
+high with an update waiting for that host package; `update_soon` for other
+critical, confirmed high or medium, and possible high findings; otherwise
+`monitor`. Exploited means the model said so or the finding cites a CVE on
+CISA's list. Waiting updates come from each host's local apt cache, which this
+script does not refresh; container libraries never count as installable. An
+item that only becomes `act_now` because an update appeared is not notified
+again. Additive archive keys are retained by the dashboard. The orchestrator test suite imports the dashboard
 validator by absolute path and fails closed if it is missing.
 
 ## Mapping policy
