@@ -111,6 +111,7 @@
 /strata/models/
 # The Nano tenant's live settings; the generic .env patterns miss the hyphen.
 /strata/.env-nano
+/strata/.env-glimmer
 
 # code-server (full runtime tree: config, extensions, logs, docker config)
 /code-server/data/

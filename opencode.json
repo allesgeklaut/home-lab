@@ -109,7 +109,7 @@
         },
         "muse-glimmer": {
           "name": "muse-glimmer",
-          "limit": { "context": 258048, "output": 65536 },
+          "limit": { "context": 204800, "output": 65536 },
           "capabilities": {
             "input": ["text", "image"],
             "output": ["text"],
