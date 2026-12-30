@@ -424,7 +424,7 @@ class _IdleManagerTestCase(unittest.IsolatedAsyncioTestCase):
         return data["metadata"]["_idle_token"]
 
 
-class TestStrataProfileSwitch(_IdleManagerTestCase):
+class TestModelSwitch(_IdleManagerTestCase):
     def test_large_model_servers_share_a_switch_group(self):
         # Exercise the deployed mapping without loading any live env files.
         compose = (ROOT / "compose.yml").read_text()
@@ -434,18 +434,18 @@ class TestStrataProfileSwitch(_IdleManagerTestCase):
         models = json.loads(raw)
         groups = {cfg["container"]: cfg.get("switch_group")
                   for cfg in models.values()
-                  if cfg["container"].startswith(("strata", "radiance"))}
+                  if cfg["container"].startswith(("pyroclast", "radiance"))}
         # none of them may be stopped for another one while it is generating
-        for container in ("strata-nano", "radiance-glimmer", "radiance-qwen4"):
+        for container in ("pyroclast-nano", "radiance-glimmer", "radiance-qwen4"):
             self.assertIn(container, groups)
         self.assertEqual(set(groups.values()), {"llm"})
-        # Strata's /metrics needs the service key and the Prometheus format;
-        # without either the idle stop never fires.
+        # Pyroclast serves llama.cpp's gauges at /metrics, without a key.
         nano = models["mistral-5-nano-ultra"]
-        self.assertEqual(nano["metrics_key_env"], "API_KEY")
-        self.assertTrue(nano["metrics"].endswith("/metrics?format=prometheus"))
-        self.assertIn("- /opt/secrets/strata.env", compose)
-        self.assertIn("radiance-qwen4,strata-nano", compose)
+        self.assertEqual(nano["container"], "pyroclast-nano")
+        self.assertNotIn("metrics", nano)
+        self.assertNotIn("metrics_key_env", nano)
+        self.assertIn("radiance-qwen4,pyroclast-nano,strata-nano", compose)
+        self.assertIn("EXTRA_GPU_CONTAINERS=comfyui,strata-nano", compose)
         # Qwen4 is one Radiance server; the separate worker route is gone.
         qwen = models["qwen4-35b"]
         self.assertEqual(qwen["container"], "radiance-qwen4")
@@ -1980,7 +1980,7 @@ def _main():
     for test_case in (
         TestVoxtralVoiceAlias,
         TestVoxtralSttContextBias,
-        TestStrataProfileSwitch,
+        TestModelSwitch,
         TestIdleInFlight,
         TestIdleLifecycle,
         TestIdleBackendProbe,

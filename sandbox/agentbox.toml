@@ -112,6 +112,9 @@ ask = ["homelab-ctrl"]
 free_version = true
 start = false
 
+[deploy.projects."/opt/stacks/pyroclast"]
+start = false
+
 # Variables these projects need besides their own .env.
 [deploy.projects."/opt/stacks/webui"]
 env_files = ["/opt/secrets/webui.env", "/opt/secrets/trainlocks.env"]

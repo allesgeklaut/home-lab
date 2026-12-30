@@ -10,8 +10,8 @@
 # rocm-gfx120x is the RX 9000 series, here an RX 9060 XT. The tag pins the image;
 # Strata can self-update its engine, so check the version in the startup logs.
 services:
-  # Mistral 5 Nano. LiteLLM starts it on the first request and stops it when
-  # idle; `restart: "no"` is deliberate, one GPU tenant at a time.
+  # Mistral 5 Nano, started by hand: LiteLLM's route for it moved to Pyroclast
+  # (../pyroclast). `restart: "no"` is deliberate, one GPU tenant at a time.
   strata-nano:
     image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.44-rocm-gfx120x}
     container_name: strata-nano

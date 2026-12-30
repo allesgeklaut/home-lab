@@ -70,13 +70,14 @@ model_list:
   #     mode: embedding
   # <<< PARKED: Mistral API
 
-  # Mistral 5 Nano on Strata (`strata-nano`): the Ultra pack, 256K, one request
-  # at a time (strata/.env-nano).
+  # Mistral 5 Nano on Pyroclast (`pyroclast-nano`): Unsloth UD-Q4_K_XL, 256K,
+  # two requests in parallel. The name dates from Strata's Ultra pack and stays,
+  # so that clients need no change.
   - model_name: mistral-5-nano-ultra
     litellm_params:
-      model: openai/nemochonk-ultra
-      api_base: os.environ/STRATA_NANO_API_BASE
-      api_key: os.environ/API_KEY
+      model: openai/nemochonk-nano
+      api_base: os.environ/PYROCLAST_NANO_API_BASE
+      api_key: none
       allowed_openai_params:
         - reasoning_effort
 

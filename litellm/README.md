@@ -13,15 +13,12 @@ lifecycle of every GPU-holding container on the host.
 
 Secrets: master key in `/opt/secrets/litellm.key`; provider credentials in
 `/opt/secrets/litellm.env`; Mistral's `MISTRAL_API_KEY` (parked, see below) in
-`/opt/secrets/mistral.env`; Strata's `API_KEY` for Nano requests and metrics
-in `/opt/secrets/strata.env`; separate restricted lifecycle credentials in
+`/opt/secrets/mistral.env`; separate restricted lifecycle credentials in
 `/opt/secrets/lifecycle-litellm.env` and `/opt/secrets/lifecycle-comfyui-proxy.env`.
 The Portainer administrator credential belongs only to the lifecycle gateway.
 Keep secret files outside the repository with restricted permissions (`0600`).
 After changing an env file, recreate the LiteLLM container to load it;
 a plain restart does not reload Compose `env_file` values.
-When rotating Strata's key, also recreate `strata-nano` (leave it stopped)
-and the dashboard's `radiance-metrics` relay if installed.
 When adding or removing a Go route, keep `OPENCODE_GO_MODELS` in compose.yml in
 sync so the session-header callback keeps tagging the Go routes.
 
@@ -80,7 +77,7 @@ other's requests:
   *through* litellm, so `async_pre_call_hook` cold-starts the requested
   llama.cpp container and a background watcher stops it after `IDLE_TIMEOUT`
   (900 s) without requests. Configured via `MODEL_CONTAINERS`. Despite the
-  name it manages every LLM tenant of the card: llama.cpp, Radiance and Strata.
+  name it manages every LLM tenant of the card: llama.cpp, Radiance and Pyroclast.
 - **`comfyui-proxy`** (`comfyui_proxy/app.py`) — image traffic never touches
   litellm (Open WebUI speaks ComfyUI's own protocol), so a proxy in front of
   ComfyUI does the same job.
@@ -94,16 +91,15 @@ There is one local llama.cpp route, from `llama-cpp/compose.yml`:
   `chat_template_kwargs`, whose boolean `enable_thinking` toggles thinking.
 
 `muse-glimmer` and `qwen4-35b` run on Radiance (`../radiance/README.md`).
-`mistral-5-nano-ultra` runs on Strata (`strata-nano`, port 8093, see
-`../strata/README.md`). All three share a switch group, so none is stopped for
+`mistral-5-nano-ultra` runs on Pyroclast (`pyroclast-nano`, see
+`../pyroclast/README.md`). All three share a switch group, so none is stopped for
 another while busy.
 
-Nano's `MODEL_CONTAINERS` entry differs from the others: a `?format=prometheus`
-metrics URL (the bare `/metrics` answers JSON), a `metrics_key_env` bearer token
-(`/metrics` is not anonymous) and a `boot_timeout` of 1800. The watcher never
-stops a backend it cannot probe, so a repeating `[idle-manager] strata-nano
-backend probe unknown; not stopping` in the proxy log means the model will stay
-on the card.
+Pyroclast and Radiance have no key and no LAN port; LiteLLM reaches them over
+their isolated networks (`pyroclast_llm`, `radiance_llm`), which the stacks of
+the servers create. The watcher never stops a backend it cannot probe, so a
+repeating `[idle-manager] ... backend probe unknown; not stopping` in the proxy
+log means that model will stay on the card.
 
 The bolt slot's runtime tuning (context, batch/ubatch, KV and cache-ram) lives
 in the `BOLT_*` block of `llama-cpp/.env` (gitignored, mirrored by

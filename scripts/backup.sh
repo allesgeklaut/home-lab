@@ -156,6 +156,10 @@ RSYNC_EXCLUDES=(
     # documented commands; the small state that matters (data/config preset,
     # data/state logs) stays in.
     --exclude=strata/models/ --exclude=strata/data/Strata-data/
+    # Pyroclast: about 88 GB of GGUF files, re-downloadable (pyroclast/README.md).
+    --exclude=pyroclast/models/
+    # Conversations that Pyroclast keeps to save reading them again.
+    --exclude=pyroclast/saved-chats/
     --exclude=.playwright-out/
     # FreshRSS retry/cache dirs churn zero-byte files constantly; copying them
     # makes rsync exit 24 ("files vanished") and adds nothing to a backup.

@@ -1,0 +1,67 @@
+# Pyroclast (https://github.com/AlienTekOrigin/Pyroclast) serving Mistral 5 Nano
+# (NemoChonk 95B): LiteLLM's mistral-5-nano-ultra. The hot experts are on the
+# GPU, the rest page-locked in RAM. OpenAI-compatible API on :8083.
+#
+# A GPU tenant like the llama.cpp, Radiance and comfyui containers: the card is
+# 16 GB, so exactly one of them runs at a time. LiteLLM starts it on the first
+# request and stops it when idle.
+#
+# The settings are explained in README.md; measure with check.py after a change.
+services:
+  pyroclast-nano:
+    build:
+      context: ./build # upstream's Dockerfile plus a patch for more parked chats
+      additional_contexts:
+        # 0.6.8. A commit, so that an update is a change to this file.
+        source: https://github.com/AlienTekOrigin/Pyroclast.git#b49d6d9a24e40ee8063fe6f8cc0f6203e410d0c2
+      args:
+        CHIPS: gfx1200 # RX 9060 XT
+    image: pyroclast-nano:0.6.8-park3
+    container_name: pyroclast-nano
+    restart: "no"
+    init: true
+    user: "1000:1000"
+    devices: [/dev/kfd, /dev/dri]
+    group_add: ["992", "44"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      memlock: -1
+    # The weights are page-locked and stay in RAM. The swap (zram) is for parked
+    # chats, when the machine runs short.
+    mem_limit: 54g
+    memswap_limit: 60g
+    environment:
+      HOME: /tmp
+      TZ: Europe/Vienna
+    volumes:
+      - ./models:/models:ro
+      # --keep-chats writes to saved-chats in the working directory. The files
+      # hold the conversations; they are neither in git nor in the backup.
+      - ./saved-chats:/data/saved-chats
+      - ./bench:/bench:ro
+    working_dir: /data
+    command: >-
+      serve --model /models/UD-Q4_K_XL --draft /models/mtp
+      --eyes /models/vision/mmproj-BF16.gguf --ctx 262144 --kv int8
+      --reserve 1 --ram 47 --park 3 --keep-chats 32 --slots 2
+      --bind 0.0.0.0 --hosts pyroclast-nano --port 8083 --progress 10
+    networks: [llm]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+# LiteLLM joins this network. It leads nowhere else: no internet, no LAN, not
+# this machine. Pyroclast has no API key, so no port is published.
+networks:
+  llm:
+    name: pyroclast_llm
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    # Fixed, because Docker's own address ranges are all taken on this machine.
+    ipam:
+      config:
+        - subnet: 10.83.0.0/24

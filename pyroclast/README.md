@@ -1,0 +1,90 @@
+# Pyroclast
+
+[Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) 0.6.8 serves Mistral 5
+Nano (NemoChonk 95B, Unsloth `UD-Q4_K_XL`) as LiteLLM's
+`mistral-5-nano-ultra`: 262144 tokens of context, two requests in parallel, tool
+calls and pictures. LiteLLM starts `pyroclast-nano` on the first request and
+stops it after 15 idle minutes ([litellm](../litellm/README.md)). It replaced
+[Strata](../strata/README.md) on 2026-12-30; the route kept its name.
+
+## Set up
+
+1. Download the model files, about 61 GB (`models/` is not in git or the backup):
+
+   ```sh
+   hf download unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF \
+     --revision 230bd63684ec5070de38c6feecec8ce2767de429 \
+     --include 'UD-Q4_K_XL/*' --local-dir models
+   hf download unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF \
+     mmproj-BF16.gguf \
+     --revision 230bd63684ec5070de38c6feecec8ce2767de429 --local-dir models/vision
+   hf download unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF \
+     mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf \
+     --revision 230bd63684ec5070de38c6feecec8ce2767de429 --local-dir models/mtp
+   ```
+
+2. In this directory, `mkdir -m 700 saved-chats`, `docker compose build`, then
+   `docker compose create pyroclast-nano`. Leave it stopped. The build image
+   (AMD's ROCm) takes about 23 GB.
+3. Add `pyroclast-nano` to `gpu_containers` in
+   `/opt/secrets/lifecycle-policy.json` and recreate `lifecycle-gateway` from
+   `../portainer/lifecycle`, which reads that file only at startup.
+4. From `../litellm`, `docker compose up -d --force-recreate litellm comfyui-proxy`.
+
+## Settings
+
+| Setting | Why |
+| --- | --- |
+| `--reserve 1` | VRAM left free; the default of 2.5 GiB is meant for Windows. Peak use in the test was 15.4 of 15.9 GiB. |
+| `--ram 47` | 42 GiB of experts page-locked, the other 1,408 only on the GPU, plus 3 GiB for parked chats. With all experts in RAM (49 and up) pictures and a long chat do not fit: tried with 51. |
+| `--park 3` | GiB of RAM for chats set aside, used only while they are parked; needs the patch (below). |
+| `--keep-chats 32` | Long chats are also written to `saved-chats/`, up to 32 GiB, and outlast the idle stop. |
+| `--slots 2` | Two requests run at once; more wait. With `--kv int8` they take turns, which gives no more total speed but a much earlier first word. |
+| `--kv int8` | Keys and values in 8 bits, half the memory of `f16`, not exact. |
+
+Changing chats: the two slots keep two chats ready. Others are kept in RAM, up to
+3 GiB in all, and read again in a fraction of a second. Upstream stops at 1 GiB
+when not all experts fit into RAM, so `build/Dockerfile` raises that one limit.
+
+Chats of more than 8,192 tokens are also written to `saved-chats/` after ten idle
+seconds, and come back from there after LiteLLM has stopped the container or after
+a reboot. **The files hold the conversations.** They are not in git or the backup;
+delete the folder to be rid of them. They fit only the same model, engine version
+and `--kv`.
+
+## Check
+
+`python3 -I -u check.py`, with the GPU free, starts the container and tests tool
+calls, two and four requests at once, returning to three chats, two pictures, and
+two long chats (200,000 and 150,000 tokens) that are parked and taken up again.
+It then restarts the container, takes up one of the long chats from the SSD,
+records RAM and VRAM, and stops it. Logs go to `results/`. It stops the run if
+the host runs out of RAM.
+
+For the run, your saved chats are moved to `saved-chats/set-aside/` and then back;
+if a run is killed, the next one brings them back. Chats that LiteLLM sends during
+a run are not kept on the SSD.
+
+Measured 2026-12-30 (RX 9060 XT, Ryzen 5 5600XT, 64 GB RAM) with the present
+settings:
+
+- Start: 24 s; 26 s for the first reply through LiteLLM.
+- Four requests at once: 79 tok/s in total.
+- Reading a 200,000-token prompt: 100 s. Taking it up again: under a second, also
+  after a restart, from the SSD.
+- Host RAM: 61.5 GiB used at the peak, 1.2 GiB available at the lowest. VRAM: 15.4
+  of 15.9 GiB.
+
+Against Strata's Ultra pack, the same night, one request at a time and `--ram 44`
+(`bench/bench.py` is the speed test):
+
+| | Pyroclast | Strata Ultra |
+| --- | ---: | ---: |
+| Writing, reasoning / rewrite (tok/s) | 69-72 / 104-106 | 44-45 / 77-79 |
+| First word after a 97,000-token prompt | 49 s | 92 s |
+
+## Engine version
+
+The image is built from a fixed commit (see `compose.yml`). To update, change the
+commit and the image tag, compare `build/Dockerfile` with upstream's, build, and
+run `check.py`.

@@ -114,6 +114,12 @@
 /strata/.env-nano
 /strata/.env-glimmer
 
+# pyroclast — model files (~90 GB), a reference clone of the engine, run logs
+/pyroclast/models/
+/pyroclast/src/
+/pyroclast/results/
+/pyroclast/saved-chats/
+
 # code-server (full runtime tree: config, extensions, logs, docker config)
 /code-server/data/
 
