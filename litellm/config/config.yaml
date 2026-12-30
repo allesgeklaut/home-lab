@@ -106,12 +106,12 @@ model_list:
         - reasoning_effort
         - chat_template_kwargs
 
-  # Qwen4-35B-A3B on Radiance (`radiance-qwen4`): IQ5R, 256K, four requests in
-  # parallel, so the main session and its workers share it.
+  # Qwen4-35B-A3B on Pyroclast (`pyroclast-qwen4`): UD-Q6_K, 256K, four requests
+  # in parallel, so the main session and its workers share it.
   - model_name: qwen4-35b
     litellm_params:
       model: openai/qwen4-35b
-      api_base: os.environ/RADIANCE_QWEN4_API_BASE
+      api_base: os.environ/PYROCLAST_QWEN4_API_BASE
       api_key: none
       allowed_openai_params:
         - reasoning_effort

@@ -7,7 +7,34 @@ calls and pictures. LiteLLM starts `pyroclast-nano` on the first request and
 stops it after 15 idle minutes ([litellm](../litellm/README.md)). It replaced
 [Strata](../strata/README.md) on 2026-12-30; the route kept its name.
 
-## Set up
+## Qwen4
+
+`qwen4-35b` uses `pyroclast-qwen4` (stock Pyroclast 0.7.1, RX 9060 XT).
+It shares the GPU with Nano; start only one server at a time. The previous
+Radiance Qwen4 container is kept stopped for rollback.
+
+```sh
+hf download unsloth/Qwen4-35B-A3B-GGUF \
+  --revision e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda \
+  --include 'UD-Q6_K/*.gguf' --include MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf \
+  --include mmproj-BF16.gguf --local-dir models/qwen4
+mkdir -p -m 700 saved-chats-qwen4
+docker compose build pyroclast-qwen4
+docker compose create pyroclast-qwen4
+```
+
+Add `pyroclast-qwen4` to `gpu_containers` in the lifecycle policy and
+recreate the gateway before recreating LiteLLM and the ComfyUI proxy.
+The dashboard metrics relay probes `/metrics` and `/stats` over `pyroclast_llm`.
+
+The four slots share GPU memory; the maximum context is 262144 tokens.
+`--table disk` reads the 20.3 GiB word table from the read-only model mount.
+Keeping it in RAM left too little room to park a 260K chat in the trial.
+`--park 12` budgets 12 GiB of RAM for displaced conversations. The separate
+16 GiB SSD cache in `saved-chats-qwen4/` contains conversation text. Like
+Nano's cache, it is excluded from Git and backups.
+
+## Nano setup
 
 1. Download the model files, about 61 GB (`models/` is not in git or the backup):
 
@@ -23,7 +50,7 @@ stops it after 15 idle minutes ([litellm](../litellm/README.md)). It replaced
      --revision 230bd63684ec5070de38c6feecec8ce2767de429 --local-dir models/mtp
    ```
 
-2. In this directory, `mkdir -m 700 saved-chats`, `docker compose build`, then
+2. In this directory, `mkdir -m 700 saved-chats`, `docker compose build pyroclast-nano`, then
    `docker compose create pyroclast-nano`. Leave it stopped. The build image
    (AMD's ROCm) takes about 23 GB.
 3. Add `pyroclast-nano` to `gpu_containers` in
@@ -31,7 +58,7 @@ stops it after 15 idle minutes ([litellm](../litellm/README.md)). It replaced
    `../portainer/lifecycle`, which reads that file only at startup.
 4. From `../litellm`, `docker compose up -d --force-recreate litellm comfyui-proxy`.
 
-## Settings
+## Nano settings
 
 | Setting | Why |
 | --- | --- |
@@ -52,7 +79,7 @@ a reboot. **The files hold the conversations.** They are not in git or the backu
 delete the folder to be rid of them. They fit only the same model, engine version
 and `--kv`.
 
-## Check
+## Check Nano
 
 `python3 -I -u check.py`, with the GPU free, starts the container and tests tool
 calls, two and four requests at once, returning to three chats, two pictures, and
@@ -85,6 +112,7 @@ Against Strata's Ultra pack, the same night, one request at a time and `--ram 44
 
 ## Engine version
 
-The image is built from a fixed commit (see `compose.yml`). To update, change the
-commit and the image tag, compare `build/Dockerfile` with upstream's, build, and
-run `check.py`.
+Each server's image is built from its own fixed commit (see `compose.yml`). To
+update one, change its commit and image tag, then build. For Nano, also compare
+`build/Dockerfile` with upstream's and run `check.py`; Qwen4 uses upstream's
+Dockerfile and `check.py` does not test it.

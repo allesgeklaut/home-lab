@@ -2,16 +2,16 @@
 
 A third-party AMD inference engine (Apache-2.0), run from the author's prebuilt
 image, pinned by digest (2.14.0). Glimmer's image adds a plugin, see
-[The KTQ plugin](#the-ktq-plugin). It serves two LiteLLM routes, one container
-each, started and stopped by the idle manager:
+[The KTQ plugin](#the-ktq-plugin). LiteLLM manages Glimmer. The old Qwen4
+container stays stopped for rollback; `qwen4-35b` runs on [Pyroclast](../pyroclast/README.md).
 
 | Container | Route | Model | Settings |
 |---|---|---|---|
 | `radiance-glimmer` | `muse-glimmer` | Muse Glimmer 1.5 30B KTQ `m335` | `glimmer.yaml` |
-| `radiance-qwen4` | `qwen4-35b` | Qwen4-35B-A3B `IQ5R` | `qwen4.yaml` |
+| `radiance-qwen4` | none | Qwen4-35B-A3B `IQ5R` | `qwen4.yaml` |
 
 LiteLLM reaches them over the `radiance_llm` network. The server has no key and
-publishes no port. To talk to it by hand, go through LiteLLM.
+publishes no port. To talk to Glimmer by hand, go through LiteLLM.
 
 ## What it can reach
 
@@ -26,7 +26,6 @@ io_uring and the NUMA memory calls.
 ```sh
 docker compose build         # Glimmer's image, needs about 40 GB while it builds
 docker compose create        # the containers and the network
-docker start radiance-qwen4  # by hand; normally LiteLLM does this
 ```
 
 On a rebuild, in this order:

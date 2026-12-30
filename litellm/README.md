@@ -90,8 +90,8 @@ There is one local llama.cpp route, from `llama-cpp/compose.yml`:
   about 95 tok/s); the web scout uses it. The route allows
   `chat_template_kwargs`, whose boolean `enable_thinking` toggles thinking.
 
-`muse-glimmer` and `qwen4-35b` run on Radiance (`../radiance/README.md`).
-`mistral-5-nano-ultra` runs on Pyroclast (`pyroclast-nano`, see
+`muse-glimmer` runs on Radiance (`../radiance/README.md`).
+`qwen4-35b` and `mistral-5-nano-ultra` run on Pyroclast (`pyroclast-qwen4` and `pyroclast-nano`, see
 `../pyroclast/README.md`). All three share a switch group, so none is stopped for
 another while busy.
 

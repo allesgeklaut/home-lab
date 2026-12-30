@@ -40,25 +40,25 @@ services:
       # success/failure hooks (provider prefix stripped, e.g. llama.cpp
       # --alias values) so the idle timer is touched for the right container.
       - >-
-        MODEL_CONTAINERS={"bolt":{"container":"llama-bolt","health":"http://${LAN_IP}:8085/health","boot_timeout":120,"aliases":["nemotron-bolt"]},"muse-glimmer":{"container":"radiance-glimmer","health":"http://radiance-glimmer:8000/health","boot_timeout":300,"switch_group":"llm"},"qwen4-35b":{"container":"radiance-qwen4","health":"http://radiance-qwen4:8000/health","boot_timeout":600,"switch_group":"llm"},"mistral-5-nano-ultra":{"container":"pyroclast-nano","health":"http://pyroclast-nano:8083/health","boot_timeout":600,"aliases":["nemochonk-nano"],"switch_group":"llm"}}
+        MODEL_CONTAINERS={"bolt":{"container":"llama-bolt","health":"http://${LAN_IP}:8085/health","boot_timeout":120,"aliases":["nemotron-bolt"]},"muse-glimmer":{"container":"radiance-glimmer","health":"http://radiance-glimmer:8000/health","boot_timeout":300,"switch_group":"llm"},"qwen4-35b":{"container":"pyroclast-qwen4","health":"http://pyroclast-qwen4:8083/health","boot_timeout":600,"switch_group":"llm"},"mistral-5-nano-ultra":{"container":"pyroclast-nano","health":"http://pyroclast-nano:8083/health","boot_timeout":600,"aliases":["nemochonk-nano"],"switch_group":"llm"}}
       # Base URL for llama-bolt; kept in compose (not the secrets env) since it
       # carries no secret.
       - LLAMA_BOLT_API_BASE=http://${LAN_IP}:8085/v1
       # Radiance (stack /opt/stacks/radiance), reached over the shared
       # radiance_llm network; it has no key and no LAN port.
       - RADIANCE_GLIMMER_API_BASE=http://radiance-glimmer:8000/v1
-      - RADIANCE_QWEN4_API_BASE=http://radiance-qwen4:8000/v1
       # Pyroclast (stack /opt/stacks/pyroclast), reached over its isolated
       # pyroclast_llm network; like Radiance it has no key and no LAN port.
       - PYROCLAST_NANO_API_BASE=http://pyroclast-nano:8083/v1
+      - PYROCLAST_QWEN4_API_BASE=http://pyroclast-qwen4:8083/v1
       - IDLE_TIMEOUT=900
       # Startup-adopts running containers so idle timers survive a proxy restart.
       - LITELLM_WORKER_STARTUP_HOOKS=custom_callbacks:start_idle_watcher
       - PYTHONPATH=/config:/app
       # Non-llama GPU tenants stopped before a managed model cold-starts:
       # comfyui shares the same 16 GB card (see comfyui-proxy below).
-      # strata-nano has no route any more, but can still be started by hand.
-      - EXTRA_GPU_CONTAINERS=comfyui,strata-nano
+      # The old Nano and Qwen4 servers can still be started by hand.
+      - EXTRA_GPU_CONTAINERS=comfyui,strata-nano,radiance-qwen4
       # OpenCode Go models (user-facing names). The OpenCodeGoSessionHeader
       # callback adds the mandatory x-opencode-session header and a fixed
       # User-Agent for these. Inert while the routes are parked (README.md).
@@ -153,7 +153,7 @@ services:
       - COMFYUI_HEALTH=http://${LAN_IP}:8188/api/system_stats
       # GPU tenants to stop before starting ComfyUI. ollama is cloud-only and
       # never holds the GPU, so it is not listed.
-      - GPU_CONTAINERS=llama-bolt,radiance-glimmer,radiance-qwen4,pyroclast-nano,strata-nano
+      - GPU_CONTAINERS=llama-bolt,radiance-glimmer,radiance-qwen4,pyroclast-qwen4,pyroclast-nano,strata-nano
       - IDLE_TIMEOUT=${COMFYUI_IDLE_TIMEOUT:-900}
       - BOOT_TIMEOUT=${COMFYUI_BOOT_TIMEOUT:-90}
       - COMFYUI_OUTPUT_DIR=/output

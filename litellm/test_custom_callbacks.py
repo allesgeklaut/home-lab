@@ -436,7 +436,7 @@ class TestModelSwitch(_IdleManagerTestCase):
                   for cfg in models.values()
                   if cfg["container"].startswith(("pyroclast", "radiance"))}
         # none of them may be stopped for another one while it is generating
-        for container in ("pyroclast-nano", "radiance-glimmer", "radiance-qwen4"):
+        for container in ("pyroclast-nano", "radiance-glimmer", "pyroclast-qwen4"):
             self.assertIn(container, groups)
         self.assertEqual(set(groups.values()), {"llm"})
         # Pyroclast serves llama.cpp's gauges at /metrics, without a key.
@@ -444,11 +444,12 @@ class TestModelSwitch(_IdleManagerTestCase):
         self.assertEqual(nano["container"], "pyroclast-nano")
         self.assertNotIn("metrics", nano)
         self.assertNotIn("metrics_key_env", nano)
-        self.assertIn("radiance-qwen4,pyroclast-nano,strata-nano", compose)
-        self.assertIn("EXTRA_GPU_CONTAINERS=comfyui,strata-nano", compose)
-        # Qwen4 is one Radiance server; the separate worker route is gone.
+        self.assertIn("radiance-qwen4,pyroclast-qwen4,pyroclast-nano,strata-nano", compose)
+        self.assertIn("EXTRA_GPU_CONTAINERS=comfyui,strata-nano,radiance-qwen4", compose)
         qwen = models["qwen4-35b"]
-        self.assertEqual(qwen["container"], "radiance-qwen4")
+        self.assertEqual(qwen["container"], "pyroclast-qwen4")
+        self.assertEqual(qwen["health"], "http://pyroclast-qwen4:8083/health")
+        self.assertIn("PYROCLAST_QWEN4_API_BASE=http://pyroclast-qwen4:8083/v1", compose)
         self.assertNotIn("qwen4-35b-worker", models)
 
     async def test_switch_waits_for_peer_to_be_idle(self):

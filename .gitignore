@@ -119,6 +119,7 @@
 /pyroclast/src/
 /pyroclast/results/
 /pyroclast/saved-chats/
+/pyroclast/saved-chats-qwen4/
 
 # code-server (full runtime tree: config, extensions, logs, docker config)
 /code-server/data/

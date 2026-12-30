@@ -46,7 +46,7 @@ def put_back():
 
 def main():
     busy = set(docker("ps", "--format", "{{.Names}}", check=True, capture_output=True).stdout.splitlines())
-    if busy & {"llama-bolt", "strata-nano", "comfyui", "radiance-glimmer", "radiance-qwen4", NAME}:
+    if busy & {"llama-bolt", "strata-nano", "comfyui", "radiance-glimmer", "radiance-qwen4", "pyroclast-qwen4", NAME}:
         raise SystemExit("Another GPU job is active")
     if int(VRAM.read_text()) > 2**30 or memory()[1] < 48:
         raise SystemExit("Insufficient free GPU or host memory")

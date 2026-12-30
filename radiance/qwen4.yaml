@@ -1,4 +1,4 @@
-# Qwen4-35B-A3B (LiteLLM route qwen4-35b). See README.md.
+# Qwen4-35B-A3B (manual fallback). See README.md.
 # host-pool-mib: the experts that do not fit on the 16 GB card stay in pinned RAM.
 server:
   host: "0.0.0.0"

@@ -1,12 +1,12 @@
-# Pyroclast (https://github.com/AlienTekOrigin/Pyroclast) serving Mistral 5 Nano
-# (NemoChonk 95B): LiteLLM's mistral-5-nano-ultra. The hot experts are on the
+# Pyroclast (https://github.com/AlienTekOrigin/Pyroclast) serving Qwen4 and
+# Mistral 5 Nano, one at a time. The hot experts are on the
 # GPU, the rest page-locked in RAM. OpenAI-compatible API on :8083.
 #
 # A GPU tenant like the llama.cpp, Radiance and comfyui containers: the card is
 # 16 GB, so exactly one of them runs at a time. LiteLLM starts it on the first
 # request and stops it when idle.
 #
-# The settings are explained in README.md; measure with check.py after a change.
+# The settings are explained in README.md; check.py tests Nano only.
 services:
   pyroclast-nano:
     build:
@@ -46,6 +46,44 @@ services:
       --eyes /models/vision/mmproj-BF16.gguf --ctx 262144 --kv int8
       --reserve 1 --ram 47 --park 3 --keep-chats 32 --slots 2
       --bind 0.0.0.0 --hosts pyroclast-nano --port 8083 --progress 10
+    networks: [llm]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  pyroclast-qwen4:
+    build:
+      context: https://github.com/AlienTekOrigin/Pyroclast.git#26b56d09318ab3937dcf25f951b3503c19a00c16
+      args:
+        CHIPS: gfx1200
+    image: pyroclast:0.7.1
+    container_name: pyroclast-qwen4
+    restart: "no"
+    init: true
+    user: "1000:1000"
+    devices: [/dev/kfd, /dev/dri]
+    group_add: ["992", "44"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      memlock: -1
+    mem_limit: 54g
+    memswap_limit: 60g
+    environment:
+      HOME: /tmp
+      TZ: Europe/Vienna
+    volumes:
+      - ./models/qwen4:/models:ro
+      - ./saved-chats-qwen4:/data/saved-chats
+    working_dir: /data
+    command: >-
+      serve --model /models/UD-Q6_K --table disk
+      --draft /models/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf
+      --eyes /models/mmproj-BF16.gguf
+      --kv int8 --ctx 262144 --slots 4 --reserve 1 --ram 48 --park 12
+      --keep-chats 16 --bind 0.0.0.0 --hosts pyroclast-qwen4 --port 8083 --progress 10
     networks: [llm]
     logging:
       driver: json-file
