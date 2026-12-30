@@ -1,6 +1,6 @@
 # Pyroclast
 
-[Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) 0.6.8 serves Mistral 5
+[Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) 0.7.1 serves Mistral 5
 Nano (NemoChonk 95B, Unsloth `UD-Q4_K_XL`) as LiteLLM's
 `mistral-5-nano-ultra`: 262144 tokens of context, two requests in parallel, tool
 calls and pictures. LiteLLM starts `pyroclast-nano` on the first request and
@@ -92,8 +92,9 @@ For the run, your saved chats are moved to `saved-chats/set-aside/` and then bac
 if a run is killed, the next one brings them back. Chats that LiteLLM sends during
 a run are not kept on the SSD.
 
-Measured 2026-12-30 (RX 9060 XT, Ryzen 5 5600XT, 64 GB RAM) with the present
-settings:
+Measured 2026-12-30 on 0.6.8 (RX 9060 XT, Ryzen 5 5600XT, 64 GB RAM) with the
+present settings; 0.7.1 passed the same check that evening, with about the same
+speed and memory:
 
 - Start: 24 s; 26 s for the first reply through LiteLLM.
 - Four requests at once: 79 tok/s in total.

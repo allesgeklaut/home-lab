@@ -12,11 +12,11 @@ services:
     build:
       context: ./build # upstream's Dockerfile plus a patch for more parked chats
       additional_contexts:
-        # 0.6.8. A commit, so that an update is a change to this file.
-        source: https://github.com/AlienTekOrigin/Pyroclast.git#b49d6d9a24e40ee8063fe6f8cc0f6203e410d0c2
+        # 0.7.1. A commit, so that an update is a change to this file.
+        source: https://github.com/AlienTekOrigin/Pyroclast.git#26b56d09318ab3937dcf25f951b3503c19a00c16
       args:
         CHIPS: gfx1200 # RX 9060 XT
-    image: pyroclast-nano:0.6.8-park3
+    image: pyroclast-nano:0.7.1-park3
     container_name: pyroclast-nano
     restart: "no"
     init: true
