@@ -5,8 +5,9 @@
 a time.
 
 **No LiteLLM route since 2026-12-30.** `mistral-5-nano-ultra` now runs on
-[Pyroclast](../pyroclast/README.md). The stack stays for the eval and as a way
-back; start it by hand (below). To restore the route, first `docker stop
+[Pyroclast](../pyroclast/README.md). The model packs were deleted the same day, so
+download them again (step 2) before starting or restoring Strata.
+The stack stays for the eval and as a way back; start it by hand (below). To restore the route, first `docker stop
 pyroclast-nano` (the old GPU stop lists do not name it), then revert the commit
 that moved the route in `../litellm` and recreate `litellm` and `comfyui-proxy`.
 
