@@ -31,7 +31,9 @@ def test_one_update_per_package_release_and_only_when_a_fix_exists() -> None:
 
 def test_failed_lookup_keeps_known_fixes() -> None:
     value = facts(a=entry(status="error"), b=entry(row("CVE-2026-10000")))
+    # "c" was not read at all, such as a host that could not be reached.
     assert fix_keys(value, {"a|CVE-2026-9", "c|CVE-2026-8"}) == {
+        "c|CVE-2026-8",
         "a|CVE-2026-9",
         "b|CVE-2026-10000",
     }
@@ -66,7 +68,7 @@ def test_merge_needs_the_same_flaws_and_fix() -> None:
     assert [item["component"] for item in merged] == ["pi-a, pi-b", "main", "x", "y"]
     assert len(merged[0]["sources"]) == 2
     # Nothing written about one instance may stand for all of them.
-    assert merged[0]["title"] == "CVE-2026-10000 on 2 installations"
+    assert merged[0]["title"] == "CVE-2026-10000 on 2 components"
     assert merged[0]["reason"].startswith("Reported as: Flaw on pi-a | Flaw on pi-b.")
     assert merged[0]["installed_version"] == (
         "pi-a: 6.18.65 on pi-a; pi-b: 6.18.65 on pi-b"
@@ -82,3 +84,8 @@ def test_a_flaw_listed_by_two_databases_counts_once() -> None:
     )
     assert package_updates(value, frozenset())[0]["flaws"] == 1
     assert fix_keys(value, set()) == {"a|CVE-2026-10000"}
+
+
+def test_a_read_component_forgets_a_flaw_it_no_longer_lists() -> None:
+    value = facts(a=entry(status="clean"), b=entry({"id": "GHSA-x", "url": "u"}))
+    assert fix_keys(value, {"a|CVE-2026-9", "b|CVE-2026-8"}) == {"b|CVE-2026-8"}

@@ -2075,3 +2075,30 @@ def test_a_new_fix_is_notified_once(tmp_path: Path) -> None:
     sent = len(state["notify"])
     run_once(tmp_path, notify=True, checks=checks, notifier=lambda *_: state["notify"].append(_))
     assert not any("New fix" in str(item) for item in state["notify"][sent:])
+
+
+def test_an_exploited_flaw_is_never_set_aside(tmp_path: Path) -> None:
+    """The product filter misses names; the full list still counts."""
+    checks = {
+        "errors": [],
+        "kev_ids": ["CVE-2026-10000"],
+        "receipts": {
+            "queries": [
+                {
+                    "name": "cryptography", "queried": "cryptography",
+                    "version": "48.0.1", "ecosystem": "PyPI", "origin": "web-app",
+                    "status": "ok", "advisories": ["CVE-2026-10000"],
+                }
+            ],
+            "advisory_details": {
+                "CVE-2026-10000": {
+                    "releases": {"PyPI|cryptography": {"fixed": "", "priority": "low"}}
+                }
+            },
+        },
+    }
+    _, cfg, _ = run_once(tmp_path, checks=checks)
+    run_dir = next((Path(cfg["state_dir"]) / "runs").iterdir())
+    facts = json.loads((run_dir / "facts.json").read_text())
+    rows = [r for e in facts["components"].values() for r in e["advisories"]]
+    assert [(r.get("exploited"), r.get("quiet")) for r in rows] == [(True, None)]

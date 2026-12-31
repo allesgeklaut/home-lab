@@ -8,6 +8,7 @@ from .groups import SERIOUS, version_key
 from .identity import advisory_ids
 
 NOTICE_LINES = 4
+NOT_RECHECKED = " (not rechecked)"
 
 
 def package_updates(facts: dict, installable: frozenset) -> list[dict]:
@@ -42,11 +43,18 @@ def package_updates(facts: dict, installable: frozenset) -> list[dict]:
 
 
 def fix_keys(facts: dict, stored: set[str]) -> set[str]:
-    """Instance and flaw pairs with a fix; a failed lookup keeps what was known."""
+    """Instance and flaw pairs with a fix; what was not read today is kept."""
     keys = set()
+    for key in stored:
+        entry = facts["components"].get(key.split("|", 1)[0])
+        # An unread host, a failed lookup or an unread record proves nothing.
+        if (
+            entry is None
+            or entry.get("receipt_status") not in {"affected", "clean"}
+            or any("fix" not in row for row in entry.get("advisories") or [])
+        ):
+            keys.add(key)
     for cid, entry in facts["components"].items():
-        if entry.get("receipt_status") == "error":
-            keys |= {key for key in stored if key.startswith(cid + "|")}
         keys |= {
             f"{cid}|{row.get('flaw', row['id'])}"
             for row in entry.get("advisories") or []
@@ -100,6 +108,7 @@ def merge_findings(findings: list[dict]) -> list[dict]:
             finding["status"],
             finding.get("severity"),
             finding["exploited"],
+            finding["title"].endswith(NOT_RECHECKED),
         )
         if ids and key in seen:
             seen[key].append(finding)
@@ -114,7 +123,8 @@ def _merged(group: list[dict]) -> dict:
     names = list(dict.fromkeys(finding["component"] for finding in group))
     ids = sorted(advisory_ids(group[0]["advisory"]))
     label = ", ".join(ids[:3]) + (f" +{len(ids) - 3} more" if len(ids) > 3 else "")
-    where = f"{len(names)} installations" if len(names) > 1 else names[0]
+    where = f"{len(names)} components" if len(names) > 1 else names[0]
+    mark = NOT_RECHECKED if group[0]["title"].endswith(NOT_RECHECKED) else ""
     titles = list(dict.fromkeys(finding["title"] for finding in group))
 
     def per_instance(field: str) -> str:
@@ -132,7 +142,7 @@ def _merged(group: list[dict]) -> dict:
         **group[0],
         "component": ", ".join(names),
         "components": names,
-        "title": f"{label} on {where}",
+        "title": f"{label} on {where}{mark}",
         "reason": "Reported as: " + " | ".join(titles) + ". " + per_instance("reason"),
         "action": per_instance("action"),
         "installed_version": per_instance("installed_version"),

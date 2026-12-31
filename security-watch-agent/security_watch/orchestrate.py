@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from .followup import (
     fix_keys,
     fix_notices,
+    NOT_RECHECKED,
     merge_findings,
     package_updates,
     urgent_notices,
@@ -151,6 +152,8 @@ def collect(collector, config: dict) -> Collected:
         inventory.get("collection_errors", [])
     )
     candidates = checks.get("kev_candidates")
+    # The product filter below trims what is shown, not what counts as
+    # exploited: it misses names such as "GNU C Library".
     relevant = getattr(collector, "relevant_kev_candidates", None)
     if isinstance(candidates, list) and relevant is not None:
         checks["kev_candidates_total"] = len(candidates)
@@ -1037,11 +1040,9 @@ def _build_facts(
             raw_by_id[_slug(str(raw["id"]).replace(":", "-"))] = raw
     components: dict[str, dict] = {}
     attention: set[str] = set(standing_ids)
-    exploited = {
-        _clean(item.get("cveID"), 40).upper()
-        for item in collected.checks.get("kev_candidates", [])
-        if isinstance(item, dict) and item.get("cveID")
-    }
+    exploited = _exploited_cves(collected)
+    # Without the exploited list, no flaw can be set aside as unexploited.
+    kev_read = not collected.checks.get("kev_unavailable")
     for component in mapped.inventory.components:
         entry = {
             "advisories": [],
@@ -1071,10 +1072,13 @@ def _build_facts(
                 )
             else:
                 entry["receipt_status"] = receipt["status"]
-                entry["advisories"] = [
-                    dict(row, quiet=True) if is_quiet(row, exploited) else row
-                    for row in receipt["advisories"]
-                ]
+                entry["advisories"] = []
+                for row in receipt["advisories"]:
+                    if advisory_ids(row["id"], row.get("flaw")) & exploited:
+                        row = dict(row, exploited=True)
+                    elif kev_read and is_quiet(row, exploited):
+                        row = dict(row, quiet=True)
+                    entry["advisories"].append(row)
                 entry["receipt_error"] = receipt["error"]
                 # Clean instances keep these too: closing an item needs them.
                 if receipt.get("package"):
@@ -1458,6 +1462,17 @@ class Urgency:
         return reported or "unknown"
 
 
+def _exploited_cves(collected: Collected) -> set[str]:
+    """Every CVE on CISA's list, not only those matched to a product name."""
+    checks = collected.checks
+    found = [
+        item.get("cveID")
+        for item in checks.get("kev_candidates", [])
+        if isinstance(item, dict)
+    ] + list(checks.get("kev_ids", []))
+    return {_clean(value, 40).upper() for value in found if value}
+
+
 def _urgency(collected: Collected) -> Urgency:
     """Waiting updates per host package, and CVEs on CISA's exploited list.
 
@@ -1485,14 +1500,7 @@ def _urgency(collected: Collected) -> Urgency:
             # The running kernel is the first host's, under its own id.
             if position == 0 and name.startswith("linux-image"):
                 installable.add("linux-kernel")
-    return Urgency(
-        frozenset(installable),
-        frozenset(
-            _clean(item.get("cveID"), 40).upper()
-            for item in collected.checks.get("kev_candidates", [])
-            if isinstance(item, dict) and item.get("cveID")
-        ),
-    )
+    return Urgency(frozenset(installable), frozenset(_exploited_cves(collected)))
 
 
 def _dashboard_priority(
@@ -2025,9 +2033,10 @@ def _markdown(archive: dict) -> str:
             + "; affected: " + _md(finding["affected_versions"], 200)
             + "; fixed: " + _md(finding["fixed_version"], 120),
             "",
-            "Reason: " + _md(finding["reason"], 1000),
+            # A merged entry carries the text of each component.
+            "Reason: " + _md(finding["reason"], 3000 if "components" in finding else 1000),
             "",
-            "Action: " + _md(finding["action"], 1000),
+            "Action: " + _md(finding["action"], 3000 if "components" in finding else 1000),
             "",
             "Exploited: " + _md(finding["exploited"], 20)
             + "; confidence: " + _md(finding["confidence"], 20),
@@ -2533,7 +2542,7 @@ def run(
         for item in unconfirmed:
             prior = _archive_standing(item, _urgency(collected))
             prior["last_checked"] = item["last_checked"]
-            prior["title"] += " (not rechecked)"
+            prior["title"] += NOT_RECHECKED
             prior["reason"] = (
                 f"Still open, but the last review did not confirm it; last confirmed "
                 f"{item['last_checked']}. " + prior["reason"]
@@ -2553,9 +2562,13 @@ def run(
             for key, item in standing_next.items()
             if _archive_standing(item, urgency)["priority"] == "act_now"
         }
-        already = _load_issue_keys(act_now_path) | {
-            _finding_key(finding) for finding in alerts
-        }
+        told = _load_issue_keys(act_now_path)
+        told = {standing_key_map.get(key, key) for key in told}
+        # A finding cited differently today is still the item already told.
+        for index, finding in enumerate(validated.report.findings):
+            if told & {matches.get(index), *absorbed.get(index, [])}:
+                told.add(_finding_key(finding))
+        already = told | {_finding_key(finding) for finding in alerts}
         newly_urgent = [act_now[key] for key in sorted(set(act_now) - already)]
         notices = urgent_notices(newly_urgent) + fix_notices(updates, new_fixes)
         notification["new_fixes"] = len(new_fixes)
@@ -2600,7 +2613,8 @@ def run(
                     delivered_notified[key] = stored_notified[key]
             _atomic_json(notified_path, delivered_notified)
             _atomic_json(fixes_path, sorted(current_fixes))
-            _atomic_json(act_now_path, sorted(act_now))
+            # Kept while the item is open: missing data can lower it for a day.
+            _atomic_json(act_now_path, sorted(set(act_now) | (told & set(standing_next))))
             _atomic_json(
                 delivered_path,
                 [

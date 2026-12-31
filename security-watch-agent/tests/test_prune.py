@@ -78,7 +78,9 @@ def test_uninstalled_host_packages(complete, expected):
     [
         (["DEBIAN-CVE-2026-2000"], "DEBIAN-CVE-2026-1000", ["https://a.test/"], [0]),
         ([], "CVE-2026-1000", [OSV + "DEBIAN-CVE-2026-1000"], [0]),
-        ([], "not stated", [OSV + "DEBIAN-CVE-2026-1000"], [0]),
+        # A "many advisories" item is not settled by the one record it links.
+        ([], "not stated", [OSV + "DEBIAN-CVE-2026-1000"], []),
+        ([], "CVE-2026-1000 (+ 22 Dec kernel batch)", [OSV + "DEBIAN-CVE-2026-1000"], []),
         (["DEBIAN-CVE-2026-1000"], "DEBIAN-CVE-2026-1000", ["https://a.test/"], []),
         # Partly fixed, never a distro record, unclear notice, no usable lookup.
         (["DEBIAN-CVE-2026-1000"], "DEBIAN-CVE-2026-1000 / DEBIAN-CVE-2026-3000", ["x"], []),
@@ -246,4 +248,45 @@ def test_package_items_close_only_when_every_record_has_the_fix(advisory, fixed,
         for number, value in enumerate(fixed)
     }
     _, gone = prune(stored, inventory, facts, ["main"], True, "now", records)
+    assert len(gone) == expected
+
+
+@pytest.mark.parametrize(
+    "change, listed, expected",
+    [
+        ({}, None, 1),
+        ({"advisory": "CVE-2026-1000 (+ 22 Dec kernel batch)"}, None, 0),
+        ({"title": "Kernel batch fixes"}, None, 0),
+        # Another flaw named only in the text has to be fixed too.
+        ({"impact": "Also CVE-2026-2000."}, None, 0),
+        ({}, ["DEBIAN-CVE-2026-1000"], 0),  # The lookup still lists it.
+    ],
+)
+def test_records_close_only_what_the_item_fully_names(change, listed, expected):
+    inventory, facts = setup(("pi-linux-image-rpi", "linux-image-rpi", "6.18.71-1", "OS"))
+    if listed is not None:
+        facts["components"]["pi-linux-image-rpi"] = {
+            "receipt_status": "affected",
+            "advisories": [{"id": row, "url": OSV + row} for row in listed],
+        }
+    value = item("pi-linux-image-rpi", advisory="CVE-2026-1000")
+    value.update(change)
+    records = {
+        "CVE-2026-1000": {"releases": {}, "kernel": KERNEL},
+        "CVE-2026-2000": {"releases": {}, "kernel": [["6.13.0", ""]]},
+    }
+    _, gone = prune({"0": value}, inventory, facts, ["pi"], True, "now", records)
+    assert len(gone) == expected
+
+
+@pytest.mark.parametrize("listed, expected", [([], 1), (["DEBIAN-CVE-2021-3156"], 0)])
+def test_background_mentions_need_only_be_absent_from_the_lookup(listed, expected):
+    inventory, facts = setup(SUDO, main__sudo=listed)
+    facts["components"]["main-sudo"].update(package="sudo", release="Debian:13")
+    value = item("main-sudo", advisory="CVE-2026-1000")
+    value["impact"] = "The old CVE-2021-3156 is long patched."
+    records = {
+        "DEBIAN-CVE-2026-1000": {"releases": {"Debian:13|sudo": {"fixed": "1.9-3+deb13u9"}}}
+    }
+    _, gone = prune({"0": value}, inventory, facts, ["main"], True, "now", records)
     assert len(gone) == expected

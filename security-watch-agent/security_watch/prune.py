@@ -15,8 +15,14 @@ from .groups import release_key, version_key
 from .identity import advisory_ids
 
 DISTRO_RECORD = re.compile(r"\b(?:UBUNTU|DEBIAN)-CVE-\d{4}-\d{4,}\b", re.IGNORECASE)
-NOTICE = re.compile(r"\b(?:USN|DSA|DLA)-\d", re.IGNORECASE)
 CHECKED = {"affected", "clean"}
+# An advisory field that is identifiers and nothing else.
+ONLY_IDS = re.compile(
+    r"(?:(?:(?:UBUNTU|DEBIAN)-)?CVE-\d{4}-\d{4,}|[\s,;/&+|]|\band\b)+", re.IGNORECASE
+)
+VAGUE = re.compile(
+    r"\b(?:batch|family|multiple|several|others|and more|long|tracker)\b", re.IGNORECASE
+)
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 
 
@@ -46,13 +52,40 @@ def comparable(advisories: list[str]) -> bool:
     return all(advisory_ids(row) for row in advisories)
 
 
-def _cited_cves(item: dict) -> list[str]:
-    """Every CVE the item is about, or nothing when it also cites something else."""
-    ids = item_ids(item) | advisory_ids(*_records(item))
-    # A vendor notice may cover identifiers it does not name.
-    if NOTICE.search(item.get("advisory") or ""):
+def named_ids(item: dict) -> set[str]:
+    """What the item is about, or nothing when it may cover more than it names.
+
+    Closing on the identifiers of "CVE-... (+ 22 Dec kernel batch)" would drop
+    the rest of the batch unchecked.
+    """
+    if not ONLY_IDS.fullmatch(item.get("advisory") or "") or VAGUE.search(item["title"]):
+        return set()
+    return advisory_ids(item.get("advisory"), item["title"])
+
+
+def mentioned_ids(item: dict) -> set[str]:
+    """Every identifier in the item's own text and cited records."""
+    return advisory_ids(
+        item.get("advisory"),
+        item["title"],
+        item.get("impact"),
+        item.get("recommendation"),
+        *_records(item),
+    )
+
+
+def _cited_cves(item: dict, component) -> list[str]:
+    """Every CVE that has to be fixed before the item can close."""
+    named = named_ids(item)
+    if not named:
         return []
-    if not ids or not all(value.startswith("CVE-") for value in ids):
+    # A kernel usually has no lookup to check the other identifiers against, so
+    # each one mentioned needs its record. A package's lookup covers them.
+    ids = (
+        mentioned_ids(item) if _is_kernel(component)
+        else named | advisory_ids(*_records(item))
+    )
+    if not all(value.startswith("CVE-") for value in ids):
         return []
     return sorted(ids)
 
@@ -63,7 +96,7 @@ def _is_kernel(component) -> bool:
 
 def _record_ids(item, component, entry) -> list[str]:
     """The records that decide whether this item is fixed, one per CVE."""
-    cves = _cited_cves(item)
+    cves = _cited_cves(item, component)
     if _is_kernel(component):
         return cves
     if (
@@ -122,10 +155,18 @@ def _kernel_has_fix(installed: str, ranges: list) -> bool:
     return any(version >= fix for fix in fixes)
 
 
-def _fixed_by_records(item, component, entry, records):
-    """The public record of every cited CVE puts the installed version past the fix."""
+def _fixed_by_records(item, component, entry, records, listed):
+    """The public record of every cited CVE puts the installed version past the fix.
+
+    A lookup for this instance, where there is one, must not list any of them
+    either: a package and its source package can number versions differently.
+    """
     wanted = _record_ids(item, component, entry)
     if not wanted or not all(identifier in records for identifier in wanted):
+        return None
+    if listed is not None and (
+        not comparable(listed) or mentioned_ids(item) & advisory_ids(*listed)
+    ):
         return None
     for identifier in wanted:
         record = records[identifier]
@@ -139,7 +180,7 @@ def _fixed_by_records(item, component, entry, records):
         if not info or not _at_least(component.version, str(info.get("fixed") or "")):
             return None
     return (
-        f"Public records show {', '.join(_cited_cves(item))} fixed at or before the "
+        f"Public records show {', '.join(_cited_cves(item, component))} fixed at or before the "
         f"installed version {component.version}."
     )
 
@@ -216,10 +257,13 @@ def _unlisted(item, component, lookups):
         return None
     ids = item_ids(item)
     if component.ecosystem == "OS":
+        # Only identifiers the item names itself: one record linked from a
+        # "many advisories" item says nothing about the rest.
+        ids = named_ids(item)
         if (
             from_distro(item, ids)
             and comparable(listed)
-            and not ids & advisory_ids(*listed)
+            and not mentioned_ids(item) & advisory_ids(*listed)
         ):
             return (
                 "The distribution's advisory records no longer list "
@@ -306,6 +350,7 @@ def prune(stored, inventory, facts, aliases, complete, checked_at, records=None)
                 component,
                 facts["components"].get(component.id) or {},
                 records or {},
+                lookups.advisories(component.id),
             )
         )
         if reason:

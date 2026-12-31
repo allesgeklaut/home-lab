@@ -51,11 +51,20 @@ def for_release(
     if ecosystem in {"PyPI", "npm"} and installed:
         # Several release branches can each have a fix: name the nearest one up.
         later = [
-            value for value in info.get("fixes") or []
+            value for value in info.get("fixes") or [fixed] if value
             if version_key(value) > version_key(installed)
         ]
         if later:
             fixed = min(later, key=version_key)[:120]
+        elif fixed:
+            # Only fixes below the installed version: none of them helps.
+            return dict(
+                row,
+                fix="unknown",
+                priority=str(info.get("priority") or "")[:20],
+                fixed_version="not stated",
+                affected_versions="not stated",
+            )
     return dict(
         row,
         fix="available" if fixed else "none",

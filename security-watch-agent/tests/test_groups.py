@@ -47,3 +47,9 @@ def test_one_name_for_a_flaw_across_databases() -> None:
     aliases = {"aliases": ["GHSA-aaaa-bbbb-cccc", "CVE-2026-10000"]}
     assert flaw_id("PYSEC-2026-1", aliases) == "CVE-2026-10000"
     assert flaw_id("GHSA-aaaa-bbbb-cccc", {}) == "GHSA-aaaa-bbbb-cccc"
+
+
+def test_an_older_fix_is_not_offered() -> None:
+    value = {"releases": {"PyPI|mcp": {"fixed": "1.5.1", "fixes": ["1.5.1"]}}}
+    result = for_release({"id": "x"}, value, "PyPI", "mcp", "2.0.5")
+    assert (result["fix"], result["fixed_version"]) == ("unknown", "not stated")

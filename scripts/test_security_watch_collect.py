@@ -383,7 +383,7 @@ class ReceiptRowTests(unittest.TestCase):
 
         fetched = []
 
-        def detail(identifier):
+        def detail(identifier, deadline=None):
             fetched.append(identifier)
             return {"url": "https://osv.dev/vulnerability/" + identifier, "fetched": True}
 

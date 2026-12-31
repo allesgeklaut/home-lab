@@ -183,8 +183,12 @@ inventory and lookups already settle, so the agent only sees open questions:
   advisory beyond those that other items on the instance already name;
 - a host package or kernel item whose every CVE is fixed at or before the
   installed version according to that CVE's own public record (the Ubuntu or
-  Debian record for the release, the upstream stable branch for kernels). An
-  item also citing a vendor notice or a GHSA is left to the review.
+  Debian record for the release, the upstream stable branch for kernels), and
+  that no lookup still lists. This needs an advisory field of CVE ids only and
+  a title that does not point at more ("batch", "family", "several"); for
+  kernels every CVE mentioned anywhere in the item must be fixed too.
+
+The same "names only ids" rule applies to closing on a distro lookup.
 
 New findings must name a CVE or GHSA when a lookup covers the instance.
 Without one, later runs could neither match nor close them.
@@ -211,7 +215,8 @@ release share one advisory list in `model-facts.json`.
 Code alone also writes `package_updates` (listed flaws that have a fix, per
 package and release), notifies each new fix and each item that becomes
 `act_now` once, and shows findings with the same flaws, fix and priority as one
-entry, titled by those flaws and naming what differs per instance. A flaw that
+entry, titled by those flaws and naming what differs per instance. A flaw on
+CISA's list is never quiet, and if the list could not be read nothing is. A flaw that
 two databases list under their own ids counts once. The dashboard does not show
 `package_updates`; `latest.md` does.
 

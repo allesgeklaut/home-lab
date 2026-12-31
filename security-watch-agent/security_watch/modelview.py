@@ -34,6 +34,8 @@ def _row(advisory: dict) -> str:
         value = advisory.get(field)
         if value and value != "not stated":
             text += f" {label} {value}"
+    if advisory.get("exploited"):
+        text += " exploited"
     if advisory.get("priority") in SERIOUS:
         text += f" rated {advisory['priority']}"
     if advisory.get("summary"):
@@ -93,6 +95,10 @@ def model_facts(facts: dict, standing: list[dict]) -> dict:
         shared = lists.setdefault(key, {"instances": [], "rows": {}, "wanted": set()})
         shared["instances"].append(cid)
         shared["wanted"] |= cited.get(cid, set()) | {cve.upper() for cve in exploited}
+        # Listed as exploited whatever the product filter made of the name.
+        for row in advisories:
+            if row.get("exploited"):
+                shared["wanted"] |= advisory_ids(row["id"], row.get("flaw"))
         for row in advisories:
             shared["rows"].setdefault(row["id"], row)
 

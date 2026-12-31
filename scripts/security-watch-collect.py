@@ -41,6 +41,9 @@ OSV_VULN = "https://api.osv.dev/v1/vulns/"
 
 RECEIPT_DETAIL_CAP = 600  # Distinct advisory detail fetches per run; beyond it receipts carry ids only.
 RECEIPT_DETAIL_WORKERS = 8
+# The daily run shares its time limit with the review: a slow database must not
+# spend it. What is not read by then counts as unread.
+DETAIL_BUDGET_SECONDS = 300
 
 
 KEV = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
@@ -728,8 +731,11 @@ def closure_records(identifiers):
     record itself. An identifier whose record cannot be read is left out.
     """
     wanted = sorted(set(identifiers))[:RECEIPT_DETAIL_CAP]
+    deadline = time.monotonic() + DETAIL_BUDGET_SECONDS
 
     def fetch(identifier):
+        if time.monotonic() > deadline:
+            return identifier, None
         try:
             advisory = request_json(OSV_VULN + identifier, retry=True)
             if not isinstance(advisory, dict):
@@ -746,7 +752,7 @@ def closure_records(identifiers):
         return {key: record for key, record in pool.map(fetch, wanted) if record}
 
 
-def _advisory_detail(identifier):
+def _advisory_detail(identifier, deadline=None):
     """One OSV advisory distilled to bounded receipt fields.
 
     A fetch failure returns fetched=False with the canonical URL only: the
@@ -754,6 +760,8 @@ def _advisory_detail(identifier):
     still cite the URL after confirming details with its own searches.
     """
     entry = {"url": "https://osv.dev/vulnerability/" + identifier, "fetched": False}
+    if deadline is not None and time.monotonic() > deadline:
+        return entry
     try:
         advisory = request_json(OSV_VULN + identifier, retry=True)
         if not isinstance(advisory, dict):
@@ -962,8 +970,10 @@ def advisory_checks(inventory):
                 if identifier not in identifiers:
                     identifiers.append(identifier)
     wanted = identifiers[:RECEIPT_DETAIL_CAP]
+    deadline = time.monotonic() + DETAIL_BUDGET_SECONDS
     with ThreadPoolExecutor(RECEIPT_DETAIL_WORKERS) as pool:
-        for identifier, detail in zip(wanted, pool.map(_advisory_detail, wanted)):
+        details = pool.map(lambda identifier: _advisory_detail(identifier, deadline), wanted)
+        for identifier, detail in zip(wanted, details):
             result["receipts"]["advisory_details"][identifier] = detail
     for identifier in identifiers[RECEIPT_DETAIL_CAP:]:
         result["receipts"]["advisory_details"][identifier] = {
@@ -980,9 +990,11 @@ def advisory_checks(inventory):
             product = re.sub(r"[^a-z0-9]", "", entry["product"].lower())
             if entry["dateAdded"] >= cutoff or (len(product) >= 4 and any(product in p or p in product for p in products if len(p) >= 4)):
                 result["kev_candidates"].append({key: entry[key] for key in ("cveID", "vendorProject", "product", "dateAdded", "knownRansomwareCampaignUse")})
+        result["kev_ids"] = [str(entry["cveID"])[:40] for entry in feed["vulnerabilities"]]
         result["kev_source"] = KEV
         result["kev_catalog_version"] = feed["catalogVersion"]
     except (WatchError, KeyError, TypeError) as error:
+        result["kev_unavailable"] = True
         result["errors"].append(str(error) if isinstance(error, WatchError) else "CISA returned malformed results")
     return result
 
