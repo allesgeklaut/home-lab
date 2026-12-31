@@ -510,8 +510,11 @@ class RunnerSession:
             if self.journal is None:
                 self.journal = Journal(self._run_dir, self.archive, self._started + self._deadline)
             result = self.journal.call(summary["method"], summary.get("input"))
-            self._process.stdin.write(json.dumps({"result": result}) + "\n")
-            self._process.stdin.flush()
+            try:
+                self._process.stdin.write(json.dumps({"result": result}) + "\n")
+                self._process.stdin.flush()
+            except OSError:
+                pass  # The runner has gone; the next read says why.
         if not isinstance(summary, dict) or summary.get("ok") is not True:
             detail = summary.get("error") if isinstance(summary, dict) else "invalid turn line"
             raise OrchestrateError(f"Runner turn failed: {_clean(str(detail), 300)}")
@@ -2503,7 +2506,11 @@ def run(
         ] + resolved
         carried = set(stored_standing).intersection(standing_next) - set(matches.values())
         for finding in validated.report.findings:
-            standing_next[_finding_key(finding)]["review_signature"] = signatures.get(finding.component_id)
+            # A cut-off review may have got through only part of an instance,
+            # so it stays due. None, not absent: absent would be restored.
+            standing_next[_finding_key(finding)]["review_signature"] = (
+                None if validated.incomplete else signatures.get(finding.component_id)
+            )
         unchanged = [
             stored_standing[key]
             for key in sorted(carried)
@@ -2688,7 +2695,7 @@ def run(
             # Evidence over self-report: only components with a successful,
             # attributed search advance the rotation - checked_component_ids
             # alone is the agent's claim about its own workflow.
-            searched = set(validated.searched_component_ids)
+            searched = set() if validated.incomplete else set(validated.searched_component_ids)
             for component_id in (
                 set(validated.report.checked_component_ids) & searched
             ):

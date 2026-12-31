@@ -53,7 +53,9 @@ to stop researching and save. If the deadline still passes, code finishes the
 report from the journal: saved findings and decisions count, everything else
 stays open and is named as not reviewed. The report passes the same validation,
 says it is incomplete, is announced by notification, and exits 2. The inventory
-baseline is not advanced, so that day's changes count as changes again. A
+baseline is not advanced, so that day's changes count as changes again, the
+instances with findings are reviewed again next run, and no weekly check counts
+as done. A
 partial report needs at least one recorded search (a successful one if it holds
 findings); otherwise the run fails as before. Other runner failures are never
 salvaged.

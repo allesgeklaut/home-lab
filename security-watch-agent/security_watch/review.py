@@ -519,6 +519,8 @@ class Journal:
         for sid in self.missing_standing():
             del s["decisions"][sid]
         covered = {f["component_id"] for f in s["findings"].values()}
+        # Validation wants each finding's instance listed as checked. A cut-off
+        # run advances no weekly check, so this claims nothing for later.
         s["checked"] = sorted(set(s["checked"]) | (covered - self.required))
         for cid in sorted(self.required - covered - s["disclosures"].keys()):
             s["disclosures"][cid] = "Not reviewed: the run ran out of time."

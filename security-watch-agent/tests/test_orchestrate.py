@@ -2106,7 +2106,16 @@ def test_an_exploited_flaw_is_never_set_aside(tmp_path: Path) -> None:
 
 
 def test_an_incomplete_report_is_announced_and_keeps_the_baseline(tmp_path: Path) -> None:
+    run_once(tmp_path, notify=True)
     cfg = config(tmp_path)
+    store = Path(cfg["state_dir"])
+    for name in ("inventory.json", "notified.json", "standing.json"):
+        (store / name).unlink()
+    # Back-dated, so that advancing an entry would show.
+    ledger = json.loads((store / "verification.json").read_text())
+    for entry in ledger["instances"].values():
+        entry["last_verified"] = "2026-01-01T00:00:00+00:00"
+    (store / "verification.json").write_text(json.dumps(ledger))
     collector, state = fake_collector(None, None, None, None)
     validator = fake_validator()
     code = orchestrate.run(
@@ -2117,10 +2126,12 @@ def test_an_incomplete_report_is_announced_and_keeps_the_baseline(tmp_path: Path
         validator=lambda *args, **kwargs: replace(validator(*args, **kwargs), incomplete=True),
         notifier=collector.notify,
     )
-    store = Path(cfg["state_dir"])
     latest = json.loads((store / "latest.json").read_text())
     assert code == 2
     assert any("ran out of time" in text for text in latest["limitations"])
     assert "ran out of time" in state["notify"][0]["body"]
-    assert (store / "standing.json").is_file()
+    standing = json.loads((store / "standing.json").read_text())
+    # The instance may be only partly reviewed, so it stays due.
+    assert standing and all(item["review_signature"] is None for item in standing.values())
     assert not (store / "inventory.json").exists()
+    assert json.loads((store / "verification.json").read_text()) == ledger
