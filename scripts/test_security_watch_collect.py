@@ -393,8 +393,32 @@ class ReceiptRowTests(unittest.TestCase):
             checks = watch.advisory_checks(data)
         # Round-robin: the single advisory of the second component must not
         # be starved by the three advisories of the first.
-        self.assertEqual(fetched, ["GHSA-aaaa-0000", "GHSA-bbbb-0001"])
+        self.assertEqual(sorted(fetched), ["GHSA-aaaa-0000", "GHSA-bbbb-0001"])
         self.assertEqual(len(checks["receipts"]["advisory_details"]), 4)
+
+
+class ReleaseFixTests(unittest.TestCase):
+    def test_fix_and_priority_are_read_per_release(self):
+        def affected(ecosystem, name, fixed=None, urgency=None):
+            events = [{"introduced": "0"}] + ([{"fixed": fixed}] if fixed else [])
+            entry = {"package": {"ecosystem": ecosystem, "name": name}, "ranges": [{"events": events}]}
+            if urgency:
+                entry["ecosystem_specific"] = {"urgency": urgency}
+            return entry
+
+        record = {"affected": [
+            affected("Debian:12", "openssh", "1:9.2p1-2+deb12u9"),
+            affected("Debian:13", "openssh", urgency="unimportant"),
+            affected("Ubuntu:Pro:24.04:LTS", "openssh", "1:9.6p1-pro"),
+            affected("Ubuntu:24.04:LTS", "openssh"),
+            affected("PyPI", "Foo_Bar", "2.0"),
+        ], "severity": [{"type": "Ubuntu", "score": "medium"}]}
+        with patch.object(watch, "request_json", return_value=record):
+            releases = watch._advisory_detail("X")["releases"]
+        self.assertEqual(releases["Debian:13|openssh"], {"fixed": "", "priority": "unimportant"})
+        self.assertEqual(releases["Debian:12|openssh"]["fixed"], "1:9.2p1-2+deb12u9")
+        self.assertEqual(releases["Ubuntu:24.04|openssh"], {"fixed": "", "priority": "medium"})
+        self.assertEqual(releases["PyPI|foo-bar"]["fixed"], "2.0")
 
 
 class DependabotBranchTests(unittest.TestCase):
