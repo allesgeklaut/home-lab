@@ -147,6 +147,7 @@ def schemas():
 
 
 DOCKER_PACKAGES = {"docker-ce", "containerd.io"}
+LOOKUP_LIMIT = 40  # references returned by one review_status lookup
 
 
 def _meets_target(component, target):
@@ -549,11 +550,16 @@ class Journal:
                             for ref, (cid, advisory, _) in self.receipts.items()
                         },
                     }
-                    reply["sources"] = {
-                        ref: value
+                    found = [
+                        (ref, value)
                         for ref, value in choices.items()
                         if term.casefold() in value.casefold()
-                    }
+                    ]
+                    reply["sources"] = dict(found[:LOOKUP_LIMIT])
+                    if len(found) > LOOKUP_LIMIT:
+                        reply["more_sources"] = (
+                            f"{len(found) - LOOKUP_LIMIT} more; use a narrower filter"
+                        )
                 else:
                     raise ValueError(
                         "Use at least two characters to look up references"

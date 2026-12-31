@@ -183,6 +183,12 @@ inventory and lookups already settle, so the agent only sees open questions:
   advisory beyond those that other items on the instance already name.
 
 New findings must name a CVE or GHSA when a lookup covers the instance.
+
+The model does not read the full facts. `security_watch/modelview.py` writes
+`model-facts.json` with at most a few advisory lines per instance from a shared
+character budget, keeping those that open items cite or that are exploited; the
+rest are counted and can be looked up with `review_status`. One lookup returns
+at most 40 references. All checks still use the full facts.
 Without one, later runs could neither match nor close them.
 
 ## Config

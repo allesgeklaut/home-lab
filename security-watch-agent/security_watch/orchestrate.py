@@ -22,6 +22,7 @@ from pydantic import ValidationError
 
 from .identity import ADVISORY_TOKEN, advisory_ids, clean_title, finding_key
 from .inventory import InventoryError, load_inventory
+from .modelview import model_facts
 from .models import MAX_COMPONENTS, Inventory, InventoryComponent, SecurityReport
 from .prune import prune
 from .review import Journal, annotate, verify_references
@@ -2124,6 +2125,10 @@ def review_run(config, staging, run_dir, facts, standing, runner, validator):
     annotate(staged_facts, staged_standing)
     _atomic_json(staging / "facts.json", staged_facts)
     _atomic_json(staging / "standing.json", staged_standing)
+    # The model reads a capped copy; the checks keep the full facts.
+    view = model_facts(staged_facts, staged_standing)
+    _atomic_json(staging / "model-facts.json", view)
+    _atomic_json(run_dir / "model-facts.json", view)
     shutil.copyfile(inventory, staging / "inventory.json")
     try:
         session = runner(
@@ -2132,7 +2137,7 @@ def review_run(config, staging, run_dir, facts, standing, runner, validator):
             staging,
             events_log=events,
             standing_path=staging / "standing.json",
-            facts_path=staging / "facts.json",
+            facts_path=staging / "model-facts.json",
         )
         try:
             summary = session.summary

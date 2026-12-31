@@ -1747,7 +1747,7 @@ def test_runner_inputs_live_in_the_staging_tree(tmp_path: Path) -> None:
     assert len(calls) == 1
     inventory_path, run_dir, kwargs = calls[0]
     assert inventory_path == run_dir / "inventory.json"
-    assert kwargs["facts_path"] == run_dir / "facts.json"
+    assert kwargs["facts_path"] == run_dir / "model-facts.json"
     assert kwargs["standing_path"] == run_dir / "standing.json"
 
 
