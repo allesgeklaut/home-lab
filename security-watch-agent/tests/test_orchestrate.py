@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2102,3 +2103,24 @@ def test_an_exploited_flaw_is_never_set_aside(tmp_path: Path) -> None:
     facts = json.loads((run_dir / "facts.json").read_text())
     rows = [r for e in facts["components"].values() for r in e["advisories"]]
     assert [(r.get("exploited"), r.get("quiet")) for r in rows] == [(True, None)]
+
+
+def test_an_incomplete_report_is_announced_and_keeps_the_baseline(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    collector, state = fake_collector(None, None, None, None)
+    validator = fake_validator()
+    code = orchestrate.run(
+        cfg,
+        True,
+        collector=collector,
+        runner=fake_runner(),
+        validator=lambda *args, **kwargs: replace(validator(*args, **kwargs), incomplete=True),
+        notifier=collector.notify,
+    )
+    store = Path(cfg["state_dir"])
+    latest = json.loads((store / "latest.json").read_text())
+    assert code == 2
+    assert any("ran out of time" in text for text in latest["limitations"])
+    assert "ran out of time" in state["notify"][0]["body"]
+    assert (store / "standing.json").is_file()
+    assert not (store / "inventory.json").exists()

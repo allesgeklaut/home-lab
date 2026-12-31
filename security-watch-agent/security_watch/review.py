@@ -508,6 +508,31 @@ class Journal:
                 missing.append(sid)
         return missing
 
+    def close_partial(self) -> None:
+        """Finish a review that ran out of time from what it saved.
+
+        Nothing is decided on the model's behalf: what it did not reach stays
+        open and is named as not reviewed.
+        """
+        s = self.state
+        # Without its finding, "still affected" is not yet a decision.
+        for sid in self.missing_standing():
+            del s["decisions"][sid]
+        covered = {f["component_id"] for f in s["findings"].values()}
+        s["checked"] = sorted(set(s["checked"]) | (covered - self.required))
+        for cid in sorted(self.required - covered - s["disclosures"].keys()):
+            s["disclosures"][cid] = "Not reviewed: the run ran out of time."
+        s["overview"] = ReportOverview(
+            assessment="actionable_findings" if covered else "inconclusive",
+            summary="The review ran out of time. This report holds what it saved.",
+            limitations=[
+                "The review ran out of time before it finished.",
+                *(f"{cid}: {text}"[:500] for cid, text in s["disclosures"].items()),
+            ],
+            research_notes="Stopped at the time limit.",
+        ).model_dump(mode="json")
+        self.save()
+
     def call(self, method, data):
         if method == "schemas":
             self.save()

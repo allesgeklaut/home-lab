@@ -589,3 +589,74 @@ def test_submitted_and_stored_titles_lose_review_numbers(journal, tmp_path):
     }
     items, _, _ = orchestrate._canonicalize_standing(stored)
     assert [row["title"] for row in items.values()] == ["Web App issue"]
+
+
+def cut_off_runner(searched: bool, saved=()):
+    """A runner that saves some work and then runs out of time."""
+
+    def runner(config, inventory_path, run_dir, *, events_log, **_):
+        events = _search("a", "Acme Web App updates", [("CVE-2025-1234", URL1)])
+        lines = "".join(json.dumps(e) + "\n" for e in events) if searched else ""
+        # Killed in the middle of writing an event.
+        events_log.write_text(lines + '{"type": "session.to')
+        journal = Journal(run_dir, events_log.parent, time.time() + 60)
+        if searched:
+            journal.call("search_index", events[-1]["data"])
+        for method, data in saved:
+            assert "error" not in journal.call(method, data)
+        raise orchestrate.RunnerDeadline("Runner exited 4: deadline exceeded")
+
+    return runner
+
+
+def cut_off_run(tmp_path, runner):
+    staging, archive = tmp_path / "staging", tmp_path / "archive"
+    staging.mkdir()
+    archive.mkdir()
+    (archive / "inventory.json").write_text(json.dumps(INVENTORY))
+    facts = {"attention": [], "components": {"api-service": {
+        "receipt_status": "affected",
+        "advisories": [{"id": "CVE-2025-9876", "url": URL2}],
+    }}}
+    pending = [{"component_id": "web-app", "title": "CVE-2025-1234"}]
+    result = orchestrate.review_run(
+        {}, staging, archive, facts, pending, runner, orchestrate.validate_run
+    )
+    return result, archive
+
+
+def test_a_cut_off_review_publishes_what_it_saved(tmp_path):
+    saved = [("submit_findings", {"findings": [finding(reference("S", URL1))]})]
+    (validated, summary, resolutions, _), archive = cut_off_run(
+        tmp_path, cut_off_runner(True, saved)
+    )
+    assert validated.incomplete
+    assert [item.component_id for item in validated.report.findings] == ["web-app"]
+    limitations = " ".join(validated.report.limitations)
+    assert "api-service: Not reviewed: the run ran out of time." in limitations
+    assert not resolutions and isinstance(summary["elapsed_ms"], int)
+    assert (archive / "report.json").is_file()
+
+
+def test_a_cut_off_review_leaves_unfiled_items_undecided(tmp_path):
+    state = {}
+
+    def runner(*args, events_log, **kwargs):
+        sid = json.loads((args[2] / "standing.json").read_text())[0]["standing_id"]
+        source = reference("S", URL1)
+        decided = [("record_review", {
+            "standing_id": sid, "disposition": "still_affected",
+            "reason": "Still open", "evidence_refs": [source],
+        })]
+        state["run"] = events_log.parent
+        cut_off_runner(True, decided)(*args, events_log=events_log, **kwargs)
+
+    (validated, *_), archive = cut_off_run(tmp_path, runner)
+    assert validated.report.findings == []
+    assert validated.report.assessment == "inconclusive"
+    assert json.loads((archive / "review.json").read_text())["decisions"] == {}
+
+
+def test_a_cut_off_review_without_a_search_still_fails(tmp_path):
+    with pytest.raises(orchestrate.OrchestrateError, match="deadline.*no partial report"):
+        cut_off_run(tmp_path, cut_off_runner(False))

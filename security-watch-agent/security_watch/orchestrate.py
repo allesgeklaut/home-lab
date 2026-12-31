@@ -14,7 +14,7 @@ import signal
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -70,6 +70,14 @@ class OrchestrateError(RuntimeError):
     """A configuration, runner, validation, or notification failure."""
 
 
+class RunnerDeadline(OrchestrateError):
+    """The review used up its time."""
+
+
+# run.ts exits with this when its deadline passes.
+DEADLINE_EXIT = 4
+
+
 @dataclass(frozen=True)
 class Collected:
     inventory: dict
@@ -96,6 +104,7 @@ class Validated:
     unattributed_searches: int
     degraded: list[str]
     searched_component_ids: list[str]
+    incomplete: bool = False  # time ran out; this is what had been saved
 
 
 def load_config(path: str | Path) -> dict:
@@ -489,8 +498,9 @@ class RunnerSession:
         while True:
             line = self._process.stdout.readline()
             if not line:
-                self._wait()
-                raise OrchestrateError(f"Runner exited before a turn completed: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
+                code = self._wait()
+                kind = RunnerDeadline if code == DEADLINE_EXIT else OrchestrateError
+                raise kind(f"Runner exited before a turn completed: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
             try:
                 summary = json.loads(line)
             except ValueError:
@@ -528,7 +538,7 @@ class RunnerSession:
             )
         except subprocess.TimeoutExpired:
             self._process.kill()
-            raise OrchestrateError("Runner overran its deadline") from None
+            raise RunnerDeadline("Runner overran its deadline") from None
 
     def close(self) -> None:
         """End the session cleanly; idempotent. Raises on a failed process."""
@@ -543,7 +553,8 @@ class RunnerSession:
         code = self._wait()
         self._log.close()
         if code != 0:
-            raise OrchestrateError(f"Runner exited {code}: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
+            kind = RunnerDeadline if code == DEADLINE_EXIT else OrchestrateError
+            raise kind(f"Runner exited {code}: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
 
 
 def run_runner(
@@ -2179,6 +2190,22 @@ def _stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
 
 
+def _salvage(staging, run_dir, events, inventory, facts, validator, cause):
+    """A partial report from what the review had saved when time ran out."""
+    try:
+        # The runner is killed at its deadline and may leave half an event.
+        data = events.read_bytes()
+        if data and not data.endswith(b"\n"):
+            events.write_bytes(data[: data.rfind(b"\n") + 1])
+        journal = Journal(staging, events.parent, time.time())
+        journal.close_partial()
+        _copy_runner_artifacts(run_dir, staging)
+        validated = validator(run_dir / RESEARCH_FILE, inventory, events, facts=facts)
+    except Exception as error:  # noqa: BLE001 - the time limit stays the failure
+        raise OrchestrateError(f"{cause}; no partial report: {error}") from error
+    return journal, replace(validated, incomplete=True)
+
+
 def review_run(config, staging, run_dir, facts, standing, runner, validator):
     """Run the same evidence checks in isolated evaluation and production."""
     inventory = run_dir / "inventory.json"
@@ -2195,6 +2222,9 @@ def review_run(config, staging, run_dir, facts, standing, runner, validator):
     _atomic_json(staging / "model-facts.json", view)
     _atomic_json(run_dir / "model-facts.json", view)
     shutil.copyfile(inventory, staging / "inventory.json")
+    validated = session = None
+    attempt = 0
+    started = time.time()
     try:
         session = runner(
             config,
@@ -2226,6 +2256,15 @@ def review_run(config, staging, run_dir, facts, standing, runner, validator):
                     summary = session.repair(message)
         finally:
             session.close()
+    except RunnerDeadline as error:
+        # A review that passed and then overran on the way out still counts.
+        if validated is None:
+            journal, validated = _salvage(
+                staging, run_dir, events, inventory, facts, validator, error
+            )
+            session, summary = journal, getattr(session, "summary", None) or {
+                "elapsed_ms": int((time.time() - started) * 1000)
+            }
     finally:
         _copy_runner_artifacts(run_dir, staging)
     resolutions = (
@@ -2339,6 +2378,11 @@ def run(
             shutil.rmtree(staging, ignore_errors=True)
         checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         limitations = list(mapped.limitations)
+        if validated.incomplete:
+            limitations.append(
+                "The review ran out of time, so this report is incomplete. "
+                "Open items it did not reach are unchanged."
+            )
         if not facts_notes["baseline"]:
             limitations.append(
                 "No committed inventory baseline (first run of a design "
@@ -2531,6 +2575,8 @@ def run(
             archive["summary"] = _standing_summary(archive, len(standing_next), unresolved)
             if unresolved and archive["assessment"] == "no_actionable_findings" and not unchanged:
                 archive["assessment"] = "inconclusive"
+        if validated.incomplete:
+            archive["summary"] = "Incomplete, the review ran out of time. " + archive["summary"]
         if unchanged:
             if archive["assessment"] == "no_actionable_findings":
                 archive["assessment"] = "actionable_findings"
@@ -2571,6 +2617,8 @@ def run(
         already = told | {_finding_key(finding) for finding in alerts}
         newly_urgent = [act_now[key] for key in sorted(set(act_now) - already)]
         notices = urgent_notices(newly_urgent) + fix_notices(updates, new_fixes)
+        if validated.incomplete:
+            notices.insert(0, "The review ran out of time: this report is incomplete.")
         notification["new_fixes"] = len(new_fixes)
         notification["newly_urgent"] = len(newly_urgent)
         notification["urgent"] = notification["urgent"] or bool(newly_urgent)
@@ -2627,13 +2675,15 @@ def run(
                 coverage_path, sorted(issue_by_key)[:COVERAGE_ISSUE_LIMIT]
             )
             _atomic_json(standing_path, standing_next)
-            _atomic_json(
-                snapshot_path,
-                {
-                    "epoch": CURRENT_EPOCH,
-                    "inventory": mapped.inventory.model_dump(mode="json"),
-                },
-            )
+            # After a cut-off review, today's changes are still changes tomorrow.
+            if not validated.incomplete:
+                _atomic_json(
+                    snapshot_path,
+                    {
+                        "epoch": CURRENT_EPOCH,
+                        "inventory": mapped.inventory.model_dump(mode="json"),
+                    },
+                )
             verification_next = dict(verification)
             # Evidence over self-report: only components with a successful,
             # attributed search advance the rotation - checked_component_ids
@@ -2669,7 +2719,10 @@ def run(
             collected.checks.get("errors")
             or collected.inventory.get("collection_errors")
             or collected.dependabot_gap
+            or validated.incomplete
         )
+        if validated.incomplete:
+            print("The review ran out of time; the report holds what it had saved.")
         print(f"Report: {reports / (stamp + '.md')}")
         print(
             f"Findings: {len(archive['findings'])}; carried: {len(unchanged)}; "
@@ -2720,7 +2773,7 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config(args.config)
         collector = load_collector()
         signal.signal(signal.SIGALRM, _alarm)
-        signal.alarm(_positive_int(config, "deadline_seconds") + 300)
+        signal.alarm(_positive_int(config, "deadline_seconds") + 900)
         try:
             return run(config, args.notify, collector=collector)
         finally:

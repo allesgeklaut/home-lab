@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -20,6 +21,17 @@ from .test_review import finding, overview
     os.getenv("WATCH_TEST_SDK") != "1", reason="requires Bun and loopback"
 )
 def test_native_tools(tmp_path, monkeypatch):
+    run_native(tmp_path, monkeypatch)
+
+
+@pytest.mark.skipif(
+    os.getenv("WATCH_TEST_SDK") != "1", reason="requires Bun and loopback"
+)
+def test_a_stalled_model_still_leaves_a_report(tmp_path, monkeypatch):
+    run_native(tmp_path, monkeypatch, stall=True)
+
+
+def run_native(tmp_path, monkeypatch, stall=False):
     seen = []
     ref = reference("S", URL1)
     calls = [
@@ -41,6 +53,9 @@ def test_native_tools(tmp_path, monkeypatch):
             if body.get("tools"):
                 index = len(seen)
                 seen.append(body)
+                if stall and index == 3:
+                    time.sleep(40)  # past the deadline, with a finding saved
+                    return
                 if index == 1:
                     choice["delta"]["content"] = f"Acme update [{ref}]"
                 elif index < len(calls):
@@ -110,7 +125,7 @@ def test_native_tools(tmp_path, monkeypatch):
     monkeypatch.setattr(app, "RUNNER_DIR", tmp_path)
     archive = tmp_path / "archive"
     archive.mkdir()
-    facts = {"components": {}}
+    facts = {"attention": [], "components": {}}
     (archive / "inventory.json").write_text(json.dumps(INVENTORY))
     (archive / "facts.json").write_text(json.dumps(facts))
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
@@ -136,6 +151,17 @@ def test_native_tools(tmp_path, monkeypatch):
         finally:
             server.shutdown()
             thread.join()
+    # Every tool reply tells the time left, and to wrap up when it is short.
+    # seen[2] follows the news session; seen[3] answers a save tool.
+    reply = json.dumps(seen[3]["messages"][-1])
+    assert "seconds_left" in reply and "Time is nearly up" in reply
+    news = json.dumps(seen[1]["messages"][-1])
+    assert "Review time remaining in seconds" in news and "Time is nearly up" in news
+    if stall:
+        assert result.incomplete and len(result.report.findings) == 1
+        assert any("ran out of time" in text for text in result.report.limitations)
+        assert (archive / "report.json").is_file()
+        return
     assert len(seen) >= 6
     assert {tool["function"]["name"] for tool in seen[0]["tools"]} == {"websearch"}
     discovery = json.dumps(seen[0]["messages"])

@@ -44,7 +44,19 @@ with alerts, standing findings, and dashboard-compatible publication. The
 The current runner checks the completed submission independently against
 the recorded search events and collector receipts. It can request up to five
 correction turns within the shared deadline. Interrupted runs keep their
-journal for diagnosis. Only a fully validated report can be published.
+journal for diagnosis. Only a validated report can be published.
+
+## Time limit
+
+Every tool reply tells the model the time left, and from 15 minutes on tells it
+to stop researching and save. If the deadline still passes, code finishes the
+report from the journal: saved findings and decisions count, everything else
+stays open and is named as not reviewed. The report passes the same validation,
+says it is incomplete, is announced by notification, and exits 2. The inventory
+baseline is not advanced, so that day's changes count as changes again. A
+partial report needs at least one recorded search (a successful one if it holds
+findings); otherwise the run fails as before. Other runner failures are never
+salvaged.
 
 ## Flow
 
@@ -237,7 +249,7 @@ with run state and delivery keys of its own (`state_dir`, `retention_days`,
 (3600, passed to the runner), `max_components` (200),
 `recency_days` (7) and `recency_cap` (8) for the verification ledger.
 The whole run also has an alarm-style bound of
-`deadline_seconds + 300`.
+`deadline_seconds + 900`, leaving room for collection and publishing.
 
 The default state directory is `~/.local/state/security-watch`. The config is
 read at startup; no option overrides the tracked values.
