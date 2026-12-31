@@ -154,6 +154,7 @@ def environment(settings, name):
         "UV_PYTHON_INSTALL_DIR": f"{HOME}/.cache/uv/python",
         "UV_TOOL_DIR": f"{HOME}/.cache/uv/tools",
         "DISABLE_AUTOUPDATER": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1",
+        "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
     })
     env.update(secret_variables(settings))  # opencode can start Claude Code as well
     return env
