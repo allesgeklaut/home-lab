@@ -20,8 +20,11 @@ CHECKED = {"affected", "clean"}
 ONLY_IDS = re.compile(
     r"(?:(?:(?:UBUNTU|DEBIAN)-)?CVE-\d{4}-\d{4,}|[\s,;/&+|]|\band\b)+", re.IGNORECASE
 )
+# Words that say an item covers more flaws than it names.
 VAGUE = re.compile(
-    r"\b(?:batch|family|multiple|several|others|and more|long|tracker)\b", re.IGNORECASE
+    r"\b(?:batch|family|multiple|several|various|numerous|many|dozens|others|more|further"
+    r"|long|large|set|list|advisories|tracker)\b|\+\s*\d",
+    re.IGNORECASE,
 )
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 
@@ -74,17 +77,22 @@ def mentioned_ids(item: dict) -> set[str]:
     )
 
 
+def _required_ids(item: dict, component) -> set[str]:
+    """Identifiers that need a fix on record before the item can close.
+
+    A kernel usually has no lookup to speak for it, so that is every one
+    mentioned. For a package it is what the item is about, not its background.
+    """
+    if _is_kernel(component):
+        return mentioned_ids(item)
+    return named_ids(item) | advisory_ids(*_records(item))
+
+
 def _cited_cves(item: dict, component) -> list[str]:
-    """Every CVE that has to be fixed before the item can close."""
-    named = named_ids(item)
-    if not named:
+    """The CVEs an item closes on, or nothing when records cannot settle it."""
+    if not named_ids(item):
         return []
-    # A kernel usually has no lookup to check the other identifiers against, so
-    # each one mentioned needs its record. A package's lookup covers them.
-    ids = (
-        mentioned_ids(item) if _is_kernel(component)
-        else named | advisory_ids(*_records(item))
-    )
+    ids = _required_ids(item, component)
     if not all(value.startswith("CVE-") for value in ids):
         return []
     return sorted(ids)
@@ -94,11 +102,10 @@ def _is_kernel(component) -> bool:
     return component.id == "linux-kernel" or component.name.startswith("linux-image")
 
 
-def _record_ids(item, component, entry) -> list[str]:
-    """The records that decide whether this item is fixed, one per CVE."""
-    cves = _cited_cves(item, component)
+def _record_id(cve: str, component, entry) -> str | None:
+    """Where this CVE is decided for this instance, if anywhere."""
     if _is_kernel(component):
-        return cves
+        return cve
     if (
         component.ecosystem == "OS"
         and entry.get("receipt_status") in CHECKED
@@ -106,8 +113,43 @@ def _record_ids(item, component, entry) -> list[str]:
     ):
         distro = str(entry.get("release", "")).split(":")[0].upper()
         if distro in {"DEBIAN", "UBUNTU"}:
-            return [f"{distro}-{cve}" for cve in cves]
-    return []
+            return f"{distro}-{cve}"
+    return None
+
+
+def _record_ids(item, component, entry) -> list[str]:
+    """Records to read: one for every CVE the item mentions."""
+    if not named_ids(item):
+        return []
+    return [
+        identifier
+        for cve in sorted(mentioned_ids(item))
+        if cve.startswith("CVE-")
+        and (identifier := _record_id(cve, component, entry))
+    ]
+
+
+def _background_settled(item, component, entry, records) -> bool:
+    """Flaws the text mentions beside those the item closes on.
+
+    One announced today is absent from every lookup, so absence alone says
+    nothing: it needs a record. A record that does not list this release is
+    taken as background; one that does must show the fix installed.
+    """
+    for cve in mentioned_ids(item) - _required_ids(item, component):
+        record = records.get(_record_id(cve, component, entry) or "")
+        if record is None:
+            return False
+        if _is_kernel(component):
+            if not _kernel_has_fix(component.version, record.get("kernel") or []):
+                return False
+            continue
+        info = record.get("releases", {}).get(
+            release_key(entry["release"], entry["package"])
+        )
+        if info and not _at_least(component.version, str(info.get("fixed") or "")):
+            return False
+    return True
 
 
 def closure_ids(stored, inventory, facts) -> list[str]:
@@ -161,7 +203,8 @@ def _fixed_by_records(item, component, entry, records, listed):
     A lookup for this instance, where there is one, must not list any of them
     either: a package and its source package can number versions differently.
     """
-    wanted = _record_ids(item, component, entry)
+    cves = _cited_cves(item, component)
+    wanted = [_record_id(cve, component, entry) for cve in cves]
     if not wanted or not all(identifier in records for identifier in wanted):
         return None
     if listed is not None and (
@@ -179,8 +222,10 @@ def _fixed_by_records(item, component, entry, records, listed):
         )
         if not info or not _at_least(component.version, str(info.get("fixed") or "")):
             return None
+    if not _background_settled(item, component, entry, records):
+        return None
     return (
-        f"Public records show {', '.join(_cited_cves(item, component))} fixed at or before the "
+        f"Public records show {', '.join(cves)} fixed at or before the "
         f"installed version {component.version}."
     )
 
@@ -251,7 +296,7 @@ def _uninstalled(item, inventory, aliases, complete):
     return None
 
 
-def _unlisted(item, component, lookups):
+def _unlisted(item, component, lookups, entry, records):
     listed = lookups.advisories(component.id)
     if listed is None:
         return None
@@ -264,6 +309,7 @@ def _unlisted(item, component, lookups):
             from_distro(item, ids)
             and comparable(listed)
             and not mentioned_ids(item) & advisory_ids(*listed)
+            and _background_settled(item, component, entry, records)
         ):
             return (
                 "The distribution's advisory records no longer list "
@@ -344,7 +390,13 @@ def prune(stored, inventory, facts, aliases, complete, checked_at, records=None)
         reason = (
             _uninstalled(item, inventory, aliases, complete)
             if component is None
-            else _unlisted(item, component, lookups)
+            else _unlisted(
+                item,
+                component,
+                lookups,
+                facts["components"].get(component.id) or {},
+                records or {},
+            )
             or _fixed_by_records(
                 item,
                 component,

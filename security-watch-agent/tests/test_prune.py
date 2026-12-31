@@ -280,13 +280,50 @@ def test_records_close_only_what_the_item_fully_names(change, listed, expected):
 
 
 @pytest.mark.parametrize("listed, expected", [([], 1), (["DEBIAN-CVE-2021-3156"], 0)])
-def test_background_mentions_need_only_be_absent_from_the_lookup(listed, expected):
+def test_background_mentions_must_not_be_listed(listed, expected):
     inventory, facts = setup(SUDO, main__sudo=listed)
     facts["components"]["main-sudo"].update(package="sudo", release="Debian:13")
     value = item("main-sudo", advisory="CVE-2026-1000")
     value["impact"] = "The old CVE-2021-3156 is long patched."
     records = {
-        "DEBIAN-CVE-2026-1000": {"releases": {"Debian:13|sudo": {"fixed": "1.9-3+deb13u9"}}}
+        "DEBIAN-CVE-2026-1000": {"releases": {"Debian:13|sudo": {"fixed": "1.9-3+deb13u9"}}},
+        "DEBIAN-CVE-2021-3156": {"releases": {}},  # Says nothing about this release.
     }
     _, gone = prune({"0": value}, inventory, facts, ["main"], True, "now", records)
     assert len(gone) == expected
+
+
+@pytest.mark.parametrize(
+    "record, expected",
+    [
+        (None, 0),  # Announced today: no record, and no lookup lists it yet.
+        ({"releases": {"Debian:13|sudo": {"fixed": ""}}}, 0),
+        ({"releases": {"Debian:13|sudo": {"fixed": "1.9-3+deb13u10"}}}, 0),
+        ({"releases": {"Debian:13|sudo": {"fixed": "1.9-3+deb13u9"}}}, 1),
+    ],
+)
+def test_a_mentioned_flaw_needs_a_record_on_both_closing_paths(record, expected):
+    inventory, facts = setup(SUDO, main__sudo=[])
+    facts["components"]["main-sudo"].update(package="sudo", release="Debian:13")
+    # One closes on the lookup (it cites a distro record), one on records.
+    for sources in ([OSV + "DEBIAN-CVE-2026-1000"], ["https://a.test/"]):
+        value = item("main-sudo", advisory="CVE-2026-1000", sources=sources)
+        value["impact"] = "Also CVE-2026-2000."
+        records = {"DEBIAN-CVE-2026-1000": {"releases": {"Debian:13|sudo": {"fixed": "1.9"}}}}
+        if record is not None:
+            records["DEBIAN-CVE-2026-2000"] = record
+        _, gone = prune({"0": value}, inventory, facts, ["main"], True, "now", records)
+        assert len(gone) == expected
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "flagged affected by large set of Debian advisories",
+        "CVE-2026-1000 and +30 more",
+        "CVE-2026-1000 plus dozens of further records",
+    ],
+)
+def test_titles_that_cover_more_than_they_name_stay_open(title):
+    value = item("main-sudo", title, "CVE-2026-1000", [OSV + "DEBIAN-CVE-2026-1000"])
+    assert closed([value], *setup(SUDO, main__sudo=[])) == []

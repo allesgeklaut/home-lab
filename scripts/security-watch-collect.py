@@ -43,7 +43,10 @@ RECEIPT_DETAIL_CAP = 600  # Distinct advisory detail fetches per run; beyond it 
 RECEIPT_DETAIL_WORKERS = 8
 # The daily run shares its time limit with the review: a slow database must not
 # spend it. What is not read by then counts as unread.
-DETAIL_BUDGET_SECONDS = 300
+DETAIL_BUDGET_SECONDS = 150
+CLOSURE_BUDGET_SECONDS = 30
+# Short, so that requests already in flight end soon after a budget does.
+DETAIL_TIMEOUT_SECONDS = 10
 
 
 KEV = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
@@ -675,7 +678,9 @@ def _releases(advisory):
             continue
         fixed = [
             event["fixed"]
-            for event_range in affected.get("ranges", []) if isinstance(event_range, dict)
+            # A GIT range names commits, not versions.
+            for event_range in affected.get("ranges", [])
+            if isinstance(event_range, dict) and event_range.get("type") != "GIT"
             for event in event_range.get("events", [])
             if isinstance(event, dict) and isinstance(event.get("fixed"), str)
         ]
@@ -731,13 +736,15 @@ def closure_records(identifiers):
     record itself. An identifier whose record cannot be read is left out.
     """
     wanted = sorted(set(identifiers))[:RECEIPT_DETAIL_CAP]
-    deadline = time.monotonic() + DETAIL_BUDGET_SECONDS
+    deadline = time.monotonic() + CLOSURE_BUDGET_SECONDS
 
     def fetch(identifier):
         if time.monotonic() > deadline:
             return identifier, None
         try:
-            advisory = request_json(OSV_VULN + identifier, retry=True)
+            advisory = request_json(
+                OSV_VULN + identifier, retry=True, timeout=DETAIL_TIMEOUT_SECONDS
+            )
             if not isinstance(advisory, dict):
                 return identifier, None
         except (WatchError, ValueError, TypeError):
@@ -763,7 +770,9 @@ def _advisory_detail(identifier, deadline=None):
     if deadline is not None and time.monotonic() > deadline:
         return entry
     try:
-        advisory = request_json(OSV_VULN + identifier, retry=True)
+        advisory = request_json(
+            OSV_VULN + identifier, retry=True, timeout=DETAIL_TIMEOUT_SECONDS
+        )
         if not isinstance(advisory, dict):
             raise WatchError("OSV advisory is not an object")
     except (WatchError, ValueError, TypeError):

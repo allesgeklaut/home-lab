@@ -185,8 +185,10 @@ inventory and lookups already settle, so the agent only sees open questions:
   installed version according to that CVE's own public record (the Ubuntu or
   Debian record for the release, the upstream stable branch for kernels), and
   that no lookup still lists. This needs an advisory field of CVE ids only and
-  a title that does not point at more ("batch", "family", "several"); for
-  kernels every CVE mentioned anywhere in the item must be fixed too.
+  a title that does not point at more ("batch", "large set", "+30 more"); for
+  kernels every CVE mentioned anywhere in the item must be fixed too, and for
+  packages each other mentioned CVE needs a record that, where it lists the
+  release, shows the fix installed.
 
 The same "names only ids" rule applies to closing on a distro lookup.
 
