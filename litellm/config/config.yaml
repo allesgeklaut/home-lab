@@ -78,6 +78,10 @@ model_list:
       model: openai/nemochonk-nano
       api_base: os.environ/PYROCLAST_NANO_API_BASE
       api_key: none
+      # Mistral's recommended sampling. Without it Pyroclast uses 0.7 / 0.95.
+      # A request that sets its own values overrides these.
+      temperature: 1.0
+      top_p: 1.0
       allowed_openai_params:
         - reasoning_effort
 
