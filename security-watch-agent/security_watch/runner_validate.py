@@ -524,6 +524,7 @@ def record_facts_receipts(ledger: EvidenceLedger, facts: dict[str, object]) -> l
                 identifier,
                 url,
                 summary if isinstance(summary, str) else "",
+                quiet=bool(advisory.get("quiet")),
             )
     required = facts.get("attention")
     if required is None:

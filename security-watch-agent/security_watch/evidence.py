@@ -266,8 +266,12 @@ class EvidenceLedger:
         advisory_id: str,
         url: str,
         summary: str = "",
+        quiet: bool = False,
     ) -> None:
         """Record one collector advisory receipt as evidence.
+
+        A quiet one (no fix, not exploited or serious) can be cited but does
+        not have to be accounted for.
 
         Receipts are deterministic collector facts, not search results: they
         join the evidence-id and URL maps so report citations resolve to them
@@ -276,7 +280,8 @@ class EvidenceLedger:
         """
 
         with self._lock:
-            self._receipt_advisories.setdefault(advisory_id, set()).add(component_id)
+            if not quiet:
+                self._receipt_advisories.setdefault(advisory_id, set()).add(component_id)
             self._record_source(url, f"collector receipt: {clean_text(advisory_id, 150)}", advisory_id, summary)
 
     def record_fetch(self, url: str) -> None:

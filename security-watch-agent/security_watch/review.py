@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .evidence import normalize_url
+from .groups import notable
 from .identity import advisory_ids, clean_title, finding_key
 from .inventory import load_inventory
 from .models import Finding, ReportOverview
@@ -32,19 +33,27 @@ def reference(prefix, *parts):
 def verify_references(state, search_ledger, facts):
     """Rebuild both reference namespaces before merging identical source URLs."""
     searches = {reference("S", item.url): item.url for item in search_ledger.evidence}
-    receipts = {
-        reference("R", cid, row["id"], row["url"]): cid
+    rows = [
+        (cid, row["id"], row["url"])
         for cid, entry in (facts or {}).get("components", {}).items()
         if entry.get("receipt_status") != "error"
         for row in entry.get("advisories") or []
         if normalize_url(row["url"])
+    ]
+    # A reference holds for every instance that lists the same advisory.
+    listing: dict[tuple, set] = {}
+    for cid, advisory, url in rows:
+        listing.setdefault((advisory, url), set()).add(cid)
+    receipts = {
+        reference("R", cid, advisory, url): listing[(advisory, url)]
+        for cid, advisory, url in rows
     }
     errors = []
     for key, finding in state["findings"].items():
         for ref in finding["evidence_refs"]:
             if ref in searches and searches[ref] == state["searches"].get(ref):
                 continue
-            if receipts.get(ref) == finding["component_id"]:
+            if finding["component_id"] in receipts.get(ref, ()):
                 continue
             errors.append(f"{key} has unverified reference {ref}")
     if errors:
@@ -301,13 +310,16 @@ class Journal:
         self.standing = {s["standing_id"]: s for s in standing}
         self.required = set()
         self.receipts = {}
+        self.open_receipts = False  # any advisory that is not quiet
         self.receipt_errors = set()
         self.receipt_status = {}
         for cid, entry in facts["components"].items():
             self.receipt_status[cid] = entry.get("receipt_status")
             if entry.get("receipt_status") == "error":
                 self.receipt_errors.add(cid)
-            if entry.get("receipt_status") in ("affected", "error"):
+            if entry.get("receipt_status") == "error" or (
+                entry.get("receipt_status") == "affected" and notable(entry)
+            ):
                 self.required.add(cid)
             for item in entry.get("advisories") or []:
                 self.receipts[item["ref"]] = (
@@ -315,6 +327,8 @@ class Journal:
                     item["id"],
                     normalize_url(item["url"]),
                 )
+                if not item.get("quiet"):
+                    self.open_receipts = True
         self.state = (
             json.loads(self.path.read_text())
             if self.path.exists()
@@ -354,7 +368,10 @@ class Journal:
                 raise TypeError("Invalid reference")
             if ref in self.receipts:
                 cid, advisory, url = self.receipts[ref]
-                if cid != data.get("component_id"):
+                if cid != data.get("component_id") and (
+                    (data.get("component_id"), advisory, url)
+                    not in set(self.receipts.values())
+                ):
                     raise ValueError(f"{ref} belongs to another instance")
                 # Grouped distribution updates often name the lead CVE in
                 # the title and enumerate the other fixes in the impact.
@@ -581,7 +598,7 @@ class Journal:
                 overview = ReportOverview.model_validate(data)
                 if not s["searches"] and overview.assessment != "inconclusive":
                     raise ValueError("A successful web search is required")
-                if self.receipts and overview.assessment == "no_actionable_findings":
+                if self.open_receipts and overview.assessment == "no_actionable_findings":
                     raise ValueError("Affected receipts preclude an all-clear")
                 if (overview.assessment == "actionable_findings") != bool(covered):
                     raise ValueError("Assessment inconsistent with findings")

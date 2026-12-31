@@ -20,6 +20,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from .groups import for_release, is_quiet, notable
 from .identity import ADVISORY_TOKEN, advisory_ids, clean_title, finding_key
 from .inventory import InventoryError, load_inventory
 from .modelview import model_facts
@@ -838,8 +839,7 @@ def _receipt_facts(
                     url = _clean(detail.get("url"), 2000) or (
                         "https://osv.dev/vulnerability/" + identifier
                     )
-                    advisories.append(
-                        {
+                    listed = {
                             "id": identifier,
                             "url": url,
                             "summary": _clean(detail.get("summary"), 400),
@@ -850,6 +850,13 @@ def _receipt_facts(
                             "fixed_version": _clean(detail.get("fixed_version"), 120)
                             or "not stated",
                         }
+                    advisories.append(
+                        for_release(
+                            listed,
+                            detail,
+                            _clean(row.get("ecosystem"), 40),
+                            _clean(row.get("queried"), 120) or name,
+                        )
                     )
         component_id = mapped.instance_keys.get((origin, name, version))
         if component_id is None:
@@ -871,6 +878,8 @@ def _receipt_facts(
             "status": status,
             "advisories": advisories,
             "error": error,
+            "package": _clean(row.get("queried"), 120) or name,
+            "release": _clean(row.get("ecosystem"), 40),
         }
     return joined, unjoined
 
@@ -1019,6 +1028,11 @@ def _build_facts(
             raw_by_id[_slug(str(raw["id"]).replace(":", "-"))] = raw
     components: dict[str, dict] = {}
     attention: set[str] = set(standing_ids)
+    exploited = {
+        _clean(item.get("cveID"), 40).upper()
+        for item in collected.checks.get("kev_candidates", [])
+        if isinstance(item, dict) and item.get("cveID")
+    }
     for component in mapped.inventory.components:
         entry = {
             "advisories": [],
@@ -1048,10 +1062,19 @@ def _build_facts(
                 )
             else:
                 entry["receipt_status"] = receipt["status"]
-                entry["advisories"] = receipt["advisories"]
+                entry["advisories"] = [
+                    dict(row, quiet=True) if is_quiet(row, exploited) else row
+                    for row in receipt["advisories"]
+                ]
                 entry["receipt_error"] = receipt["error"]
+                if entry["advisories"]:
+                    entry["package"] = receipt["package"]
+                    entry["release"] = receipt["release"]
+                    entry["version"] = component.version
         components[component.id] = entry
-        if entry["receipt_status"] in ("affected", "error"):
+        if entry["receipt_status"] == "error" or (
+            entry["receipt_status"] == "affected" and notable(entry)
+        ):
             attention.add(component.id)
         if entry["kev"] or component.id in due:
             attention.add(component.id)
@@ -2294,6 +2317,17 @@ def run(
                 "research but deferred by the per-run recency cap; they "
                 "return on the rotation as the cap recycles over the "
                 "following runs."
+            )
+        quiet = {
+            row["id"]
+            for entry in facts["components"].values()
+            for row in entry.get("advisories") or []
+            if row.get("quiet")
+        }
+        if quiet:
+            limitations.append(
+                f"{len(quiet)} listed flaws have no fix yet and are neither exploited "
+                "nor rated high; they are not reported as findings."
             )
         if facts_notes["unjoined_receipts"]:
             # By construction every receipt row joins an instance; a
