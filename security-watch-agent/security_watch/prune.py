@@ -407,9 +407,15 @@ def _catch_all(item, component, entry, others):
             if not CATCH_ALL.search(other["title"])
         )
     )
-    for row in entry.get("advisories") or []:
+    rows = entry.get("advisories") or []
+    for row in rows:
         if not row.get("quiet") and not advisory_ids(row["id"], row.get("flaw")) & covered:
             return None
+    # A flaw the entry mentions that no lookup lists yet, such as one announced
+    # today, would otherwise be neither listed nor counted.
+    listed = advisory_ids(*(r["id"] for r in rows), *(r.get("flaw") for r in rows))
+    if mentioned_ids(item) - listed - covered:
+        return None
     return (
         "Catch-all entry. What the distribution still lists for it has no fix, is "
         "not on the exploited list and is not rated high, or has its own item; "

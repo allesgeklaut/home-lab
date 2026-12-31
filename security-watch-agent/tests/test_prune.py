@@ -355,6 +355,12 @@ def test_catch_all_entries_close_when_nothing_would_be_lost(change, rows, expect
     assert closed([value], inventory, facts) == expected
 
 
+def test_a_catch_all_entry_keeps_a_flaw_no_lookup_lists_yet():
+    value = item("main-sudo", "sudo advisory: CVE-2030-9999, no fix yet",
+                 status="possible", severity="medium")
+    assert closed([value], *setup(SUDO, main__sudo=[])) == []
+
+
 def test_a_catch_all_entry_waits_for_an_item_naming_its_exploited_flaw():
     inventory, facts = setup(SUDO, main__sudo=["DEBIAN-CVE-2026-3000"])
     entry = item("main-sudo", "flagged by Debian advisory list", "CVE-2026-3000",
