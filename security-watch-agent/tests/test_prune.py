@@ -327,3 +327,39 @@ def test_a_mentioned_flaw_needs_a_record_on_both_closing_paths(record, expected)
 def test_titles_that_cover_more_than_they_name_stay_open(title):
     value = item("main-sudo", title, "CVE-2026-1000", [OSV + "DEBIAN-CVE-2026-1000"])
     assert closed([value], *setup(SUDO, main__sudo=[])) == []
+
+
+@pytest.mark.parametrize(
+    "change, rows, expected",
+    [
+        ({}, [{"quiet": True}], [0]),
+        ({}, [], [0]),
+        ({}, [{"quiet": True}, {}], []),  # Fixable, exploited, serious or unread.
+        ({"status": "confirmed"}, [{"quiet": True}], []),
+        ({"severity": "high"}, [{"quiet": True}], []),
+        ({"title": "sudo flaw"}, [{"quiet": True}], []),
+    ],
+)
+def test_catch_all_entries_close_when_nothing_would_be_lost(change, rows, expected):
+    inventory, facts = setup(SUDO)
+    facts["components"]["main-sudo"] = {
+        "receipt_status": "affected" if rows else "clean",
+        "advisories": [
+            {"id": f"DEBIAN-CVE-2026-{3000 + n}", "url": OSV, **row}
+            for n, row in enumerate(rows)
+        ],
+    }
+    value = item("main-sudo", "flagged by many Debian advisories", status="possible",
+                 severity="low")
+    value.update(change)
+    assert closed([value], inventory, facts) == expected
+
+
+def test_a_catch_all_entry_waits_for_an_item_naming_its_exploited_flaw():
+    inventory, facts = setup(SUDO, main__sudo=["DEBIAN-CVE-2026-3000"])
+    entry = item("main-sudo", "flagged by Debian advisory list", "CVE-2026-3000",
+                 status="unverified", severity="low")
+    assert closed([entry], inventory, facts) == []  # Naming it itself is not enough.
+    narrow = item("main-sudo", "sudo CVE-2026-3000 is exploited", "CVE-2026-3000",
+                  status="possible", severity="low")
+    assert closed([entry, narrow], inventory, facts) == [0]

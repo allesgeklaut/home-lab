@@ -192,6 +192,10 @@ inventory and lookups already settle, so the agent only sees open questions:
 
 The same "names only ids" rule applies to closing on a distro lookup.
 
+- a catch-all package entry (its title is about "advisories" or a "tracker", it
+  is not confirmed or rated high) once every listed flaw on the instance is
+  either quiet (see below) or named by a narrower open item.
+
 New findings must name a CVE or GHSA when a lookup covers the instance.
 Without one, later runs could neither match nor close them.
 

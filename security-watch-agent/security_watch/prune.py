@@ -20,6 +20,8 @@ CHECKED = {"affected", "clean"}
 ONLY_IDS = re.compile(
     r"(?:(?:(?:UBUNTU|DEBIAN)-)?CVE-\d{4}-\d{4,}|[\s,;/&+|]|\band\b)+", re.IGNORECASE
 )
+# A title about a distribution's list rather than about particular flaws.
+CATCH_ALL = re.compile(r"\b(?:advisory|advisories|tracker)\b", re.IGNORECASE)
 # Words that say an item covers more flaws than it names.
 VAGUE = re.compile(
     r"\b(?:batch|family|multiple|several|various|numerous|many|dozens|others|more|further"
@@ -381,6 +383,41 @@ def _superseded(item, others, component, lookups):
     return None
 
 
+def _catch_all(item, component, entry, others):
+    """An entry for "whatever the distribution lists", with nothing left to hold.
+
+    Flaws with no fix that are neither exploited nor rated high are counted by
+    code now. Any other listed flaw keeps the entry until a narrower item
+    names it, so none drops off the list.
+    """
+    if (
+        component.ecosystem != "OS"
+        or _is_kernel(component)
+        or entry.get("receipt_status") not in CHECKED
+        or not CATCH_ALL.search(item["title"])
+        # A confirmed or high-rated claim is more than a reminder.
+        or item["status"] == "confirmed"
+        or item["severity"] not in {"info", "low", "medium"}
+    ):
+        return None
+    covered = set().union(
+        *(
+            advisory_ids(other.get("advisory"), other["title"])
+            for other in others
+            if not CATCH_ALL.search(other["title"])
+        )
+    )
+    for row in entry.get("advisories") or []:
+        if not row.get("quiet") and not advisory_ids(row["id"], row.get("flaw")) & covered:
+            return None
+    return (
+        "Catch-all entry. What the distribution still lists for it has no fix, is "
+        "not on the exploited list and is not rated high, or has its own item; "
+        "such flaws are counted by the script. A fix or a higher rating makes "
+        "them reportable again."
+    )
+
+
 def prune(stored, inventory, facts, aliases, complete, checked_at, records=None):
     """Return (items still open, items closed with their resolution)."""
     lookups = _Lookups(inventory, facts)
@@ -424,6 +461,21 @@ def prune(stored, inventory, facts, aliases, complete, checked_at, records=None)
         keeper = _superseded(item, others, component, lookups)
         if keeper is not None:
             closed[key] = f"Duplicate; still tracked as: {keeper['title'][:200]}"
+    for key, item in stored.items():
+        component = inventory.get_component(item["component_id"])
+        if key in closed or component is None:
+            continue
+        others = [
+            other
+            for other_key, other in stored.items()
+            if other_key != key
+            and other_key not in closed
+            and other["component_id"] == item["component_id"]
+        ]
+        entry = facts["components"].get(component.id) or {}
+        reason = _catch_all(item, component, entry, others)
+        if reason:
+            closed[key] = reason
     return (
         {key: item for key, item in stored.items() if key not in closed},
         [
