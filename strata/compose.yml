@@ -13,7 +13,7 @@ services:
   # Mistral 5 Nano, started by hand: LiteLLM's route for it moved to Pyroclast
   # (../pyroclast). `restart: "no"` is deliberate, one GPU tenant at a time.
   strata-nano:
-    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.44-rocm-gfx120x}
+    image: ghcr.io/niko1221/strata:${STRATA_IMAGE_TAG:-0.2.47-rocm-gfx120x}
     container_name: strata-nano
     restart: "no"
     devices: [/dev/kfd, /dev/dri]

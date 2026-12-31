@@ -34,8 +34,10 @@ After a change to `.env-nano`, stop the container and recreate it with
 
 ## Engine version
 
-The image is pinned to `0.2.44-rocm-gfx120x`, but Strata can update its engine
-by itself. The version is in the startup logs (`docker logs strata-nano`).
+The image is pinned to `0.2.47-rocm-gfx120x` (also `STRATA_IMAGE_TAG` in `.env`)
+and keeps the engine it ships with unless `ALLOW_ENGINE_UPDATE=1` is set. Nano has
+not been run on this image. The version is in the startup logs
+(`docker logs strata-nano`).
 
 ## By hand
 
