@@ -1,17 +1,21 @@
 """Close standing items that today's inventory and lookups already settle.
 
-Every rule here is deterministic: it reads the collected inventory and the
-advisory receipts, never model text beyond the identifiers an item cites. An
-item no rule covers stays open for the review session.
+Every rule here is deterministic: it reads the collected inventory, the
+advisory receipts and the public records of the cited CVEs, never model text
+beyond the identifiers an item cites. An item no rule covers stays open for the
+review session.
 """
 
 from __future__ import annotations
 
 import re
+import subprocess
 
+from .groups import release_key, version_key
 from .identity import advisory_ids
 
 DISTRO_RECORD = re.compile(r"\b(?:UBUNTU|DEBIAN)-CVE-\d{4}-\d{4,}\b", re.IGNORECASE)
+NOTICE = re.compile(r"\b(?:USN|DSA|DLA)-\d", re.IGNORECASE)
 CHECKED = {"affected", "clean"}
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 
@@ -40,6 +44,104 @@ def from_distro(item: dict, ids: set[str]) -> bool:
 def comparable(advisories: list[str]) -> bool:
     """A bare notice such as USN-1234-1 may cover identifiers it does not name."""
     return all(advisory_ids(row) for row in advisories)
+
+
+def _cited_cves(item: dict) -> list[str]:
+    """Every CVE the item is about, or nothing when it also cites something else."""
+    ids = item_ids(item) | advisory_ids(*_records(item))
+    # A vendor notice may cover identifiers it does not name.
+    if NOTICE.search(item.get("advisory") or ""):
+        return []
+    if not ids or not all(value.startswith("CVE-") for value in ids):
+        return []
+    return sorted(ids)
+
+
+def _is_kernel(component) -> bool:
+    return component.id == "linux-kernel" or component.name.startswith("linux-image")
+
+
+def _record_ids(item, component, entry) -> list[str]:
+    """The records that decide whether this item is fixed, one per CVE."""
+    cves = _cited_cves(item)
+    if _is_kernel(component):
+        return cves
+    if (
+        component.ecosystem == "OS"
+        and entry.get("receipt_status") in CHECKED
+        and entry.get("package")
+    ):
+        distro = str(entry.get("release", "")).split(":")[0].upper()
+        if distro in {"DEBIAN", "UBUNTU"}:
+            return [f"{distro}-{cve}" for cve in cves]
+    return []
+
+
+def closure_ids(stored, inventory, facts) -> list[str]:
+    """Records to fetch before pruning."""
+    wanted = set()
+    for item in stored.values():
+        component = inventory.get_component(item["component_id"])
+        if component is not None:
+            entry = facts["components"].get(component.id) or {}
+            wanted.update(_record_ids(item, component, entry))
+    return sorted(wanted)
+
+
+def _at_least(installed: str, fixed: str) -> bool:
+    """Debian package version order; unreadable never counts as fixed."""
+    if not fixed or fixed.startswith("-") or installed.startswith("-"):
+        return False
+    try:
+        result = subprocess.run(
+            ["dpkg", "--compare-versions", installed, "ge", fixed],
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def _kernel_has_fix(installed: str, ranges: list) -> bool:
+    """Whether an upstream release is past every affected range that could hold it."""
+    # Only a packaged kernel version: a board vendor's own numbering, such as
+    # 26.11.10, says nothing about the kernel inside.
+    match = re.match(r"(?:\d+:)?(\d+\.\d+\.\d+)-", installed)
+    if not match or not ranges:
+        return False
+    version = version_key(match[1])
+    fixes = [version_key(fixed) for _, fixed in ranges if fixed]
+    if not fixes or version[0] > max(fix[0] for fix in fixes) + 1:
+        return False
+    for introduced, fixed in ranges:
+        if version >= version_key(introduced) and (
+            not fixed or version < version_key(fixed)
+        ):
+            return False
+    return any(version >= fix for fix in fixes)
+
+
+def _fixed_by_records(item, component, entry, records):
+    """The public record of every cited CVE puts the installed version past the fix."""
+    wanted = _record_ids(item, component, entry)
+    if not wanted or not all(identifier in records for identifier in wanted):
+        return None
+    for identifier in wanted:
+        record = records[identifier]
+        if _is_kernel(component):
+            if not _kernel_has_fix(component.version, record.get("kernel") or []):
+                return None
+            continue
+        info = record.get("releases", {}).get(
+            release_key(entry["release"], entry["package"])
+        )
+        if not info or not _at_least(component.version, str(info.get("fixed") or "")):
+            return None
+    return (
+        f"Public records show {', '.join(_cited_cves(item))} fixed at or before the "
+        f"installed version {component.version}."
+    )
 
 
 def runtime_package(inventory, component):
@@ -189,7 +291,7 @@ def _superseded(item, others, component, lookups):
     return None
 
 
-def prune(stored, inventory, facts, aliases, complete, checked_at):
+def prune(stored, inventory, facts, aliases, complete, checked_at, records=None):
     """Return (items still open, items closed with their resolution)."""
     lookups = _Lookups(inventory, facts)
     closed = {}
@@ -199,6 +301,12 @@ def prune(stored, inventory, facts, aliases, complete, checked_at):
             _uninstalled(item, inventory, aliases, complete)
             if component is None
             else _unlisted(item, component, lookups)
+            or _fixed_by_records(
+                item,
+                component,
+                facts["components"].get(component.id) or {},
+                records or {},
+            )
         )
         if reason:
             closed[key] = reason

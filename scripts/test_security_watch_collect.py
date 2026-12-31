@@ -398,6 +398,27 @@ class ReceiptRowTests(unittest.TestCase):
 
 
 class ReleaseFixTests(unittest.TestCase):
+    def test_every_branch_of_one_package_keeps_its_fix(self):
+        def branch(start, fixed):
+            return {"package": {"ecosystem": "PyPI", "name": "mcp"},
+                    "ranges": [{"events": [{"introduced": start}, {"fixed": fixed}]}]}
+
+        releases = watch._releases({"affected": [branch("1.8.0", "1.30.0"), branch("2.0.0", "2.2.0")]})
+        self.assertEqual(releases["PyPI|mcp"]["fixes"], ["1.30.0", "2.2.0"])
+
+    def test_kernel_ranges_are_read_whole_or_not_at_all(self):
+        def record(*events):
+            return {"affected": [{"package": {"ecosystem": "Linux", "name": "Kernel"},
+                                  "ranges": [{"type": "ECOSYSTEM", "events": list(events)}]}]}
+
+        self.assertEqual(
+            watch._kernel_ranges(record({"introduced": "6.13.0"}, {"fixed": "6.18.65"})),
+            [["6.13.0", "6.18.65"]],
+        )
+        self.assertEqual(
+            watch._kernel_ranges(record({"introduced": "6.13.0"}, {"last_affected": "6.18.1"})), []
+        )
+
     def test_fix_and_priority_are_read_per_release(self):
         def affected(ecosystem, name, fixed=None, urgency=None):
             events = [{"introduced": "0"}] + ([{"fixed": fixed}] if fixed else [])
@@ -415,9 +436,9 @@ class ReleaseFixTests(unittest.TestCase):
         ], "severity": [{"type": "Ubuntu", "score": "medium"}]}
         with patch.object(watch, "request_json", return_value=record):
             releases = watch._advisory_detail("X")["releases"]
-        self.assertEqual(releases["Debian:13|openssh"], {"fixed": "", "priority": "unimportant"})
+        self.assertEqual(releases["Debian:13|openssh"], {"fixed": "", "fixes": [], "priority": "unimportant"})
         self.assertEqual(releases["Debian:12|openssh"]["fixed"], "1:9.2p1-2+deb12u9")
-        self.assertEqual(releases["Ubuntu:24.04|openssh"], {"fixed": "", "priority": "medium"})
+        self.assertEqual(releases["Ubuntu:24.04|openssh"], {"fixed": "", "fixes": [], "priority": "medium"})
         self.assertEqual(releases["PyPI|foo-bar"]["fixed"], "2.0")
 
 

@@ -46,7 +46,7 @@ def _rank(advisory: dict, wanted: set[str]) -> tuple:
     number = re.search(r"CVE-(\d{4})-(\d+)", advisory["id"])
     year, serial = (int(part) for part in number.groups()) if number else (9999, 0)
     return (
-        not advisory_ids(advisory["id"]) & wanted,
+        not advisory_ids(advisory["id"], advisory.get("flaw")) & wanted,
         advisory.get("fix") != "available",
         advisory.get("priority") not in SERIOUS,
         not advisory.get("summary"),
@@ -103,13 +103,20 @@ def model_facts(facts: dict, standing: list[dict]) -> dict:
         wanted = shared["wanted"]
         listed = [
             row for row in shared["rows"].values()
-            if not row.get("quiet") or advisory_ids(row["id"]) & wanted
+            if not row.get("quiet") or advisory_ids(row["id"], row.get("flaw")) & wanted
         ]
-        silent[key] = len(shared["rows"]) - len(listed)
         listed.sort(key=lambda row: _rank(row, wanted))
+        # The same flaw from a second database is one line, the best ranked.
+        unique = {}
+        for row in listed:
+            unique.setdefault(row.get("flaw", row["id"]), row)
+        silent[key] = len(
+            {row.get("flaw", row["id"]) for row in shared["rows"].values()} - set(unique)
+        )
+        listed = list(unique.values())
         queues[key] = [_row(row) for row in listed]
         pinned[key] = min(
-            sum(bool(advisory_ids(row["id"]) & wanted) for row in listed),
+            sum(bool(advisory_ids(row["id"], row.get("flaw")) & wanted) for row in listed),
             CITED_ROWS_PER_LIST,
         )
 

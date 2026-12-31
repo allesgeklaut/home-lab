@@ -677,11 +677,73 @@ def _releases(advisory):
             if isinstance(event, dict) and isinstance(event.get("fixed"), str)
         ]
         urgency = str((affected.get("ecosystem_specific") or {}).get("urgency") or "")
-        releases[release_key(match[1], str(affected["package"].get("name") or ""))] = {
-            "fixed": fixed[-1][:120] if fixed else "",
+        key = release_key(match[1], str(affected["package"].get("name") or ""))
+        # A package is listed once per release branch: keep every branch's fix.
+        fixes = list(dict.fromkeys(
+            releases.get(key, {}).get("fixes", []) + [value[:120] for value in fixed]
+        ))[:12]
+        releases[key] = {
+            "fixed": fixes[-1] if fixes else "",
+            "fixes": fixes,
             "priority": (urgency or ubuntu or overall).lower()[:20],
         }
     return releases
+
+
+def _kernel_ranges(advisory):
+    """Affected upstream kernel versions as [introduced, fixed] pairs.
+
+    Empty when the record uses anything this cannot read, so nothing is
+    concluded from part of a record.
+    """
+    ranges = []
+    for affected in advisory.get("affected", []):
+        package = affected.get("package") if isinstance(affected, dict) else None
+        if not isinstance(package, dict) or package.get("ecosystem") != "Linux":
+            continue
+        if package.get("name") != "Kernel":
+            continue
+        for event_range in affected.get("ranges", []):
+            if not isinstance(event_range, dict) or event_range.get("type") == "GIT":
+                continue
+            introduced, fixed = None, ""
+            for event in event_range.get("events", []):
+                if not isinstance(event, dict) or set(event) - {"introduced", "fixed"}:
+                    return []
+                if "introduced" in event:
+                    if introduced is not None:
+                        ranges.append([introduced, fixed])
+                    introduced, fixed = str(event["introduced"])[:40], ""
+                else:
+                    fixed = str(event["fixed"])[:40]
+            if introduced is not None:
+                ranges.append([introduced, fixed])
+    return ranges[:60]
+
+
+def closure_records(identifiers):
+    """Where each identifier is fixed, for items that are already open.
+
+    A lookup that no longer lists a flaw proves little, so closing asks the
+    record itself. An identifier whose record cannot be read is left out.
+    """
+    wanted = sorted(set(identifiers))[:RECEIPT_DETAIL_CAP]
+
+    def fetch(identifier):
+        try:
+            advisory = request_json(OSV_VULN + identifier, retry=True)
+            if not isinstance(advisory, dict):
+                return identifier, None
+        except (WatchError, ValueError, TypeError):
+            return identifier, None
+        return identifier, {
+            "url": "https://osv.dev/vulnerability/" + identifier,
+            "releases": _releases(advisory),
+            "kernel": _kernel_ranges(advisory),
+        }
+
+    with ThreadPoolExecutor(RECEIPT_DETAIL_WORKERS) as pool:
+        return {key: record for key, record in pool.map(fetch, wanted) if record}
 
 
 def _advisory_detail(identifier):

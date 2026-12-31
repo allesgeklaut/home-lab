@@ -7,7 +7,7 @@ import pytest
 
 from security_watch import orchestrate
 from security_watch.models import Inventory
-from security_watch.prune import prune
+from security_watch.prune import closure_ids, prune
 
 from .helpers import report_payload
 from .test_orchestrate import CLEAN_INVENTORY, _standing_item, run_once
@@ -200,3 +200,50 @@ def test_run_reports_and_commits_pruned_items(tmp_path: Path) -> None:
     archive = json.loads((state_dir / "latest.json").read_text())
     assert "no longer installed" in archive["resolved_findings"][0]["resolution"]
     assert json.loads((state_dir / "standing.json").read_text()) == {}
+
+
+KERNEL = [["2.6.15", "6.12.119"], ["6.13.0", "6.18.65"], ["6.19.0", "7.3.6"]]
+
+
+@pytest.mark.parametrize(
+    "version, ranges, expected",
+    [
+        ("1:6.18.65-1+rpt1", KERNEL, [0]),
+        ("7.3.9-76070309-generic", KERNEL, [0]),
+        ("1:6.18.64-1+rpt1", KERNEL, []),
+        ("7.3.5-1", KERNEL, []),
+        ("26.11.10", KERNEL, []),  # A board vendor's own numbering.
+        ("26.11.10-1", KERNEL, []),
+        ("6.18.65-1", [["6.13.0", ""]], []),  # No fix for the branch yet.
+        ("6.18.65-1", [], []),
+    ],
+)
+def test_kernel_items_close_once_past_every_fix(version, ranges, expected):
+    inventory, facts = setup(("pi-linux-image-rpi", "linux-image-rpi", version, "OS"))
+    stored = {"0": item("pi-linux-image-rpi", advisory="CVE-2026-1000")}
+    records = {"CVE-2026-1000": {"releases": {}, "kernel": ranges}}
+    assert closure_ids(stored, inventory, facts) == ["CVE-2026-1000"]
+    _, gone = prune(stored, inventory, facts, ["pi"], True, "now", records)
+    assert [0] * len(gone) == expected
+
+
+@pytest.mark.parametrize(
+    "advisory, fixed, expected",
+    [
+        ("CVE-2026-1000 / CVE-2026-1001", ["1.9-3+deb13u8", "1.9-3+deb13u9"], 1),
+        ("CVE-2026-1000 / CVE-2026-1001", ["1.9-3+deb13u8", "1.9-3+deb13u10"], 0),
+        ("CVE-2026-1000 / CVE-2026-1001", ["1.9-3+deb13u8", ""], 0),
+        ("CVE-2026-1000 / CVE-2026-1001", ["1.9-3+deb13u8"], 0),  # One unread.
+        ("CVE-2026-1000 / USN-9466-1", ["1.9-3+deb13u8"], 0),
+    ],
+)
+def test_package_items_close_only_when_every_record_has_the_fix(advisory, fixed, expected):
+    inventory, facts = setup(SUDO, main__sudo=[])
+    facts["components"]["main-sudo"].update(package="sudo", release="Debian:13")
+    stored = {"0": item("main-sudo", advisory=advisory)}
+    records = {
+        f"DEBIAN-CVE-2026-{1000 + number}": {"releases": {"Debian:13|sudo": {"fixed": value}}}
+        for number, value in enumerate(fixed)
+    }
+    _, gone = prune(stored, inventory, facts, ["main"], True, "now", records)
+    assert len(gone) == expected

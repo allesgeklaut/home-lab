@@ -27,12 +27,12 @@ from .followup import (
     package_updates,
     urgent_notices,
 )
-from .groups import for_release, is_quiet, notable
+from .groups import flaw_id, for_release, is_quiet, notable
 from .identity import ADVISORY_TOKEN, advisory_ids, clean_title, finding_key
 from .inventory import InventoryError, load_inventory
 from .modelview import model_facts
 from .models import MAX_COMPONENTS, Inventory, InventoryComponent, SecurityReport
-from .prune import prune
+from .prune import closure_ids, prune
 from .review import Journal, annotate, verify_references
 from .runner_validate import (
     RESEARCH_FILE,
@@ -857,12 +857,14 @@ def _receipt_facts(
                             "fixed_version": _clean(detail.get("fixed_version"), 120)
                             or "not stated",
                         }
+                    listed["flaw"] = flaw_id(identifier, detail)
                     advisories.append(
                         for_release(
                             listed,
                             detail,
                             _clean(row.get("ecosystem"), 40),
                             _clean(row.get("queried"), 120) or name,
+                            version,
                         )
                     )
         component_id = mapped.instance_keys.get((origin, name, version))
@@ -1074,7 +1076,8 @@ def _build_facts(
                     for row in receipt["advisories"]
                 ]
                 entry["receipt_error"] = receipt["error"]
-                if entry["advisories"]:
+                # Clean instances keep these too: closing an item needs them.
+                if receipt.get("package"):
                     entry["package"] = receipt["package"]
                     entry["release"] = receipt["release"]
                     entry["version"] = component.version
@@ -2279,6 +2282,9 @@ def run(
         _restore_signatures(state, stored_standing)
         # Settle what inventory and lookups already answer before the review,
         # so the agent only sees open questions.
+        fetch_records = getattr(collector, "closure_records", None)
+        wanted = closure_ids(stored_standing, mapped.inventory, facts)
+        records = fetch_records(wanted) if fetch_records and wanted else {}
         stored_standing, pruned = prune(
             stored_standing,
             mapped.inventory,
@@ -2286,6 +2292,7 @@ def run(
             _host_aliases(collected.inventory),
             _hosts_complete(collected, mapped),
             datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            records,
         )
         signatures = _review_signatures(mapped.inventory, facts)
         scoped, skipped = _review_scope(mapped.inventory, facts, stored_standing, signatures)
@@ -2349,7 +2356,7 @@ def run(
                 "following runs."
             )
         quiet = {
-            row["id"]
+            row.get("flaw", row["id"])
             for entry in facts["components"].values()
             for row in entry.get("advisories") or []
             if row.get("quiet")
@@ -2449,7 +2456,13 @@ def run(
             for key in sorted(carried)
             if stored_standing[key]["component_id"] in skipped
         ]
-        unresolved = len(carried) - len(unchanged)
+        # Open, reviewed or due today, but not reported: still shown.
+        unconfirmed = [
+            stored_standing[key]
+            for key in sorted(carried - reported)
+            if stored_standing[key]["component_id"] not in skipped
+        ]
+        unresolved = len(unconfirmed)
         if unresolved:
             limitations.append(
                 f"{unresolved} prior findings remain open without a verified disposition."
@@ -2517,6 +2530,15 @@ def run(
                 prior["last_checked"] = item["last_checked"]
                 prior["reason"] = f"Carried forward from {item['last_checked']}. " + prior["reason"]
                 archive["findings"].append(prior)
+        for item in unconfirmed:
+            prior = _archive_standing(item, _urgency(collected))
+            prior["last_checked"] = item["last_checked"]
+            prior["title"] += " (not rechecked)"
+            prior["reason"] = (
+                f"Still open, but the last review did not confirm it; last confirmed "
+                f"{item['last_checked']}. " + prior["reason"]
+            )
+            archive["findings"].append(prior)
         archive["findings"] = merge_findings(archive["findings"])
         urgency = _urgency(collected)
         updates = package_updates(facts, urgency.installable)

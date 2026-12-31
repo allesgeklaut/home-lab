@@ -1,4 +1,4 @@
-from security_watch.groups import for_release, is_quiet, notable, release_key
+from security_watch.groups import flaw_id, for_release, is_quiet, notable, release_key
 
 ROW = {"id": "DEBIAN-CVE-2026-10000", "fixed_version": "9", "affected_versions": "< 9"}
 
@@ -34,3 +34,16 @@ def test_only_unfixed_ordinary_flaws_are_quiet() -> None:
     assert not is_quiet(ROW, set())
     assert not notable({"advisories": [dict(ROW, quiet=True)]})
     assert notable({"advisories": [dict(ROW, quiet=True), ROW]})
+
+
+def test_the_fix_named_is_the_nearest_release_above_the_installed_one() -> None:
+    value = {"releases": {"PyPI|mcp": {"fixed": "2.2.0", "fixes": ["1.30.0", "2.2.0"]}}}
+    for installed, expected in (("1.26.0", "1.30.0"), ("2.0.1", "2.2.0")):
+        result = for_release({"id": "x"}, value, "PyPI", "mcp", installed)
+        assert result["fixed_version"] == expected
+
+
+def test_one_name_for_a_flaw_across_databases() -> None:
+    aliases = {"aliases": ["GHSA-aaaa-bbbb-cccc", "CVE-2026-10000"]}
+    assert flaw_id("PYSEC-2026-1", aliases) == "CVE-2026-10000"
+    assert flaw_id("GHSA-aaaa-bbbb-cccc", {}) == "GHSA-aaaa-bbbb-cccc"

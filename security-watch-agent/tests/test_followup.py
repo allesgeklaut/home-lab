@@ -42,6 +42,11 @@ def test_merge_needs_the_same_flaws_and_fix() -> None:
         return {
             "component": component,
             "advisory": advisory,
+            "title": f"Flaw on {component}",
+            "reason": "Impact.",
+            "action": "Update.",
+            "installed_version": f"6.18.65 on {component}",
+            "affected_versions": "not stated",
             "fixed_version": fixed,
             "priority": "update_soon",
             "status": "confirmed",
@@ -60,3 +65,20 @@ def test_merge_needs_the_same_flaws_and_fix() -> None:
     )
     assert [item["component"] for item in merged] == ["pi-a, pi-b", "main", "x", "y"]
     assert len(merged[0]["sources"]) == 2
+    # Nothing written about one instance may stand for all of them.
+    assert merged[0]["title"] == "CVE-2026-10000 on 2 installations"
+    assert merged[0]["reason"].startswith("Reported as: Flaw on pi-a | Flaw on pi-b.")
+    assert merged[0]["installed_version"] == (
+        "pi-a: 6.18.65 on pi-a; pi-b: 6.18.65 on pi-b"
+    )
+    assert merged[0]["action"] == "Update."
+    assert merged[1]["title"] == "Flaw on main"
+
+
+def test_a_flaw_listed_by_two_databases_counts_once() -> None:
+    fix = {"fix": "available", "fixed_version": "1.3.1", "flaw": "CVE-2026-10000"}
+    value = facts(
+        a=entry(row("GHSA-aaaa-bbbb-cccc", **fix), row("PYSEC-2026-1", **fix))
+    )
+    assert package_updates(value, frozenset())[0]["flaws"] == 1
+    assert fix_keys(value, set()) == {"a|CVE-2026-10000"}

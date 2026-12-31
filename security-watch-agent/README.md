@@ -180,9 +180,17 @@ inventory and lookups already settle, so the agent only sees open questions:
 - an unconfirmed Python item that neither names nor links an advisory while the
   lookup is clean;
 - a duplicate of an item that is at least as severe: the same title, or no
-  advisory beyond those that other items on the instance already name.
+  advisory beyond those that other items on the instance already name;
+- a host package or kernel item whose every CVE is fixed at or before the
+  installed version according to that CVE's own public record (the Ubuntu or
+  Debian record for the release, the upstream stable branch for kernels). An
+  item also citing a vendor notice or a GHSA is left to the review.
 
 New findings must name a CVE or GHSA when a lookup covers the instance.
+Without one, later runs could neither match nor close them.
+
+An item that stays open but that the review did not report is still listed,
+marked "(not rechecked)" with the date it was last confirmed.
 
 The model does not read the full facts. `security_watch/modelview.py` writes
 `model-facts.json` with at most a few advisory lines per instance from a shared
@@ -203,8 +211,9 @@ release share one advisory list in `model-facts.json`.
 Code alone also writes `package_updates` (listed flaws that have a fix, per
 package and release), notifies each new fix and each item that becomes
 `act_now` once, and shows findings with the same flaws, fix and priority as one
-entry. The dashboard does not show `package_updates`; `latest.md` does.
-Without one, later runs could neither match nor close them.
+entry, titled by those flaws and naming what differs per instance. A flaw that
+two databases list under their own ids counts once. The dashboard does not show
+`package_updates`; `latest.md` does.
 
 ## Config
 
