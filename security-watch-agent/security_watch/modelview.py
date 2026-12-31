@@ -3,24 +3,28 @@
 A lookup can return hundreds of advisories for one package, and reading them
 all leaves the model no room to work. Everything that checks the model's work
 keeps the full facts; this copy only shows what to look at, and its size stays
-capped whatever the lookups return.
+capped whatever the lookups return. Instances of one package in one release
+share one list, so a flaw is read once however often it is installed.
 """
 
 from __future__ import annotations
 
 import re
 
+from .groups import SERIOUS
 from .identity import advisory_ids
 
-ROWS_PER_INSTANCE = 8
-CITED_ROWS_PER_INSTANCE = 12
-ROW_BUDGET = 24_000  # characters of advisory rows, shared by all instances
+ROWS_PER_LIST = 8
+CITED_ROWS_PER_LIST = 12
+ROW_BUDGET = 24_000  # characters of advisory rows, shared by all lists
 ROW_LIMIT = 220
 
 NOTE = (
-    "Advisory lines are: reference, id, details. Only some are shown per instance; "
-    "'more' counts the rest. Look any up with review_status source_filter=<advisory "
-    "or instance id>. An advisory that is not shown here is not thereby fixed."
+    "Instances name their list under 'packages'. Advisory lines are: reference, id, "
+    "details; a reference holds for every instance of that list. 'no_fix_yet' counts "
+    "flaws without a fix that are neither exploited nor rated high: they need no "
+    "finding. 'more' counts others not shown. Look any up with review_status "
+    "source_filter=<advisory or instance id>. A flaw not shown here is not thereby fixed."
 )
 
 
@@ -30,17 +34,25 @@ def _row(advisory: dict) -> str:
         value = advisory.get(field)
         if value and value != "not stated":
             text += f" {label} {value}"
+    if advisory.get("priority") in SERIOUS:
+        text += f" rated {advisory['priority']}"
     if advisory.get("summary"):
         text += f" | {advisory['summary']}"
     return text[:ROW_LIMIT]
 
 
 def _rank(advisory: dict, wanted: set[str]) -> tuple:
-    """Cited or exploited first, then those with details, then the newest."""
-    detailed = bool(advisory.get("summary")) or advisory.get("fixed_version", "not stated") != "not stated"
+    """Cited or exploited, then fixable, serious, described and newest."""
     number = re.search(r"CVE-(\d{4})-(\d+)", advisory["id"])
     year, serial = (int(part) for part in number.groups()) if number else (9999, 0)
-    return (not advisory_ids(advisory["id"]) & wanted, not detailed, -year, -serial)
+    return (
+        not advisory_ids(advisory["id"]) & wanted,
+        advisory.get("fix") != "available",
+        advisory.get("priority") not in SERIOUS,
+        not advisory.get("summary"),
+        -year,
+        -serial,
+    )
 
 
 def model_facts(facts: dict, standing: list[dict]) -> dict:
@@ -52,8 +64,7 @@ def model_facts(facts: dict, standing: list[dict]) -> dict:
         )
     components: dict[str, dict] = {}
     quiet: dict[str, list[str]] = {}
-    queues: dict[str, list[str]] = {}
-    pinned: dict[str, int] = {}
+    lists: dict[str, dict] = {}
     for cid, entry in facts["components"].items():
         status = entry.get("receipt_status")
         advisories = entry.get("advisories") or []
@@ -73,35 +84,60 @@ def model_facts(facts: dict, standing: list[dict]) -> dict:
             quiet.setdefault(str(status), []).append(cid)
             continue
         components[cid] = view
-        if advisories:
-            wanted = cited.get(cid, set()) | {cve.upper() for cve in exploited}
-            ranked = sorted(advisories, key=lambda row: _rank(row, wanted))
-            queues[cid] = [_row(row) for row in ranked]
-            pinned[cid] = min(
-                sum(bool(advisory_ids(row["id"]) & wanted) for row in ranked),
-                CITED_ROWS_PER_INSTANCE,
-            )
+        if not advisories:
+            continue
+        key = cid
+        if entry.get("package"):
+            key = f"{entry['package']} {entry.get('version')} ({entry.get('release')})"
+        view["package"] = key
+        shared = lists.setdefault(key, {"instances": [], "rows": {}, "wanted": set()})
+        shared["instances"].append(cid)
+        shared["wanted"] |= cited.get(cid, set()) | {cve.upper() for cve in exploited}
+        for row in advisories:
+            shared["rows"].setdefault(row["id"], row)
 
-    # Cited rows and one row per affected instance always show; the rest share
-    # the budget one rank at a time, so no package crowds out the others.
-    shown = {cid: rows[: max(1, pinned[cid])] for cid, rows in queues.items()}
+    queues: dict[str, list[str]] = {}
+    pinned: dict[str, int] = {}
+    silent: dict[str, int] = {}
+    for key, shared in lists.items():
+        wanted = shared["wanted"]
+        listed = [
+            row for row in shared["rows"].values()
+            if not row.get("quiet") or advisory_ids(row["id"]) & wanted
+        ]
+        silent[key] = len(shared["rows"]) - len(listed)
+        listed.sort(key=lambda row: _rank(row, wanted))
+        queues[key] = [_row(row) for row in listed]
+        pinned[key] = min(
+            sum(bool(advisory_ids(row["id"]) & wanted) for row in listed),
+            CITED_ROWS_PER_LIST,
+        )
+
+    # Cited rows and one row per list always show; the rest share the budget
+    # one rank at a time, so no package crowds out the others.
+    shown = {key: rows[: max(1, pinned[key])] for key, rows in queues.items()}
     spent = sum(len(row) for rows in shown.values() for row in rows)
-    for position in range(1, ROWS_PER_INSTANCE):
-        for cid, rows in queues.items():
-            if position >= len(rows) or len(shown[cid]) != position:
+    for position in range(1, ROWS_PER_LIST):
+        for key, rows in queues.items():
+            if position >= len(rows) or len(shown[key]) != position:
                 continue
             if spent + len(rows[position]) > ROW_BUDGET:
                 continue
-            shown[cid].append(rows[position])
+            shown[key].append(rows[position])
             spent += len(rows[position])
-    for cid, rows in queues.items():
-        components[cid]["advisories"] = shown[cid]
-        if len(rows) > len(shown[cid]):
-            components[cid]["more"] = len(rows) - len(shown[cid])
+
+    packages: dict[str, dict] = {}
+    for key, shared in lists.items():
+        packages[key] = {"instances": shared["instances"], "advisories": shown[key]}
+        if len(queues[key]) > len(shown[key]):
+            packages[key]["more"] = len(queues[key]) - len(shown[key])
+        if silent[key]:
+            packages[key]["no_fix_yet"] = silent[key]
 
     return {
         "note": NOTE,
         "attention": facts["attention"],
+        "packages": packages,
         "components": components,
         "nothing_to_show": quiet,
     }

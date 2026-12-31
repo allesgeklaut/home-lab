@@ -1,6 +1,6 @@
 import json
 
-from security_watch.modelview import ROW_BUDGET, ROWS_PER_INSTANCE, model_facts
+from security_watch.modelview import ROW_BUDGET, ROWS_PER_LIST, model_facts
 
 
 def advisory(number: int, **extra) -> dict:
@@ -34,20 +34,20 @@ def facts(components: dict) -> dict:
     return {"components": components, "attention": list(components)}
 
 
-def shown_ids(view: dict, cid: str) -> list[str]:
-    return [row.split()[1] for row in view["components"][cid]["advisories"]]
+def shown_ids(view: dict, key: str) -> list[str]:
+    return [row.split()[1] for row in view["packages"][key]["advisories"]]
 
 
 def test_size_stays_capped_however_many_advisories_arrive() -> None:
     many = [advisory(100000 + n, summary="x" * 400) for n in range(5000)]
     components = {f"host{n}-package": entry(many) for n in range(20)}
     view = model_facts(facts(components), [])
-    rows = [row for c in view["components"].values() for row in c["advisories"]]
+    rows = [row for c in view["packages"].values() for row in c["advisories"]]
     assert sum(map(len, rows)) <= ROW_BUDGET
     assert len(json.dumps(view, indent=2)) < ROW_BUDGET * 2
-    for component in view["components"].values():
-        assert 1 <= len(component["advisories"]) <= ROWS_PER_INSTANCE
-        assert component["more"] == 5000 - len(component["advisories"])
+    for shared in view["packages"].values():
+        assert 1 <= len(shared["advisories"]) <= ROWS_PER_LIST
+        assert shared["more"] == 5000 - len(shared["advisories"])
 
 
 def test_cited_and_exploited_advisories_stay_in_view() -> None:
@@ -65,3 +65,16 @@ def test_components_with_nothing_to_show_are_only_listed() -> None:
     view = model_facts(facts({"quiet": entry(), "new-one": entry(new=True)}), [])
     assert view["nothing_to_show"] == {"clean": ["quiet"]}
     assert view["components"] == {"new-one": {"status": "clean", "flags": ["new"]}}
+
+
+def test_instances_of_one_package_share_a_list() -> None:
+    rows = [advisory(10000, fix="none", quiet=True), advisory(10001, fix="available")]
+    where = {"package": "openssh", "release": "Debian:13", "version": "1:10"}
+    view = model_facts(
+        facts({"pi-ssh": entry(rows, **where), "odroid-ssh": entry(rows, **where)}), []
+    )
+    key = "openssh 1:10 (Debian:13)"
+    assert view["packages"][key]["instances"] == ["pi-ssh", "odroid-ssh"]
+    assert shown_ids(view, key) == ["DEBIAN-CVE-2026-10001"]
+    assert view["packages"][key]["no_fix_yet"] == 1
+    assert view["components"]["odroid-ssh"]["package"] == key
