@@ -684,6 +684,8 @@ def test_clean_run_writes_daily_artifacts(tmp_path: Path) -> None:
     assert "attention" in archive["coverage"]
     assert len(archive["inventory"]["components"]) == 1
     assert archive["notification"] == {
+        "new_fixes": 0,
+        "newly_urgent": 0,
         "requested": False,
         "alerts": 1,
         "resolved": 0,
@@ -2041,3 +2043,35 @@ def test_published_summary_only_reports_verified_resolutions(tmp_path):
             assert "awaiting verification: 1" in latest["summary"]
         dashboard_module()._validate_report(latest)
         dashboard_module()._validate_transport_safe(latest)
+
+
+def test_a_new_fix_is_notified_once(tmp_path: Path) -> None:
+    checks = {
+        "errors": [],
+        "receipts": {
+            "queries": [
+                {
+                    "name": "cryptography",
+                    "queried": "cryptography",
+                    "version": "48.0.1",
+                    "ecosystem": "PyPI",
+                    "origin": "web-app",
+                    "status": "ok",
+                    "advisories": ["GHSA-aaaa-bbbb-cccc"],
+                }
+            ],
+            "advisory_details": {
+                "GHSA-aaaa-bbbb-cccc": {
+                    "releases": {"PyPI|cryptography": {"fixed": "49.0", "priority": "low"}}
+                }
+            },
+        },
+    }
+    code, cfg, state = run_once(tmp_path, notify=True, checks=checks)
+    assert code == 0
+    latest = json.loads((Path(cfg["state_dir"]) / "latest.json").read_text())
+    assert latest["package_updates"][0]["fixed_versions"] == ["49.0"]
+    assert "New fix: cryptography (PyPI)" in state["notify"][-1]["body"]
+    sent = len(state["notify"])
+    run_once(tmp_path, notify=True, checks=checks, notifier=lambda *_: state["notify"].append(_))
+    assert not any("New fix" in str(item) for item in state["notify"][sent:])

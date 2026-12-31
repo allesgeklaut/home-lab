@@ -20,6 +20,13 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from .followup import (
+    fix_keys,
+    fix_notices,
+    merge_findings,
+    package_updates,
+    urgent_notices,
+)
 from .groups import for_release, is_quiet, notable
 from .identity import ADVISORY_TOKEN, advisory_ids, clean_title, finding_key
 from .inventory import InventoryError, load_inventory
@@ -1659,12 +1666,14 @@ def _notification_body(
     unchanged_issue_count: int,
     latest_path: Path,
     resolved: list[dict] | None = None,
+    followups: list[str] | None = None,
 ) -> str:
     resolved = list(resolved or [])
     lines = [
         f"{len(alerts)} new/changed findings; {len(resolved)} resolved. "
         f"Full report: {latest_path}"
     ]
+    lines += [_clean(line, 160) for line in followups or []]
     ordered = sorted(
         alerts,
         key=lambda finding: (
@@ -1954,6 +1963,26 @@ def _standing_summary(archive: dict, open_count: int, unresolved: int) -> str:
     return "\n".join(parts)
 
 
+def _markdown_updates(updates: list[dict]) -> list[str]:
+    if not updates:
+        return []
+    lines = [f"## Updates that fix listed flaws ({len(updates)})", ""]
+    for update in updates:
+        if update["release"] in ("PyPI", "npm"):
+            state = "inside a container; needs a newer image"
+        elif update["update_waiting"]:
+            state = "an update is waiting"
+        else:
+            state = "not in the host's package list yet"
+        lines.append(
+            f"- {_md(update['package'], 80)} {_md(update['version'], 60)} "
+            f"({_md(update['release'], 30)}): {update['flaws']} flaw(s), fixed in "
+            f"{_md(', '.join(update['fixed_versions']), 120)}; on "
+            f"{_md(', '.join(update['instances']), 300)}; {state}."
+        )
+    return [*lines, ""]
+
+
 def _markdown(archive: dict) -> str:
     findings = archive["findings"]
     ordered = sorted(
@@ -1975,6 +2004,7 @@ def _markdown(archive: dict) -> str:
         "",
         "Advisory synthesis, not a full vulnerability scan or an all-clear certificate.",
         "",
+        *_markdown_updates(archive.get("package_updates", [])),
         f"## Findings ({len(findings)})",
     ]
     if not ordered:
@@ -1984,7 +2014,7 @@ def _markdown(archive: dict) -> str:
         lines += [
             "",
             f"### {finding['priority'].upper()} / {finding['status']}: "
-            f"{_md(finding['component'], 80)} — {_md(finding['title'], 200)}",
+            f"{_md(finding['component'], 400)} — {_md(finding['title'], 200)}",
             "",
             "Advisory: " + _md(finding["advisory"], 150),
             "",
@@ -2487,6 +2517,28 @@ def run(
                 prior["last_checked"] = item["last_checked"]
                 prior["reason"] = f"Carried forward from {item['last_checked']}. " + prior["reason"]
                 archive["findings"].append(prior)
+        archive["findings"] = merge_findings(archive["findings"])
+        urgency = _urgency(collected)
+        updates = package_updates(facts, urgency.installable)
+        archive["package_updates"] = updates
+        fixes_path = state / "fixes_notified.json"
+        act_now_path = state / "act_now_notified.json"
+        stored_fixes = _load_issue_keys(fixes_path)
+        current_fixes = fix_keys(facts, stored_fixes)
+        new_fixes = current_fixes - stored_fixes
+        act_now = {
+            key: item
+            for key, item in standing_next.items()
+            if _archive_standing(item, urgency)["priority"] == "act_now"
+        }
+        already = _load_issue_keys(act_now_path) | {
+            _finding_key(finding) for finding in alerts
+        }
+        newly_urgent = [act_now[key] for key in sorted(set(act_now) - already)]
+        notices = urgent_notices(newly_urgent) + fix_notices(updates, new_fixes)
+        notification["new_fixes"] = len(new_fixes)
+        notification["newly_urgent"] = len(newly_urgent)
+        notification["urgent"] = notification["urgent"] or bool(newly_urgent)
         reports = state / "reports"
         reports.mkdir(mode=0o700, parents=True, exist_ok=True)
         _atomic_json(reports / (stamp + ".json"), archive)
@@ -2496,7 +2548,7 @@ def run(
         _atomic_text(state / "latest.md", rendered)
 
         if send_notifications:
-            if alerts or new_branches or new_issue_labels or resolved:
+            if alerts or new_branches or new_issue_labels or resolved or notices:
                 # PORT NOTE: resolutions share the one ntfy delivery instead of
                 # sending a second notification; state commits after success.
                 body = _notification_body(
@@ -2507,9 +2559,10 @@ def run(
                     unchanged_issues,
                     state / "latest.md",
                     resolved,
+                    notices,
                 )
                 try:
-                    notifier(config, body, _urgent(alerts, _urgency(collected)))
+                    notifier(config, body, notification["urgent"])
                 except Exception as error:  # noqa: BLE001 - delivery boundary
                     raise OrchestrateError(
                         f"Notification failed ({type(error).__name__})"
@@ -2524,6 +2577,8 @@ def run(
                 if key in stored_notified:
                     delivered_notified[key] = stored_notified[key]
             _atomic_json(notified_path, delivered_notified)
+            _atomic_json(fixes_path, sorted(current_fixes))
+            _atomic_json(act_now_path, sorted(act_now))
             _atomic_json(
                 delivered_path,
                 [

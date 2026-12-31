@@ -189,6 +189,21 @@ The model does not read the full facts. `security_watch/modelview.py` writes
 character budget, keeping those that open items cite or that are exploited; the
 rest are counted and can be looked up with `review_status`. One lookup returns
 at most 40 references. All checks still use the full facts.
+
+## Flaws without a fix, and updates
+
+The collector reads each advisory's fix and priority for the installed release.
+A flaw with no fix that is not on CISA's list and not rated high or critical is
+"quiet": open items that cite it stay open and it can still be cited, but it
+needs no finding and does not put an instance on the attention list. Debian
+records often have no rating yet, so a serious but new and unfixed flaw there
+is only picked up through the daily news step. Instances of one package in one
+release share one advisory list in `model-facts.json`.
+
+Code alone also writes `package_updates` (listed flaws that have a fix, per
+package and release), notifies each new fix and each item that becomes
+`act_now` once, and shows findings with the same flaws, fix and priority as one
+entry. The dashboard does not show `package_updates`; `latest.md` does.
 Without one, later runs could neither match nor close them.
 
 ## Config
@@ -234,8 +249,7 @@ critical, confirmed high or medium, and possible high findings; otherwise
 `monitor`. Exploited means the model said so or the finding cites a CVE on
 CISA's list. Waiting updates come from each host's local apt cache, which this
 script does not refresh; container libraries never count as installable. An
-item that only becomes `act_now` because an update appeared is not notified
-again. Additive archive keys are retained by the dashboard. The orchestrator test suite imports the dashboard
+item that becomes `act_now` later is notified once. Additive archive keys are retained by the dashboard. The orchestrator test suite imports the dashboard
 validator by absolute path and fails closed if it is missing.
 
 ## Mapping policy
