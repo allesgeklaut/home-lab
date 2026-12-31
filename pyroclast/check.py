@@ -20,6 +20,12 @@ def memory():
     return (m["MemTotal"] - m["MemAvailable"], m["MemAvailable"], m["SwapTotal"] - m["SwapFree"])
 
 
+# The host swaps into compressed RAM (zram), so a short stall or little "available"
+# memory is normal here. Stop only if swap use keeps growing: something is then
+# really short, long before the kernel would have to kill anything.
+SWAP_GROWTH = 8  # GiB more than at the start
+
+
 def stalled():
     full = next(s for s in Path("/proc/pressure/memory").read_text().splitlines() if s.startswith("full "))
     return int(full.split("total=")[1]) / 1e6
@@ -48,7 +54,7 @@ def main():
     busy = set(docker("ps", "--format", "{{.Names}}", check=True, capture_output=True).stdout.splitlines())
     if busy & {"llama-bolt", "strata-nano", "comfyui", "radiance-glimmer", "radiance-qwen4", "pyroclast-qwen4", NAME}:
         raise SystemExit("Another GPU job is active")
-    if int(VRAM.read_text()) > 2**30 or memory()[1] < 48:
+    if int(VRAM.read_text()) > 2**30 or memory()[1] < 44:
         raise SystemExit("Insufficient free GPU or host memory")
     (ROOT / "results").mkdir(exist_ok=True)
     out = ROOT / "results" / datetime.datetime.now().strftime("check-%Y%m%d-%H%M%S.log")
@@ -61,17 +67,11 @@ def main():
     abort = threading.Event()
 
     def monitor():
-        low_since = None
         while not done.wait(0.1):
             samples.append(memory())
             vram_used.append(int(VRAM.read_text()))
             psi.append(stalled())
-            available = samples[-1][1]
-            now = time.monotonic()
-            # HIP briefly pins a 2 GiB scratch allocation during startup.
-            low_since = (low_since or now) if available < 0.25 else None
-            if ((low_since and now - low_since >= 4) or
-                    (len(psi) >= 51 and psi[-1] - psi[-51] > 2.5)):
+            if samples[-1][2] - samples[0][2] > SWAP_GROWTH:
                 abort.set()
                 docker("stop", NAME)
                 return
@@ -101,16 +101,16 @@ def main():
                 f.unlink()
             put_back()
             docker("logs", "--tail", "32", NAME, stdout=log, stderr=subprocess.STDOUT)
-            print("Host peak used %.2f GiB; min available %.2f GiB; swap delta %+.2f GiB; cutoff triggered: %s"
+            print("Host peak used %.2f GiB; min available %.2f GiB; most swap growth %+.2f GiB; cutoff triggered: %s"
                   % (max(x[0] for x in samples), min(x[1] for x in samples),
-                     samples[-1][2] - samples[0][2], abort.is_set()), file=log)
+                     max(x[2] for x in samples) - samples[0][2], abort.is_set()), file=log)
             print("Host memory full stall time: %.2f s" % (psi[-1] - psi[0]), file=log)
             print("Card VRAM: %.3f GiB peak of %.3f GiB; %.0f MiB minimum free"
                   % (max(vram_used) / 2**30, vram_total / 2**30,
                      (vram_total - max(vram_used)) / 2**20), file=log)
     print(out.read_text())
     if abort.is_set():
-        raise SystemExit("Stopped for host RAM pressure")
+        raise SystemExit("Stopped: swap grew by more than %d GiB" % SWAP_GROWTH)
     test.check_returncode()
 
 

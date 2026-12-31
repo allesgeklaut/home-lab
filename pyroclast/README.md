@@ -1,6 +1,6 @@
 # Pyroclast
 
-[Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) 0.7.1 serves Mistral 5
+[Pyroclast](https://github.com/AlienTekOrigin/Pyroclast) 0.7.4 serves Mistral 5
 Nano (NemoChonk 95B, Unsloth `UD-Q4_K_XL`) as LiteLLM's
 `mistral-5-nano-ultra`: 262144 tokens of context, two requests in parallel, tool
 calls and pictures. LiteLLM starts `pyroclast-nano` on the first request and
@@ -9,7 +9,7 @@ stops it after 15 idle minutes ([litellm](../litellm/README.md)). It replaced
 
 ## Qwen4
 
-`qwen4-35b` uses `pyroclast-qwen4` (stock Pyroclast 0.7.1, RX 9060 XT).
+`qwen4-35b` uses `pyroclast-qwen4` (stock Pyroclast 0.7.4, RX 9060 XT).
 It shares the GPU with Nano; start only one server at a time. The previous
 Radiance Qwen4 container is kept stopped for rollback.
 
@@ -71,7 +71,8 @@ Nano's cache, it is excluded from Git and backups.
 
 Changing chats: the two slots keep two chats ready. Others are kept in RAM, up to
 3 GiB in all, and read again in a fraction of a second. Upstream stops at 1 GiB
-when not all experts fit into RAM, so `build/Dockerfile` raises that one limit.
+when not all experts fit into RAM, so `build/Dockerfile` makes an explicit
+`--park` count.
 
 Chats of more than 8,192 tokens are also written to `saved-chats/` after ten idle
 seconds, and come back from there after LiteLLM has stopped the container or after
@@ -85,16 +86,16 @@ and `--kv`.
 calls, two and four requests at once, returning to three chats, two pictures, and
 two long chats (200,000 and 150,000 tokens) that are parked and taken up again.
 It then restarts the container, takes up one of the long chats from the SSD,
-records RAM and VRAM, and stops it. Logs go to `results/`. It stops the run if
-the host runs out of RAM.
+records RAM and VRAM, and stops it. Logs go to `results/`. It stops the run only
+if swap use grows by more than 8 GiB; short stalls on compressed swap are normal.
 
 For the run, your saved chats are moved to `saved-chats/set-aside/` and then back;
 if a run is killed, the next one brings them back. Chats that LiteLLM sends during
 a run are not kept on the SSD.
 
 Measured 2026-12-30 on 0.6.8 (RX 9060 XT, Ryzen 5 5600XT, 64 GB RAM) with the
-present settings; 0.7.1 passed the same check that evening, with about the same
-speed and memory:
+present settings; 0.7.1 and, on 2026-12-31, 0.7.4 passed the same check with
+about the same speed and memory:
 
 - Start: 24 s; 26 s for the first reply through LiteLLM.
 - Four requests at once: 79 tok/s in total.

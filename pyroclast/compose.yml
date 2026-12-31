@@ -12,11 +12,11 @@ services:
     build:
       context: ./build # upstream's Dockerfile plus a patch for more parked chats
       additional_contexts:
-        # 0.7.1. A commit, so that an update is a change to this file.
-        source: https://github.com/AlienTekOrigin/Pyroclast.git#26b56d09318ab3937dcf25f951b3503c19a00c16
+        # 0.7.4. A commit, so that an update is a change to this file.
+        source: https://github.com/AlienTekOrigin/Pyroclast.git#cdb2e01b47edb5f8f413a1ab6fe2eaa1f91cfabc
       args:
         CHIPS: gfx1200 # RX 9060 XT
-    image: pyroclast-nano:0.7.1-park3
+    image: pyroclast-nano:0.7.4-park
     container_name: pyroclast-nano
     restart: "no"
     init: true
@@ -55,10 +55,10 @@ services:
 
   pyroclast-qwen4:
     build:
-      context: https://github.com/AlienTekOrigin/Pyroclast.git#26b56d09318ab3937dcf25f951b3503c19a00c16
+      context: https://github.com/AlienTekOrigin/Pyroclast.git#cdb2e01b47edb5f8f413a1ab6fe2eaa1f91cfabc
       args:
         CHIPS: gfx1200
-    image: pyroclast:0.7.1
+    image: pyroclast:0.7.4
     container_name: pyroclast-qwen4
     restart: "no"
     init: true

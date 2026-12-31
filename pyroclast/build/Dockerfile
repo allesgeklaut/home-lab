@@ -17,12 +17,17 @@ COPY --from=source rust-toolchain.toml ./
 RUN rustup toolchain install
 COPY --from=source . .
 # patch: with experts that do not all fit into RAM, Pyroclast keeps at most 1 GiB
-# of parked chats whatever --park says. That is less than one full chat of 256K
-# tokens, and a chat saved by --keep-chats only comes back if it fits. Raise it
-# to 3 GiB; --ram has to leave room for it. Fails the build if the line is no
-# longer there.
-RUN sed -i 's/opt\.park\.min(1 << 30)/opt.park.min(3 << 30)/' src/engine.rs \
-    && grep -q 'opt\.park\.min(3 << 30)' src/engine.rs
+# of parked chats whatever --park says. That is less than one long chat, so an
+# explicit --park is honoured here (the change proposed upstream); without the
+# flag the 1 GiB limit stays. --ram has to leave room for it. Fails the build if
+# one of the lines is no longer there.
+RUN set -e; \
+    sed -i 's/pub park: usize,/pub park: usize, pub park_asked: bool,/' src/run.rs; \
+    sed -i 's/chunk_asked: a\.str("chunk")\.is_some(),/chunk_asked: a.str("chunk").is_some(), park_asked: a.str("park").is_some(),/' src/main.rs; \
+    sed -i 's/opt\.park\.min(1 << 30)/if opt.park_asked { opt.park } else { opt.park.min(1 << 30) }/' src/engine.rs; \
+    grep -q 'pub park_asked: bool' src/run.rs; \
+    grep -q 'park_asked: a\.str("park")' src/main.rs; \
+    grep -q 'if opt\.park_asked { opt\.park } else' src/engine.rs
 ARG CHIPS=
 RUN if [ -n "$CHIPS" ]; then export PYROCLAST_CHIPS="$CHIPS"; fi; cargo build --release
 
