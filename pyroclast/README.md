@@ -64,7 +64,7 @@ Nano's cache, it is excluded from Git and backups.
 | --- | --- |
 | `--reserve 1` | VRAM left free; the default of 2.5 GiB is meant for Windows. Peak use in the test was 15.4 of 15.9 GiB. |
 | `--ram 47` | 42 GiB of experts page-locked, the other 1,408 only on the GPU, plus 3 GiB for parked chats. With all experts in RAM (49 and up) pictures and a long chat do not fit: tried with 51. |
-| `--park 3` | GiB of RAM for chats set aside, used only while they are parked; needs the patch (below). |
+| `--park 3` | GiB of RAM for chats set aside, used only while they are parked; needs a patch (below). |
 | `--keep-chats 32` | Long chats are also written to `saved-chats/`, up to 32 GiB, and outlast the idle stop. |
 | `--slots 2` | Two requests run at once; more wait. With `--kv int8` they take turns, which gives no more total speed but a much earlier first word. |
 | `--kv int8` | Keys and values in 8 bits, half the memory of `f16`, not exact. |
@@ -79,6 +79,13 @@ seconds, and come back from there after LiteLLM has stopped the container or aft
 a reboot. **The files hold the conversations.** They are not in git or the backup;
 delete the folder to be rid of them. They fit only the same model, engine version
 and `--kv`.
+
+Tool results: Nano's image also carries a second patch. Upstream renders a
+result once for every call that has its id, and its ids differ only after the
+ninth character, where OpenCode cuts them for models named `mistral`. Without
+the patch each result of a parallel batch reaches the model once per call. Open
+WebUI sends the ids back whole and was not affected. Qwen4 runs upstream's
+image, and OpenCode does not cut ids for it.
 
 ## Check Nano
 

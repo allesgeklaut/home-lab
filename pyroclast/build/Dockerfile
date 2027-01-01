@@ -1,4 +1,4 @@
-# Pyroclast's own Dockerfile, with one change to the source (see "patch" below).
+# Pyroclast's own Dockerfile, with two changes to the source (see "patch" below).
 # MIT, Copyright (c) 2026 AlienTekOrigin and the Pyroclast contributors: LICENSE
 # in this directory.
 # The source comes in as the build context "source", pinned in ../compose.yml.
@@ -28,6 +28,14 @@ RUN set -e; \
     grep -q 'pub park_asked: bool' src/run.rs; \
     grep -q 'park_asked: a\.str("park")' src/main.rs; \
     grep -q 'if opt\.park_asked { opt\.park } else' src/engine.rs
+# patch: a tool result is rendered once per call with its id, so calls that share
+# an id give the model every result once per call. Pyroclast's ids differ only
+# after the ninth character, and OpenCode cuts them to nine for models named
+# "mistral", which filled the context of the security watch. Each id counts once
+# here. Fails the build if the line is no longer there.
+RUN set -e; \
+    sed -i 's/\.filter(|s| !s\.is_empty())\.collect();/.filter(|s| !s.is_empty()).fold(Vec::new(), |mut seen, s| { if !seen.contains(\&s) { seen.push(s); } seen });/' src/prompt.rs; \
+    grep -q 'if !seen\.contains(&s)' src/prompt.rs
 ARG CHIPS=
 RUN if [ -n "$CHIPS" ]; then export PYROCLAST_CHIPS="$CHIPS"; fi; cargo build --release
 
