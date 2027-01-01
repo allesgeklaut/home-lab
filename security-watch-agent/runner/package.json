@@ -6,8 +6,8 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
-    "@opencode/plugin": "2.6.4",
-    "@opencode/sdk": "^2.6.4"
+    "@opencode/plugin": "2.7.0",
+    "@opencode/sdk": "^2.7.0"
   },
   "devDependencies": {
     "typescript": "^5"
