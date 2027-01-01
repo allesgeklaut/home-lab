@@ -95,7 +95,7 @@ class Review(BaseModel):
         ):
             return "No verified version change since the prior finding"
         if not self.reason.strip() or not self.evidence_refs:
-            return "Closing an item requires a reason and search or fetch references"
+            return "Closing an item requires a reason and search references"
         return None
 
 
@@ -131,7 +131,7 @@ def schemas():
         {
             "name": "record_review",
             "input": Review.model_json_schema(),
-            "description": "Record checked_component_ids for instances actually checked, including standing reviews. Disclosures and findings alone do not advance verification. For still_affected also submit a finding. Only fixed (installed update) or not_affected (advisory does not apply) can close an item. Both require verified_version, reason and search or fetch refs. Unreviewed items stay open.",
+            "description": "Record checked_component_ids for instances actually checked, including standing reviews. Disclosures and findings alone do not advance verification. For still_affected also submit a finding. Only fixed (installed update) or not_affected (advisory does not apply) can close an item. Both require verified_version, reason and search refs. Unreviewed items stay open.",
         },
         {
             "name": "review_status",
@@ -479,7 +479,7 @@ class Journal:
                     raise ValueError(error)
                 unknown = set(review.evidence_refs) - self.state["searches"].keys()
                 if unknown:
-                    raise ValueError(f"Unknown search or fetch references {sorted(unknown)}. Look up sources with review_status.")
+                    raise ValueError(f"Unknown search references {sorted(unknown)}. Look up sources with review_status.")
             self.state["decisions"][review.standing_id] = review.model_dump()
         self.state["checked"] = sorted(
             set(self.state["checked"]) | set(review.checked_component_ids)
@@ -545,14 +545,6 @@ class Journal:
             news = {"digest": data["digest"], "sources": s["searches"]}
             atomic_json(self.path.with_name("news.json"), news)
             return news
-        if method == "fetch_index":
-            url = normalize_url(data.get("url"))
-            if not url:
-                return {}
-            ref = reference("S", url)
-            s["searches"][ref] = url
-            self.save()
-            return {ref: url}
         if method == "search_index":
             results = _results(_text_content(data["content"]))
             refs = {reference("S", r.url): r.url for r in results}
@@ -717,12 +709,7 @@ class Journal:
                     and (not ids or ids <= advisory_ids(item.url, item.title))
                     for owner, item in searches
                 )
-                fetched = any(
-                    (cid, url) in reconstruction.fetched_advisories
-                    and ids <= reconstruction.fetched_advisories[cid, url]
-                    for url in urls
-                )
-                if not searched and not fetched:
+                if not searched:
                     continue
             key = finding_key(cid, prior["title"], prior.get("advisory"))
             resolved[key] = decision["reason"]

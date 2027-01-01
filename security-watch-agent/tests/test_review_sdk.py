@@ -179,7 +179,7 @@ def run_native(tmp_path, monkeypatch, stall=False):
         "record_review",
         "finish_review",
     } <= names
-    assert not names.intersection({"edit", "write", "bash", "webfetch"})
+    assert not names.intersection({"edit", "write", "shell", "execute"})
     assert ref in json.dumps(seen[1]["messages"])
     assert "F1" in json.dumps(seen[3]["messages"])
     assert not resolutions and repairs == 0

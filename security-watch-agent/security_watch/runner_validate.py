@@ -14,12 +14,10 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
 from .evidence import EvidenceLedger, SearchResult, normalize_url
-from .identity import advisory_ids
 from .inventory import InventoryError, load_inventory
 from .models import Finding, Inventory, ReportOverview, SecurityReport
 from .validation import ReportValidationError, validate_report
@@ -70,7 +68,6 @@ class Reconstruction:
     embedded: set[str] = field(default_factory=set)
     # Retain separate occurrences of the same URL with their original attribution.
     search_results: dict[str, list[tuple[str | None, SearchResult]]] = field(default_factory=dict)
-    fetched_advisories: dict[tuple[str, str], set[str]] = field(default_factory=dict)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -358,7 +355,6 @@ def _reconstruct(
     inventory: Inventory,
 ) -> Reconstruction:
     started: dict[str, str] = {}
-    fetched_urls = {}
     queries: dict[str, str] = {}
     refused: set[str] = set()
 
@@ -382,10 +378,6 @@ def _reconstruct(
             if isinstance(name, str):
                 started[call_id] = name
 
-        if kind == "session.tool.called" and started.get(call_id) == "webfetch":
-            inputs = data.get("input")
-            if isinstance(inputs, dict) and (url := normalize_url(inputs.get("url"))):
-                fetched_urls[call_id] = url
         query = _query_from_input(data)
         if query is None and kind == "session.tool.input.ended":
             query = _query_from_text(data)
@@ -418,17 +410,6 @@ def _reconstruct(
             continue
         call_id = data.get("id")
         if not isinstance(call_id, str) or call_id in recorded:
-            continue
-        if call_id in fetched_urls:
-            url = fetched_urls[call_id]
-            reconstruction.ledger.record_fetch(url)
-            # Ignore caller-supplied query strings, fragments and the SDK citation footer.
-            page = _text_content(data.get("content")).partition("\nEligible primary results (")[0]
-            target = urlsplit(url)
-            source = f"{target.hostname} {target.path}"
-            owner = _attribute(source, inventory, terms) or _attribute(page, inventory, terms)
-            if owner:
-                reconstruction.fetched_advisories[owner, url] = advisory_ids(source, page)
             continue
         if call_id not in components:
             continue

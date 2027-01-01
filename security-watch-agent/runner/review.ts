@@ -59,13 +59,6 @@ export function reviewPlugin(
           });
         }
       });
-      // Normalize case and alternate IP spellings before SDK permission matching.
-      await ctx.tool.hook("execute.before", event => {
-        if (event.tool === "webfetch") {
-          const input = event.input as { url: string };
-          input.url = new URL(input.url).href;
-        }
-      });
       await ctx.tool.hook("execute.before", event => {
         if (event.tool === "websearch" && event.agent in SEARCH_BUDGET) {
           const n = (used.get(event.sessionID) ?? 0) + 1;
@@ -81,10 +74,8 @@ export function reviewPlugin(
         if (event.status !== "completed" || own.has(event.tool)) return;
         const { content } = event.result;
         let text = "";
-        if (event.tool === "websearch" || event.tool === "webfetch") {
-          const index = event.tool === "webfetch"
-            ? await channel.call("fetch_index", event.input)
-            : await channel.call("search_index", { content });
+        if (event.tool === "websearch") {
+          const index = await channel.call("search_index", { content });
           text = "\nEligible primary results (reference to title): " + JSON.stringify(index);
         }
         const seconds = secondsLeft(deadline);
