@@ -1,0 +1,6 @@
+id = "session-dashboard"
+name = "Session dashboard"
+version = "0.1.0"
+contract = "1.23"
+description = "Subagents, tokens, cost, and configured context budget of a session."
+entry = "init.js"

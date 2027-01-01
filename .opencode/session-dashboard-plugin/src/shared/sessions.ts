@@ -35,12 +35,23 @@ export function childrenOf(
   return sessions.filter((session) => session.parentID === parentID)
 }
 
+/**
+ * A session running on the default model carries no `model` of its own, so the
+ * model of its latest reply stands in.
+ */
+function withModel(session: SessionInfo, messages: ReadonlyArray<SessionMessage>): SessionInfo {
+  if (session.model) return session
+  const ref = messages.findLast((message) => message.type === "assistant" && message.model)?.model
+  return ref ? { ...session, model: ref } : session
+}
+
 export function buildDashboardModel(source: DashboardSource): DashboardModel {
-  const { session, options } = source
+  const { options } = source
+  const messages = source.messages(source.session.id)
+  const session = withModel(source.session, messages)
   const model = source.model(session.model)
   const subagents = buildSubagentTree(source, session.id)
   const subagentCost = sumCost(subagents)
-  const messages = source.messages(session.id)
   const timeline = contextTimeline(messages, session.revert?.messageID)
 
   return {
@@ -87,15 +98,17 @@ export function buildSubagentTree(
     return right.time.updated - left.time.updated
   })
 
-  return children.map((session) => {
-    const status = source.statusOf(session.id)
+  return children.map((child) => {
+    const status = source.statusOf(child.id)
+    const messages = source.messages(child.id)
+    const session = withModel(child, messages)
     const model = source.model(session.model)
     const context =
       source.options?.showSubagentContext === false
         ? undefined
         : contextSummary({
             limit: model?.limit,
-            messages: source.messages(session.id),
+            messages,
             boundary: session.revert?.messageID,
             options: source.options,
             model,
