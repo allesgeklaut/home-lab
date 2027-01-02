@@ -67,6 +67,14 @@ def test_a_malware_record_is_never_cut() -> None:
     view = model_facts(facts({"web-lib": entry(rows)}), [])
     assert shown_ids(view, "web-lib")[0] == "MAL-2026-1"
 
+    # Nor does it push a cited row out when the budget only holds those.
+    long = [advisory(n, summary="x" * 400) for n in range(10000, 10012)]
+    long.append(dict(advisory(1), id="MAL-2026-1"))
+    cited = [{"component_id": "web-lib", "title": "t",
+              "advisory": " ".join(f"CVE-2026-{n}" for n in range(10000, 10012))}]
+    view = model_facts(facts({"web-lib": entry(long)}), cited)
+    assert len(shown_ids(view, "web-lib")) == 13
+
 
 def test_components_with_nothing_to_show_are_only_listed() -> None:
     view = model_facts(facts({"quiet": entry(), "new-one": entry(new=True)}), [])

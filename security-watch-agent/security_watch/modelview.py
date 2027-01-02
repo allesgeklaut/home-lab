@@ -22,8 +22,8 @@ ROW_LIMIT = 220
 NOTE = (
     "Instances name their list under 'packages'. Advisory lines are: reference, id, "
     "details; a reference holds for every instance of that list. 'no_fix_yet' counts "
-    "flaws without a fix that are neither exploited nor rated high: they need no "
-    "finding. 'more' counts others not shown. Look any up with review_status "
+    "distribution flaws without a fix that are neither exploited nor rated high by "
+    "the distribution: they need no finding. 'more' counts others not shown. Look any up with review_status "
     "source_filter=<advisory or instance id>. A flaw not shown here is not thereby fixed."
 )
 
@@ -123,10 +123,11 @@ def model_facts(facts: dict, standing: list[dict]) -> dict:
         )
         listed = list(unique.values())
         queues[key] = [_row(row) for row in listed]
-        pinned[key] = min(
-            sum(bool(advisory_ids(row["id"], row.get("flaw")) & wanted) for row in listed),
-            CITED_ROWS_PER_LIST,
+        malware = [row["id"].startswith("MAL-") for row in listed]
+        cited_rows = sum(
+            bool(advisory_ids(row["id"], row.get("flaw")) & wanted) for row in listed
         )
+        pinned[key] = sum(malware) + min(cited_rows, CITED_ROWS_PER_LIST)
 
     # Cited rows and one row per list always show; the rest share the budget
     # one rank at a time, so no package crowds out the others.

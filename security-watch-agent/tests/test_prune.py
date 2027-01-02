@@ -425,6 +425,10 @@ def test_a_confirmed_entry_is_not_replaced_by_a_possible_one():
         ("sudo advisory CVE-2026-3000: use-after-free", "not stated", []),
         ("sudo use-after-free advisory", "DEBIAN-CVE-2026-3000", []),
         ("Debian security advisory DSA-6301-1 for sudo", "not stated", []),
+        ("sudo advisory: multiple vulnerabilities", "DSA-6301-1", []),
+        ("Ubuntu advisories for sudo", "USN-9001-1 and USN-9002-1", []),
+        # A notice only mentioned in the title, as already applied.
+        ("sudo: USN-9730-1 applied, newer advisories open", "not stated", [0]),
     ],
 )
 def test_only_entries_about_the_list_are_catch_alls(title, advisory, expected):
@@ -439,3 +443,4 @@ def test_a_raspberry_pi_rebuild_does_not_outrank_a_later_debian_fix():
     assert not _at_least("2.41-12+rpt2+deb13u6", "2.41-12+deb13u7")
     assert _at_least("2.41-12+rpt2+deb13u6", "2.41-12+deb13u6")
     assert _at_least("3.5.10-1~deb13u1+rpt1", "3.5.10-1~deb13u1")
+    assert not _at_least("2.41-12+rpt1.1+deb13u6", "2.41-12+deb13u7")

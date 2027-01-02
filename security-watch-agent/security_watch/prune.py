@@ -171,7 +171,7 @@ def closure_ids(stored, inventory, facts) -> list[str]:
 def _at_least(installed: str, fixed: str) -> bool:
     """Debian package version order; unreadable never counts as fixed."""
     # Raspberry Pi rebuilds: "+rpt2+deb13u6" would sort above Debian's "+deb13u7".
-    installed = re.sub(r"\+rp[ti]\d+", "", installed)
+    installed = re.sub(r"\+rp[ti]\d+(?:\.\d+)*", "", installed)
     if not fixed or fixed.startswith("-") or installed.startswith("-"):
         return False
     try:
@@ -448,7 +448,7 @@ def _superseded(item, others, component, lookups):
 def _about_the_list(item) -> bool:
     """Whether the title means the distribution's list, not particular flaws."""
     title = item["title"]
-    if not CATCH_ALL.search(title):
+    if not CATCH_ALL.search(title) or NOTICE.search(item.get("advisory") or ""):
         return False
     if VAGUE.search(title):
         return True

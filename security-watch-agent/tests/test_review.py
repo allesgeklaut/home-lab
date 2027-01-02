@@ -456,6 +456,11 @@ def test_findings_name_an_identifier_when_a_lookup_can_check_it(journal, tmp_pat
     with pytest.raises(ValueError, match="CVE-2025-9876"):
         journal.submit(unnamed)
     assert journal.submit(dict(unnamed, advisory="CVE-2025-9876")) == "F1"
+    journal.receipts["Rmal"] = ("api-service", "MAL-2026-1", URL1)
+    with pytest.raises(ValueError, match="Name the CVE"):
+        journal.submit(dict(unnamed, title="Bad release", advisory="MAL-2026-2"))
+    assert journal.submit(dict(unnamed, title="Bad release", advisory="MAL-2026-1"))
+    del journal.state["findings"]["F2"]
     web = finding(search(journal, tmp_path))
     journal.receipt_status["web-app"] = "clean"
     with pytest.raises(ValueError, match="record a disclosure"):

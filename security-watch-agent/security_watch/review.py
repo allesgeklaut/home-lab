@@ -444,6 +444,10 @@ class Journal:
             self.inventory, self.inventory.get_component(finding.component_id)
         )
         checked = package.id if package else finding.component_id
+        # A malicious release often has no CVE or GHSA: its MAL- id will do.
+        named = re.findall(r"MAL-\d{4}-\d+", f"{finding.advisory} {finding.title}")
+        if set(named) & {a for cid, a, _ in self.receipts.values() if cid == checked}:
+            return
         status = self.receipt_status.get(checked)
         listed = sorted(
             advisory_ids(*(a for cid, a, _ in self.receipts.values() if cid == checked))

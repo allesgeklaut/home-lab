@@ -207,8 +207,9 @@ The same "names only ids" rule applies to closing on a distro lookup.
 
 - a catch-all package entry (its title is about "advisories" or a "tracker", it
   is not confirmed or rated high) once every listed flaw on the instance is
-  either quiet (see below) or named by a narrower open item. A title that names
-  a CVE, GHSA, DSA or USN and does not point at more is not a catch-all.
+  either quiet (see below) or named by a narrower open item. It is no catch-all
+  if its advisory field names a DSA or USN, or if it names a CVE or GHSA and
+  its title does not point at more.
 - a package entry that names no advisory in its advisory field or title, and
   cites nothing but advisory records, once other open items name every flaw its
   text and sources mention and every flaw today's lookup lists for the

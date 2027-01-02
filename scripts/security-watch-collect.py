@@ -844,7 +844,7 @@ def advisory_checks(inventory):
                 "package": {"name": (row.get("source") or row["name"]), "ecosystem": row["ecosystem"]},
                 # Raspberry Pi rebuilds: with "+rpt2" before "+deb13u6" the
                 # lookup sorts past Debian's later fixes and hides them.
-                "version": re.sub(r"\+rp[ti]\d+", "", row["version"]),
+                "version": re.sub(r"\+rp[ti]\d+(?:\.\d+)*", "", row["version"]),
             }
             for row in rows
         ]
