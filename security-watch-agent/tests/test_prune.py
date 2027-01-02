@@ -7,7 +7,7 @@ import pytest
 
 from security_watch import orchestrate
 from security_watch.models import Inventory
-from security_watch.prune import closure_ids, prune
+from security_watch.prune import _at_least, closure_ids, prune
 
 from .helpers import report_payload
 from .test_orchestrate import CLEAN_INVENTORY, _standing_item, run_once
@@ -387,6 +387,9 @@ NEW = "GHSA-aaaa-aaaa-aaaa / GHSA-bbbb-bbbb-bbbb"
         ({"severity": "critical"}, ["GHSA-aaaa-aaaa-aaaa"], []),
         # It names no flaw anywhere, or nothing says what is listed today.
         ({"sources": ["https://a.test/"]}, ["GHSA-aaaa-aaaa-aaaa"], []),
+        # Anything but advisory records may be about something else.
+        ({"sources": [OSV + "GHSA-aaaa-aaaa-aaaa", "https://a.test/tampered-wheel"]},
+         ["GHSA-aaaa-aaaa-aaaa"], []),
         ({}, "unchecked", []),
     ],
 )
@@ -399,3 +402,40 @@ def test_a_package_entry_restated_by_newer_items(change, listed, expected):
     old.update(change)
     new = item("web-lib", "lib remains below two fixes", NEW)
     assert closed([old, new], inventory, facts) == expected
+
+
+def test_a_confirmed_entry_is_not_replaced_by_a_possible_one():
+    inventory, facts = setup(("web-lib", "lib", "1.0", "PyPI"),
+                             web__lib=["GHSA-aaaa-aaaa-aaaa"])
+    old = item("web-lib", *OLD, sources=[OSV + "GHSA-aaaa-aaaa-aaaa"])
+    new = item("web-lib", "lib remains below two fixes", NEW, status="possible")
+    assert closed([old, new], inventory, facts) == []
+    old.update(status="possible")
+    assert closed([old, new], inventory, facts) == [0]
+
+
+@pytest.mark.parametrize(
+    "title, advisory, expected",
+    [
+        # About the distribution's list.
+        ("sudo flagged by Debian advisories", "not stated", [0]),
+        ("sudo in CVE-2026-3000 advisory set", "not stated", [0]),
+        ("sudo glibc advisory family remains", "CVE-2026-3000", [0]),
+        # About particular flaws, which may be unrated or not listed yet.
+        ("sudo advisory CVE-2026-3000: use-after-free", "not stated", []),
+        ("sudo use-after-free advisory", "DEBIAN-CVE-2026-3000", []),
+        ("Debian security advisory DSA-6301-1 for sudo", "not stated", []),
+    ],
+)
+def test_only_entries_about_the_list_are_catch_alls(title, advisory, expected):
+    inventory, facts = setup(SUDO, main__sudo=["DEBIAN-CVE-2026-3000"])
+    for row in facts["components"]["main-sudo"]["advisories"]:
+        row["quiet"] = True
+    entry = item("main-sudo", title, advisory, status="possible", severity="low")
+    assert closed([entry], inventory, facts) == expected
+
+
+def test_a_raspberry_pi_rebuild_does_not_outrank_a_later_debian_fix():
+    assert not _at_least("2.41-12+rpt2+deb13u6", "2.41-12+deb13u7")
+    assert _at_least("2.41-12+rpt2+deb13u6", "2.41-12+deb13u6")
+    assert _at_least("3.5.10-1~deb13u1+rpt1", "3.5.10-1~deb13u1")

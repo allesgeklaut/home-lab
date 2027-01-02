@@ -1,8 +1,8 @@
 """Facts about a package in one release, shared by every instance of it.
 
-A flaw with no fix yet cannot be acted on. Unless it is exploited or rated
-high it stays "quiet": still cited by open items and still citable, but not
-something the model has to report or account for.
+A distribution flaw with no fix yet cannot be acted on. Unless it is exploited
+or rated high it stays "quiet": still cited by open items and still citable,
+but not something the model has to report or account for.
 """
 
 from __future__ import annotations

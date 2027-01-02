@@ -1090,7 +1090,13 @@ def _build_facts(
                 for row in receipt["advisories"]:
                     if advisory_ids(row["id"], row.get("flaw")) & exploited:
                         row = dict(row, exploited=True)
-                    elif kev_read and is_quiet(row, exploited):
+                    elif (
+                        kev_read
+                        # Distribution backlog only: a PyPI or npm record without
+                        # a fix or rating can be malware.
+                        and component.ecosystem == "OS"
+                        and is_quiet(row, exploited)
+                    ):
                         row = dict(row, quiet=True)
                     entry["advisories"].append(row)
                 entry["receipt_error"] = receipt["error"]
@@ -2419,8 +2425,9 @@ def run(
         }
         if quiet:
             limitations.append(
-                f"{len(quiet)} listed flaws have no fix yet and are neither exploited "
-                "nor rated high; they are not reported as findings."
+                f"{len(quiet)} listed distribution flaws have no fix yet, are not on the "
+                "exploited list and are not rated high by the distribution (severity "
+                "scores are not read); they are not reported as findings."
             )
         if facts_notes["unjoined_receipts"]:
             # By construction every receipt row joins an instance; a

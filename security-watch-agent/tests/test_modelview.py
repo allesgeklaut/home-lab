@@ -61,6 +61,13 @@ def test_cited_and_exploited_advisories_stay_in_view() -> None:
     assert ids[2] == "DEBIAN-CVE-2026-10099"  # then the newest
 
 
+def test_a_malware_record_is_never_cut() -> None:
+    rows = [advisory(10000 + n, fix="available") for n in range(40)]
+    rows.append(dict(advisory(1, fix="none"), id="MAL-2026-1"))
+    view = model_facts(facts({"web-lib": entry(rows)}), [])
+    assert shown_ids(view, "web-lib")[0] == "MAL-2026-1"
+
+
 def test_components_with_nothing_to_show_are_only_listed() -> None:
     view = model_facts(facts({"quiet": entry(), "new-one": entry(new=True)}), [])
     assert view["nothing_to_show"] == {"clean": ["quiet"]}

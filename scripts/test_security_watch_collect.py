@@ -352,6 +352,30 @@ class ReceiptRowTests(unittest.TestCase):
         self.assertEqual(joined["name"], "libssl3t64")
         self.assertEqual(joined["queried"], "openssl")
 
+    def test_raspberry_pi_rebuilds_are_queried_as_the_debian_version(self):
+        data = inventory()
+        data["host"] = {
+            "alias": "pi", "distribution": "debian", "release": "13",
+            "packages": [
+                {"name": "libc6:arm64", "version": "2.41-12+rpt2+deb13u6", "source": "glibc"},
+            ],
+        }
+        requests = []
+
+        def fake(url, payload=None, retry=False):
+            if url == watch.OSV:
+                requests.append(payload)
+                return {"results": [{"vulns": []}] * len(payload["queries"])}
+            return {"vulnerabilities": [], "catalogVersion": "test"}
+
+        with patch.object(watch, "request_json", side_effect=fake):
+            checks = watch.advisory_checks(data)
+        self.assertEqual(requests[0]["queries"][0]["version"], "2.41-12+deb13u6")
+        # The receipt keeps the installed version for the join.
+        self.assertEqual(
+            checks["receipts"]["queries"][0]["version"], "2.41-12+rpt2+deb13u6"
+        )
+
     def test_unknown_distro_hosts_fall_back_to_error(self):
         data = inventory()
         data["host"] = {

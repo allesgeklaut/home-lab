@@ -2105,6 +2105,37 @@ def test_an_exploited_flaw_is_never_set_aside(tmp_path: Path) -> None:
     assert [(r.get("exploited"), r.get("quiet")) for r in rows] == [(True, None)]
 
 
+def test_only_distribution_flaws_are_quiet(tmp_path: Path) -> None:
+    """A malicious release has neither a fix nor a rating."""
+    unrated = {"releases": {
+        "PyPI|cryptography": {"fixed": "", "priority": ""},
+        "Debian:13|openssl": {"fixed": "", "priority": "not yet assigned"},
+    }}
+    row = {"status": "ok", "advisories": ["MAL-2026-1"]}
+    checks = {
+        "errors": [],
+        "kev_ids": [],
+        "receipts": {
+            "queries": [
+                dict(row, name="cryptography", queried="cryptography", version="48.0.1",
+                     ecosystem="PyPI", origin="web-app"),
+                dict(row, name="openssl", queried="openssl", version="3.0.13",
+                     ecosystem="Debian:13", origin="host:main"),
+            ],
+            "advisory_details": {"MAL-2026-1": unrated},
+        },
+    }
+    _, cfg, _ = run_once(tmp_path, checks=checks)
+    run_dir = next((Path(cfg["state_dir"]) / "runs").iterdir())
+    facts = json.loads((run_dir / "facts.json").read_text())
+    quiet = {
+        component_id: [r.get("quiet") for r in entry["advisories"]]
+        for component_id, entry in facts["components"].items()
+        if entry["advisories"]
+    }
+    assert quiet == {"web-app-cryptography": [None], "main-openssl": [True]}
+
+
 def test_an_incomplete_report_is_announced_and_keeps_the_baseline(tmp_path: Path) -> None:
     run_once(tmp_path, notify=True)
     cfg = config(tmp_path)

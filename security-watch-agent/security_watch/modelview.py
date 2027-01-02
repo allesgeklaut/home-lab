@@ -44,10 +44,12 @@ def _row(advisory: dict) -> str:
 
 
 def _rank(advisory: dict, wanted: set[str]) -> tuple:
-    """Cited or exploited, then fixable, serious, described and newest."""
+    """Malware, cited or exploited, then fixable, serious, described and newest."""
     number = re.search(r"CVE-(\d{4})-(\d+)", advisory["id"])
     year, serial = (int(part) for part in number.groups()) if number else (9999, 0)
     return (
+        # A malicious release carries no rating or fix; it must not be cut.
+        not advisory["id"].startswith("MAL-"),
         not advisory_ids(advisory["id"], advisory.get("flaw")) & wanted,
         advisory.get("fix") != "available",
         advisory.get("priority") not in SERIOUS,

@@ -23,6 +23,8 @@ ONLY_IDS = re.compile(
 )
 # A title about a distribution's list rather than about particular flaws.
 CATCH_ALL = re.compile(r"\b(?:advisory|advisories|tracker)\b", re.IGNORECASE)
+# A distribution's security notice: particular flaws that may not be listed yet.
+NOTICE = re.compile(r"\b(?:DSA|DLA|USN)-\d+-\d+\b", re.IGNORECASE)
 # Words that say an item covers more flaws than it names.
 VAGUE = re.compile(
     r"\b(?:batch|family|multiple|several|various|numerous|many|dozens|others|more|further"
@@ -168,6 +170,8 @@ def closure_ids(stored, inventory, facts) -> list[str]:
 
 def _at_least(installed: str, fixed: str) -> bool:
     """Debian package version order; unreadable never counts as fixed."""
+    # Raspberry Pi rebuilds: "+rpt2+deb13u6" would sort above Debian's "+deb13u7".
+    installed = re.sub(r"\+rp[ti]\d+", "", installed)
     if not fixed or fixed.startswith("-") or installed.startswith("-"):
         return False
     try:
@@ -368,6 +372,9 @@ def _restated(item, others, flaws):
     and title never pairs it with the item that took them over. It is redundant
     once the others name every flaw it mentions and every flaw today's lookup
     lists for the instance.
+
+    Only an entry that cites nothing but advisory records qualifies: anything
+    else, such as an incident report, may stand for a separate problem.
     """
 
     def named(*texts):
@@ -375,7 +382,16 @@ def _restated(item, others, flaws):
         found |= {m.upper() for text in texts for m in PYSEC.findall(text or "")}
         return {flaws.get(identifier, identifier) for identifier in found}
 
-    keepers = [o for o in others if advisory_ids(o.get("advisory"), o["title"])]
+    sources = item.get("sources", [])
+    if not sources or not all(advisory_ids(s) or PYSEC.search(s) for s in sources):
+        return None
+    keepers = [
+        o
+        for o in others
+        if advisory_ids(o.get("advisory"), o["title"])
+        # A confirmed problem does not turn into a merely possible one.
+        and (item["status"] != "confirmed" or o["status"] == "confirmed")
+    ]
     covered = set()
     for other in keepers:
         covered |= named(other.get("advisory"), other["title"])
@@ -383,7 +399,7 @@ def _restated(item, others, flaws):
         item["title"],
         item.get("impact"),
         item.get("recommendation"),
-        *item.get("sources", []),
+        *sources,
     )
     if mentioned and mentioned | set(flaws.values()) <= covered:
         return keepers[0]
@@ -429,6 +445,17 @@ def _superseded(item, others, component, lookups):
     return None
 
 
+def _about_the_list(item) -> bool:
+    """Whether the title means the distribution's list, not particular flaws."""
+    title = item["title"]
+    if not CATCH_ALL.search(title):
+        return False
+    if VAGUE.search(title):
+        return True
+    named = f"{item.get('advisory') or ''} {title}"
+    return not (advisory_ids(named) or NOTICE.search(named))
+
+
 def _catch_all(item, component, entry, others):
     """An entry for "whatever the distribution lists", with nothing left to hold.
 
@@ -440,7 +467,7 @@ def _catch_all(item, component, entry, others):
         component.ecosystem != "OS"
         or _is_kernel(component)
         or entry.get("receipt_status") not in CHECKED
-        or not CATCH_ALL.search(item["title"])
+        or not _about_the_list(item)
         # A confirmed or high-rated claim is more than a reminder.
         or item["status"] == "confirmed"
         or item["severity"] not in {"info", "low", "medium"}
@@ -450,7 +477,7 @@ def _catch_all(item, component, entry, others):
         *(
             advisory_ids(other.get("advisory"), other["title"])
             for other in others
-            if not CATCH_ALL.search(other["title"])
+            if not _about_the_list(other)
         )
     )
     rows = entry.get("advisories") or []
@@ -464,7 +491,8 @@ def _catch_all(item, component, entry, others):
         return None
     return (
         "Catch-all entry. What the distribution still lists for it has no fix, is "
-        "not on the exploited list and is not rated high, or has its own item; "
+        "not on the exploited list and is not rated high by the distribution, or "
+        "has its own item; "
         "such flaws are counted by the script. A fix or a higher rating makes "
         "them reportable again."
     )

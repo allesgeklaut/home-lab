@@ -207,10 +207,12 @@ The same "names only ids" rule applies to closing on a distro lookup.
 
 - a catch-all package entry (its title is about "advisories" or a "tracker", it
   is not confirmed or rated high) once every listed flaw on the instance is
-  either quiet (see below) or named by a narrower open item.
-- a package entry that names no advisory in its advisory field or title, once
-  other open items name every flaw its text and sources mention and every flaw
-  today's lookup lists for the instance.
+  either quiet (see below) or named by a narrower open item. A title that names
+  a CVE, GHSA, DSA or USN and does not point at more is not a catch-all.
+- a package entry that names no advisory in its advisory field or title, and
+  cites nothing but advisory records, once other open items name every flaw its
+  text and sources mention and every flaw today's lookup lists for the
+  instance. A confirmed entry needs a confirmed successor.
 
 New findings must name a CVE or GHSA when a lookup covers the instance.
 Without one, later runs could neither match nor close them.
@@ -227,12 +229,17 @@ at most 40 references. All checks still use the full facts.
 ## Flaws without a fix, and updates
 
 The collector reads each advisory's fix and priority for the installed release.
-A flaw with no fix that is not on CISA's list and not rated high or critical is
-"quiet": open items that cite it stay open and it can still be cited, but it
-needs no finding and does not put an instance on the attention list. Debian
-records often have no rating yet, so a serious but new and unfixed flaw there
-is only picked up through the daily news step. Instances of one package in one
-release share one advisory list in `model-facts.json`.
+A distribution package flaw with no fix that is not on CISA's list and not rated
+high or critical by the distribution is "quiet": open items that cite it stay
+open and it can still be cited, but it needs no finding and does not put an
+instance on the attention list. PyPI and npm flaws are never quiet. CVSS scores
+are not read: they often sit far above the project's own rating. Debian records
+often have no rating yet, so a serious but new and unfixed flaw there is only
+picked up through the daily news step. Instances of one package in one release
+share one advisory list in `model-facts.json`.
+
+Raspberry Pi rebuilds are looked up and compared without their `+rptN` suffix,
+which would otherwise sort them past later Debian fixes.
 
 Code alone also writes `package_updates` (listed flaws that have a fix, per
 package and release), notifies each new fix and each item that becomes
