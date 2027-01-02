@@ -14,16 +14,26 @@ import signal
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from pydantic import ValidationError
 
+from .followup import (
+    fix_keys,
+    fix_notices,
+    NOT_RECHECKED,
+    merge_findings,
+    package_updates,
+    urgent_notices,
+)
+from .groups import flaw_id, for_release, is_quiet, notable
 from .identity import ADVISORY_TOKEN, advisory_ids, clean_title, finding_key
 from .inventory import InventoryError, load_inventory
+from .modelview import model_facts
 from .models import MAX_COMPONENTS, Inventory, InventoryComponent, SecurityReport
-from .prune import prune
+from .prune import closure_ids, prune
 from .review import Journal, annotate, verify_references
 from .runner_validate import (
     RESEARCH_FILE,
@@ -60,6 +70,14 @@ class OrchestrateError(RuntimeError):
     """A configuration, runner, validation, or notification failure."""
 
 
+class RunnerDeadline(OrchestrateError):
+    """The review used up its time."""
+
+
+# run.ts exits with this when its deadline passes.
+DEADLINE_EXIT = 4
+
+
 @dataclass(frozen=True)
 class Collected:
     inventory: dict
@@ -86,6 +104,7 @@ class Validated:
     unattributed_searches: int
     degraded: list[str]
     searched_component_ids: list[str]
+    incomplete: bool = False  # time ran out; this is what had been saved
 
 
 def load_config(path: str | Path) -> dict:
@@ -142,6 +161,8 @@ def collect(collector, config: dict) -> Collected:
         inventory.get("collection_errors", [])
     )
     candidates = checks.get("kev_candidates")
+    # The product filter below trims what is shown, not what counts as
+    # exploited: it misses names such as "GNU C Library".
     relevant = getattr(collector, "relevant_kev_candidates", None)
     if isinstance(candidates, list) and relevant is not None:
         checks["kev_candidates_total"] = len(candidates)
@@ -477,8 +498,9 @@ class RunnerSession:
         while True:
             line = self._process.stdout.readline()
             if not line:
-                self._wait()
-                raise OrchestrateError(f"Runner exited before a turn completed: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
+                code = self._wait()
+                kind = RunnerDeadline if code == DEADLINE_EXIT else OrchestrateError
+                raise kind(f"Runner exited before a turn completed: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
             try:
                 summary = json.loads(line)
             except ValueError:
@@ -488,8 +510,11 @@ class RunnerSession:
             if self.journal is None:
                 self.journal = Journal(self._run_dir, self.archive, self._started + self._deadline)
             result = self.journal.call(summary["method"], summary.get("input"))
-            self._process.stdin.write(json.dumps({"result": result}) + "\n")
-            self._process.stdin.flush()
+            try:
+                self._process.stdin.write(json.dumps({"result": result}) + "\n")
+                self._process.stdin.flush()
+            except OSError:
+                pass  # The runner has gone; the next read says why.
         if not isinstance(summary, dict) or summary.get("ok") is not True:
             detail = summary.get("error") if isinstance(summary, dict) else "invalid turn line"
             raise OrchestrateError(f"Runner turn failed: {_clean(str(detail), 300)}")
@@ -516,7 +541,7 @@ class RunnerSession:
             )
         except subprocess.TimeoutExpired:
             self._process.kill()
-            raise OrchestrateError("Runner overran its deadline") from None
+            raise RunnerDeadline("Runner overran its deadline") from None
 
     def close(self) -> None:
         """End the session cleanly; idempotent. Raises on a failed process."""
@@ -531,7 +556,8 @@ class RunnerSession:
         code = self._wait()
         self._log.close()
         if code != 0:
-            raise OrchestrateError(f"Runner exited {code}: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
+            kind = RunnerDeadline if code == DEADLINE_EXIT else OrchestrateError
+            raise kind(f"Runner exited {code}: {_tail(self._run_dir / 'runner.log')}".rstrip(": "))
 
 
 def run_runner(
@@ -837,8 +863,7 @@ def _receipt_facts(
                     url = _clean(detail.get("url"), 2000) or (
                         "https://osv.dev/vulnerability/" + identifier
                     )
-                    advisories.append(
-                        {
+                    listed = {
                             "id": identifier,
                             "url": url,
                             "summary": _clean(detail.get("summary"), 400),
@@ -849,6 +874,15 @@ def _receipt_facts(
                             "fixed_version": _clean(detail.get("fixed_version"), 120)
                             or "not stated",
                         }
+                    listed["flaw"] = flaw_id(identifier, detail)
+                    advisories.append(
+                        for_release(
+                            listed,
+                            detail,
+                            _clean(row.get("ecosystem"), 40),
+                            _clean(row.get("queried"), 120) or name,
+                            version,
+                        )
                     )
         component_id = mapped.instance_keys.get((origin, name, version))
         if component_id is None:
@@ -870,6 +904,8 @@ def _receipt_facts(
             "status": status,
             "advisories": advisories,
             "error": error,
+            "package": _clean(row.get("queried"), 120) or name,
+            "release": _clean(row.get("ecosystem"), 40),
         }
     return joined, unjoined
 
@@ -1018,6 +1054,9 @@ def _build_facts(
             raw_by_id[_slug(str(raw["id"]).replace(":", "-"))] = raw
     components: dict[str, dict] = {}
     attention: set[str] = set(standing_ids)
+    exploited = _exploited_cves(collected)
+    # Without the exploited list, no flaw can be set aside as unexploited.
+    kev_read = not collected.checks.get("kev_unavailable")
     for component in mapped.inventory.components:
         entry = {
             "advisories": [],
@@ -1047,10 +1086,29 @@ def _build_facts(
                 )
             else:
                 entry["receipt_status"] = receipt["status"]
-                entry["advisories"] = receipt["advisories"]
+                entry["advisories"] = []
+                for row in receipt["advisories"]:
+                    if advisory_ids(row["id"], row.get("flaw")) & exploited:
+                        row = dict(row, exploited=True)
+                    elif (
+                        kev_read
+                        # Distribution backlog only: a PyPI or npm record without
+                        # a fix or rating can be malware.
+                        and component.ecosystem == "OS"
+                        and is_quiet(row, exploited)
+                    ):
+                        row = dict(row, quiet=True)
+                    entry["advisories"].append(row)
                 entry["receipt_error"] = receipt["error"]
+                # Clean instances keep these too: closing an item needs them.
+                if receipt.get("package"):
+                    entry["package"] = receipt["package"]
+                    entry["release"] = receipt["release"]
+                    entry["version"] = component.version
         components[component.id] = entry
-        if entry["receipt_status"] in ("affected", "error"):
+        if entry["receipt_status"] == "error" or (
+            entry["receipt_status"] == "affected" and notable(entry)
+        ):
             attention.add(component.id)
         if entry["kev"] or component.id in due:
             attention.add(component.id)
@@ -1424,6 +1482,17 @@ class Urgency:
         return reported or "unknown"
 
 
+def _exploited_cves(collected: Collected) -> set[str]:
+    """Every CVE on CISA's list, not only those matched to a product name."""
+    checks = collected.checks
+    found = [
+        item.get("cveID")
+        for item in checks.get("kev_candidates", [])
+        if isinstance(item, dict)
+    ] + list(checks.get("kev_ids", []))
+    return {_clean(value, 40).upper() for value in found if value}
+
+
 def _urgency(collected: Collected) -> Urgency:
     """Waiting updates per host package, and CVEs on CISA's exploited list.
 
@@ -1451,14 +1520,7 @@ def _urgency(collected: Collected) -> Urgency:
             # The running kernel is the first host's, under its own id.
             if position == 0 and name.startswith("linux-image"):
                 installable.add("linux-kernel")
-    return Urgency(
-        frozenset(installable),
-        frozenset(
-            _clean(item.get("cveID"), 40).upper()
-            for item in collected.checks.get("kev_candidates", [])
-            if isinstance(item, dict) and item.get("cveID")
-        ),
-    )
+    return Urgency(frozenset(installable), frozenset(_exploited_cves(collected)))
 
 
 def _dashboard_priority(
@@ -1635,12 +1697,14 @@ def _notification_body(
     unchanged_issue_count: int,
     latest_path: Path,
     resolved: list[dict] | None = None,
+    followups: list[str] | None = None,
 ) -> str:
     resolved = list(resolved or [])
     lines = [
         f"{len(alerts)} new/changed findings; {len(resolved)} resolved. "
         f"Full report: {latest_path}"
     ]
+    lines += [_clean(line, 160) for line in followups or []]
     ordered = sorted(
         alerts,
         key=lambda finding: (
@@ -1930,6 +1994,26 @@ def _standing_summary(archive: dict, open_count: int, unresolved: int) -> str:
     return "\n".join(parts)
 
 
+def _markdown_updates(updates: list[dict]) -> list[str]:
+    if not updates:
+        return []
+    lines = [f"## Updates that fix listed flaws ({len(updates)})", ""]
+    for update in updates:
+        if update["release"] in ("PyPI", "npm"):
+            state = "inside a container; needs a newer image"
+        elif update["update_waiting"]:
+            state = "an update is waiting"
+        else:
+            state = "not in the host's package list yet"
+        lines.append(
+            f"- {_md(update['package'], 80)} {_md(update['version'], 60)} "
+            f"({_md(update['release'], 30)}): {update['flaws']} flaw(s), fixed in "
+            f"{_md(', '.join(update['fixed_versions']), 120)}; on "
+            f"{_md(', '.join(update['instances']), 300)}; {state}."
+        )
+    return [*lines, ""]
+
+
 def _markdown(archive: dict) -> str:
     findings = archive["findings"]
     ordered = sorted(
@@ -1951,6 +2035,7 @@ def _markdown(archive: dict) -> str:
         "",
         "Advisory synthesis, not a full vulnerability scan or an all-clear certificate.",
         "",
+        *_markdown_updates(archive.get("package_updates", [])),
         f"## Findings ({len(findings)})",
     ]
     if not ordered:
@@ -1960,7 +2045,7 @@ def _markdown(archive: dict) -> str:
         lines += [
             "",
             f"### {finding['priority'].upper()} / {finding['status']}: "
-            f"{_md(finding['component'], 80)} — {_md(finding['title'], 200)}",
+            f"{_md(finding['component'], 400)} — {_md(finding['title'], 200)}",
             "",
             "Advisory: " + _md(finding["advisory"], 150),
             "",
@@ -1968,9 +2053,10 @@ def _markdown(archive: dict) -> str:
             + "; affected: " + _md(finding["affected_versions"], 200)
             + "; fixed: " + _md(finding["fixed_version"], 120),
             "",
-            "Reason: " + _md(finding["reason"], 1000),
+            # A merged entry carries the text of each component.
+            "Reason: " + _md(finding["reason"], 3000 if "components" in finding else 1000),
             "",
-            "Action: " + _md(finding["action"], 1000),
+            "Action: " + _md(finding["action"], 3000 if "components" in finding else 1000),
             "",
             "Exploited: " + _md(finding["exploited"], 20)
             + "; confidence: " + _md(finding["confidence"], 20),
@@ -2113,6 +2199,22 @@ def _stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
 
 
+def _salvage(staging, run_dir, events, inventory, facts, validator, cause):
+    """A partial report from what the review had saved when time ran out."""
+    try:
+        # The runner is killed at its deadline and may leave half an event.
+        data = events.read_bytes()
+        if data and not data.endswith(b"\n"):
+            events.write_bytes(data[: data.rfind(b"\n") + 1])
+        journal = Journal(staging, events.parent, time.time())
+        journal.close_partial()
+        _copy_runner_artifacts(run_dir, staging)
+        validated = validator(run_dir / RESEARCH_FILE, inventory, events, facts=facts)
+    except Exception as error:  # noqa: BLE001 - the time limit stays the failure
+        raise OrchestrateError(f"{cause}; no partial report: {error}") from error
+    return journal, replace(validated, incomplete=True)
+
+
 def review_run(config, staging, run_dir, facts, standing, runner, validator):
     """Run the same evidence checks in isolated evaluation and production."""
     inventory = run_dir / "inventory.json"
@@ -2124,7 +2226,14 @@ def review_run(config, staging, run_dir, facts, standing, runner, validator):
     annotate(staged_facts, staged_standing)
     _atomic_json(staging / "facts.json", staged_facts)
     _atomic_json(staging / "standing.json", staged_standing)
+    # The model reads a capped copy; the checks keep the full facts.
+    view = model_facts(staged_facts, staged_standing)
+    _atomic_json(staging / "model-facts.json", view)
+    _atomic_json(run_dir / "model-facts.json", view)
     shutil.copyfile(inventory, staging / "inventory.json")
+    validated = session = None
+    attempt = 0
+    started = time.time()
     try:
         session = runner(
             config,
@@ -2132,7 +2241,7 @@ def review_run(config, staging, run_dir, facts, standing, runner, validator):
             staging,
             events_log=events,
             standing_path=staging / "standing.json",
-            facts_path=staging / "facts.json",
+            facts_path=staging / "model-facts.json",
         )
         try:
             summary = session.summary
@@ -2156,6 +2265,15 @@ def review_run(config, staging, run_dir, facts, standing, runner, validator):
                     summary = session.repair(message)
         finally:
             session.close()
+    except RunnerDeadline as error:
+        # A review that passed and then overran on the way out still counts.
+        if validated is None:
+            journal, validated = _salvage(
+                staging, run_dir, events, inventory, facts, validator, error
+            )
+            session, summary = journal, getattr(session, "summary", None) or {
+                "elapsed_ms": int((time.time() - started) * 1000)
+            }
     finally:
         _copy_runner_artifacts(run_dir, staging)
     resolutions = (
@@ -2221,6 +2339,9 @@ def run(
         _restore_signatures(state, stored_standing)
         # Settle what inventory and lookups already answer before the review,
         # so the agent only sees open questions.
+        fetch_records = getattr(collector, "closure_records", None)
+        wanted = closure_ids(stored_standing, mapped.inventory, facts)
+        records = fetch_records(wanted) if fetch_records and wanted else {}
         stored_standing, pruned = prune(
             stored_standing,
             mapped.inventory,
@@ -2228,6 +2349,7 @@ def run(
             _host_aliases(collected.inventory),
             _hosts_complete(collected, mapped),
             datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            records,
         )
         signatures = _review_signatures(mapped.inventory, facts)
         scoped, skipped = _review_scope(mapped.inventory, facts, stored_standing, signatures)
@@ -2265,6 +2387,11 @@ def run(
             shutil.rmtree(staging, ignore_errors=True)
         checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         limitations = list(mapped.limitations)
+        if validated.incomplete:
+            limitations.append(
+                "The review ran out of time, so this report is incomplete. "
+                "Open items it did not reach are unchanged."
+            )
         if not facts_notes["baseline"]:
             limitations.append(
                 "No committed inventory baseline (first run of a design "
@@ -2289,6 +2416,18 @@ def run(
                 "research but deferred by the per-run recency cap; they "
                 "return on the rotation as the cap recycles over the "
                 "following runs."
+            )
+        quiet = {
+            row.get("flaw", row["id"])
+            for entry in facts["components"].values()
+            for row in entry.get("advisories") or []
+            if row.get("quiet")
+        }
+        if quiet:
+            limitations.append(
+                f"{len(quiet)} listed distribution flaws have no fix yet, are not on the "
+                "exploited list and are not rated high by the distribution (severity "
+                "scores are not read); they are not reported as findings."
             )
         if facts_notes["unjoined_receipts"]:
             # By construction every receipt row joins an instance; a
@@ -2374,13 +2513,23 @@ def run(
         ] + resolved
         carried = set(stored_standing).intersection(standing_next) - set(matches.values())
         for finding in validated.report.findings:
-            standing_next[_finding_key(finding)]["review_signature"] = signatures.get(finding.component_id)
+            # A cut-off review may have got through only part of an instance,
+            # so it stays due. None, not absent: absent would be restored.
+            standing_next[_finding_key(finding)]["review_signature"] = (
+                None if validated.incomplete else signatures.get(finding.component_id)
+            )
         unchanged = [
             stored_standing[key]
             for key in sorted(carried)
             if stored_standing[key]["component_id"] in skipped
         ]
-        unresolved = len(carried) - len(unchanged)
+        # Open, reviewed or due today, but not reported: still shown.
+        unconfirmed = [
+            stored_standing[key]
+            for key in sorted(carried - reported)
+            if stored_standing[key]["component_id"] not in skipped
+        ]
+        unresolved = len(unconfirmed)
         if unresolved:
             limitations.append(
                 f"{unresolved} prior findings remain open without a verified disposition."
@@ -2440,6 +2589,8 @@ def run(
             archive["summary"] = _standing_summary(archive, len(standing_next), unresolved)
             if unresolved and archive["assessment"] == "no_actionable_findings" and not unchanged:
                 archive["assessment"] = "inconclusive"
+        if validated.incomplete:
+            archive["summary"] = "Incomplete, the review ran out of time. " + archive["summary"]
         if unchanged:
             if archive["assessment"] == "no_actionable_findings":
                 archive["assessment"] = "actionable_findings"
@@ -2448,6 +2599,43 @@ def run(
                 prior["last_checked"] = item["last_checked"]
                 prior["reason"] = f"Carried forward from {item['last_checked']}. " + prior["reason"]
                 archive["findings"].append(prior)
+        for item in unconfirmed:
+            prior = _archive_standing(item, _urgency(collected))
+            prior["last_checked"] = item["last_checked"]
+            prior["title"] += NOT_RECHECKED
+            prior["reason"] = (
+                f"Still open, but the last review did not confirm it; last confirmed "
+                f"{item['last_checked']}. " + prior["reason"]
+            )
+            archive["findings"].append(prior)
+        archive["findings"] = merge_findings(archive["findings"])
+        urgency = _urgency(collected)
+        updates = package_updates(facts, urgency.installable)
+        archive["package_updates"] = updates
+        fixes_path = state / "fixes_notified.json"
+        act_now_path = state / "act_now_notified.json"
+        stored_fixes = _load_issue_keys(fixes_path)
+        current_fixes = fix_keys(facts, stored_fixes)
+        new_fixes = current_fixes - stored_fixes
+        act_now = {
+            key: item
+            for key, item in standing_next.items()
+            if _archive_standing(item, urgency)["priority"] == "act_now"
+        }
+        told = _load_issue_keys(act_now_path)
+        told = {standing_key_map.get(key, key) for key in told}
+        # A finding cited differently today is still the item already told.
+        for index, finding in enumerate(validated.report.findings):
+            if told & {matches.get(index), *absorbed.get(index, [])}:
+                told.add(_finding_key(finding))
+        already = told | {_finding_key(finding) for finding in alerts}
+        newly_urgent = [act_now[key] for key in sorted(set(act_now) - already)]
+        notices = urgent_notices(newly_urgent) + fix_notices(updates, new_fixes)
+        if validated.incomplete:
+            notices.insert(0, "The review ran out of time: this report is incomplete.")
+        notification["new_fixes"] = len(new_fixes)
+        notification["newly_urgent"] = len(newly_urgent)
+        notification["urgent"] = notification["urgent"] or bool(newly_urgent)
         reports = state / "reports"
         reports.mkdir(mode=0o700, parents=True, exist_ok=True)
         _atomic_json(reports / (stamp + ".json"), archive)
@@ -2457,7 +2645,7 @@ def run(
         _atomic_text(state / "latest.md", rendered)
 
         if send_notifications:
-            if alerts or new_branches or new_issue_labels or resolved:
+            if alerts or new_branches or new_issue_labels or resolved or notices:
                 # PORT NOTE: resolutions share the one ntfy delivery instead of
                 # sending a second notification; state commits after success.
                 body = _notification_body(
@@ -2468,9 +2656,10 @@ def run(
                     unchanged_issues,
                     state / "latest.md",
                     resolved,
+                    notices,
                 )
                 try:
-                    notifier(config, body, _urgent(alerts, _urgency(collected)))
+                    notifier(config, body, notification["urgent"])
                 except Exception as error:  # noqa: BLE001 - delivery boundary
                     raise OrchestrateError(
                         f"Notification failed ({type(error).__name__})"
@@ -2485,6 +2674,9 @@ def run(
                 if key in stored_notified:
                     delivered_notified[key] = stored_notified[key]
             _atomic_json(notified_path, delivered_notified)
+            _atomic_json(fixes_path, sorted(current_fixes))
+            # Kept while the item is open: missing data can lower it for a day.
+            _atomic_json(act_now_path, sorted(set(act_now) | (told & set(standing_next))))
             _atomic_json(
                 delivered_path,
                 [
@@ -2497,18 +2689,20 @@ def run(
                 coverage_path, sorted(issue_by_key)[:COVERAGE_ISSUE_LIMIT]
             )
             _atomic_json(standing_path, standing_next)
-            _atomic_json(
-                snapshot_path,
-                {
-                    "epoch": CURRENT_EPOCH,
-                    "inventory": mapped.inventory.model_dump(mode="json"),
-                },
-            )
+            # After a cut-off review, today's changes are still changes tomorrow.
+            if not validated.incomplete:
+                _atomic_json(
+                    snapshot_path,
+                    {
+                        "epoch": CURRENT_EPOCH,
+                        "inventory": mapped.inventory.model_dump(mode="json"),
+                    },
+                )
             verification_next = dict(verification)
             # Evidence over self-report: only components with a successful,
             # attributed search advance the rotation - checked_component_ids
             # alone is the agent's claim about its own workflow.
-            searched = set(validated.searched_component_ids)
+            searched = set() if validated.incomplete else set(validated.searched_component_ids)
             for component_id in (
                 set(validated.report.checked_component_ids) & searched
             ):
@@ -2539,7 +2733,10 @@ def run(
             collected.checks.get("errors")
             or collected.inventory.get("collection_errors")
             or collected.dependabot_gap
+            or validated.incomplete
         )
+        if validated.incomplete:
+            print("The review ran out of time; the report holds what it had saved.")
         print(f"Report: {reports / (stamp + '.md')}")
         print(
             f"Findings: {len(archive['findings'])}; carried: {len(unchanged)}; "
@@ -2590,7 +2787,7 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config(args.config)
         collector = load_collector()
         signal.signal(signal.SIGALRM, _alarm)
-        signal.alarm(_positive_int(config, "deadline_seconds") + 300)
+        signal.alarm(_positive_int(config, "deadline_seconds") + 900)
         try:
             return run(config, args.notify, collector=collector)
         finally:

@@ -1,15 +1,13 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "jsx": "preserve",
-    "jsxImportSource": "solid-js",
-    "lib": ["ES2023", "DOM", "DOM.Iterable"]
+    "module": "Preserve",
+    "lib": ["ES2023"],
+    "types": [],
+    "paths": {
+      "@opencode/plugin": ["./node_modules/@opencode/plugin/gui-experimental/types/plugin.d.ts"],
+      "@opencode/ui": ["./node_modules/@opencode/plugin/gui-experimental/types/ui.d.ts"]
+    }
   },
-  "include": [
-    "src/index.ts",
-    "src/gui.tsx",
-    "src/gui/**/*.ts",
-    "src/gui/**/*.tsx",
-    "src/shared/**/*.ts"
-  ]
+  "files": ["./node_modules/@opencode/plugin/gui-experimental/opencode.d.ts", "./src/gui/init.cts"]
 }

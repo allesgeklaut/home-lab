@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .evidence import normalize_url
+from .groups import notable
 from .identity import advisory_ids, clean_title, finding_key
 from .inventory import load_inventory
 from .models import Finding, ReportOverview
@@ -32,19 +33,27 @@ def reference(prefix, *parts):
 def verify_references(state, search_ledger, facts):
     """Rebuild both reference namespaces before merging identical source URLs."""
     searches = {reference("S", item.url): item.url for item in search_ledger.evidence}
-    receipts = {
-        reference("R", cid, row["id"], row["url"]): cid
+    rows = [
+        (cid, row["id"], row["url"])
         for cid, entry in (facts or {}).get("components", {}).items()
         if entry.get("receipt_status") != "error"
         for row in entry.get("advisories") or []
         if normalize_url(row["url"])
+    ]
+    # A reference holds for every instance that lists the same advisory.
+    listing: dict[tuple, set] = {}
+    for cid, advisory, url in rows:
+        listing.setdefault((advisory, url), set()).add(cid)
+    receipts = {
+        reference("R", cid, advisory, url): listing[(advisory, url)]
+        for cid, advisory, url in rows
     }
     errors = []
     for key, finding in state["findings"].items():
         for ref in finding["evidence_refs"]:
             if ref in searches and searches[ref] == state["searches"].get(ref):
                 continue
-            if receipts.get(ref) == finding["component_id"]:
+            if finding["component_id"] in receipts.get(ref, ()):
                 continue
             errors.append(f"{key} has unverified reference {ref}")
     if errors:
@@ -86,7 +95,7 @@ class Review(BaseModel):
         ):
             return "No verified version change since the prior finding"
         if not self.reason.strip() or not self.evidence_refs:
-            return "Closing an item requires a reason and search or fetch references"
+            return "Closing an item requires a reason and search references"
         return None
 
 
@@ -122,7 +131,7 @@ def schemas():
         {
             "name": "record_review",
             "input": Review.model_json_schema(),
-            "description": "Record checked_component_ids for instances actually checked, including standing reviews. Disclosures and findings alone do not advance verification. For still_affected also submit a finding. Only fixed (installed update) or not_affected (advisory does not apply) can close an item. Both require verified_version, reason and search or fetch refs. Unreviewed items stay open.",
+            "description": "Record checked_component_ids for instances actually checked, including standing reviews. Disclosures and findings alone do not advance verification. For still_affected also submit a finding. Only fixed (installed update) or not_affected (advisory does not apply) can close an item. Both require verified_version, reason and search refs. Unreviewed items stay open.",
         },
         {
             "name": "review_status",
@@ -147,6 +156,7 @@ def schemas():
 
 
 DOCKER_PACKAGES = {"docker-ce", "containerd.io"}
+LOOKUP_LIMIT = 40  # references returned by one review_status lookup
 
 
 def _meets_target(component, target):
@@ -300,13 +310,16 @@ class Journal:
         self.standing = {s["standing_id"]: s for s in standing}
         self.required = set()
         self.receipts = {}
+        self.open_receipts = False  # any advisory that is not quiet
         self.receipt_errors = set()
         self.receipt_status = {}
         for cid, entry in facts["components"].items():
             self.receipt_status[cid] = entry.get("receipt_status")
             if entry.get("receipt_status") == "error":
                 self.receipt_errors.add(cid)
-            if entry.get("receipt_status") in ("affected", "error"):
+            if entry.get("receipt_status") == "error" or (
+                entry.get("receipt_status") == "affected" and notable(entry)
+            ):
                 self.required.add(cid)
             for item in entry.get("advisories") or []:
                 self.receipts[item["ref"]] = (
@@ -314,6 +327,8 @@ class Journal:
                     item["id"],
                     normalize_url(item["url"]),
                 )
+                if not item.get("quiet"):
+                    self.open_receipts = True
         self.state = (
             json.loads(self.path.read_text())
             if self.path.exists()
@@ -353,7 +368,10 @@ class Journal:
                 raise TypeError("Invalid reference")
             if ref in self.receipts:
                 cid, advisory, url = self.receipts[ref]
-                if cid != data.get("component_id"):
+                if cid != data.get("component_id") and (
+                    (data.get("component_id"), advisory, url)
+                    not in set(self.receipts.values())
+                ):
                     raise ValueError(f"{ref} belongs to another instance")
                 # Grouped distribution updates often name the lead CVE in
                 # the title and enumerate the other fixes in the impact.
@@ -426,6 +444,10 @@ class Journal:
             self.inventory, self.inventory.get_component(finding.component_id)
         )
         checked = package.id if package else finding.component_id
+        # A malicious release often has no CVE or GHSA: its MAL- id will do.
+        named = re.findall(r"MAL-\d{4}-\d+", f"{finding.advisory} {finding.title}")
+        if set(named) & {a for cid, a, _ in self.receipts.values() if cid == checked}:
+            return
         status = self.receipt_status.get(checked)
         listed = sorted(
             advisory_ids(*(a for cid, a, _ in self.receipts.values() if cid == checked))
@@ -461,7 +483,7 @@ class Journal:
                     raise ValueError(error)
                 unknown = set(review.evidence_refs) - self.state["searches"].keys()
                 if unknown:
-                    raise ValueError(f"Unknown search or fetch references {sorted(unknown)}. Look up sources with review_status.")
+                    raise ValueError(f"Unknown search references {sorted(unknown)}. Look up sources with review_status.")
             self.state["decisions"][review.standing_id] = review.model_dump()
         self.state["checked"] = sorted(
             set(self.state["checked"]) | set(review.checked_component_ids)
@@ -490,6 +512,33 @@ class Journal:
                 missing.append(sid)
         return missing
 
+    def close_partial(self) -> None:
+        """Finish a review that ran out of time from what it saved.
+
+        Nothing is decided on the model's behalf: what it did not reach stays
+        open and is named as not reviewed.
+        """
+        s = self.state
+        # Without its finding, "still affected" is not yet a decision.
+        for sid in self.missing_standing():
+            del s["decisions"][sid]
+        covered = {f["component_id"] for f in s["findings"].values()}
+        # Validation wants each finding's instance listed as checked. A cut-off
+        # run advances no weekly check, so this claims nothing for later.
+        s["checked"] = sorted(set(s["checked"]) | (covered - self.required))
+        for cid in sorted(self.required - covered - s["disclosures"].keys()):
+            s["disclosures"][cid] = "Not reviewed: the run ran out of time."
+        s["overview"] = ReportOverview(
+            assessment="actionable_findings" if covered else "inconclusive",
+            summary="The review ran out of time. This report holds what it saved.",
+            limitations=[
+                "The review ran out of time before it finished.",
+                *(f"{cid}: {text}"[:500] for cid, text in s["disclosures"].items()),
+            ],
+            research_notes="Stopped at the time limit.",
+        ).model_dump(mode="json")
+        self.save()
+
     def call(self, method, data):
         if method == "schemas":
             self.save()
@@ -500,14 +549,6 @@ class Journal:
             news = {"digest": data["digest"], "sources": s["searches"]}
             atomic_json(self.path.with_name("news.json"), news)
             return news
-        if method == "fetch_index":
-            url = normalize_url(data.get("url"))
-            if not url:
-                return {}
-            ref = reference("S", url)
-            s["searches"][ref] = url
-            self.save()
-            return {ref: url}
         if method == "search_index":
             results = _results(_text_content(data["content"]))
             refs = {reference("S", r.url): r.url for r in results}
@@ -549,11 +590,16 @@ class Journal:
                             for ref, (cid, advisory, _) in self.receipts.items()
                         },
                     }
-                    reply["sources"] = {
-                        ref: value
+                    found = [
+                        (ref, value)
                         for ref, value in choices.items()
                         if term.casefold() in value.casefold()
-                    }
+                    ]
+                    reply["sources"] = dict(found[:LOOKUP_LIMIT])
+                    if len(found) > LOOKUP_LIMIT:
+                        reply["more_sources"] = (
+                            f"{len(found) - LOOKUP_LIMIT} more; use a narrower filter"
+                        )
                 else:
                     raise ValueError(
                         "Use at least two characters to look up references"
@@ -575,7 +621,7 @@ class Journal:
                 overview = ReportOverview.model_validate(data)
                 if not s["searches"] and overview.assessment != "inconclusive":
                     raise ValueError("A successful web search is required")
-                if self.receipts and overview.assessment == "no_actionable_findings":
+                if self.open_receipts and overview.assessment == "no_actionable_findings":
                     raise ValueError("Affected receipts preclude an all-clear")
                 if (overview.assessment == "actionable_findings") != bool(covered):
                     raise ValueError("Assessment inconsistent with findings")
@@ -667,12 +713,7 @@ class Journal:
                     and (not ids or ids <= advisory_ids(item.url, item.title))
                     for owner, item in searches
                 )
-                fetched = any(
-                    (cid, url) in reconstruction.fetched_advisories
-                    and ids <= reconstruction.fetched_advisories[cid, url]
-                    for url in urls
-                )
-                if not searched and not fetched:
+                if not searched:
                     continue
             key = finding_key(cid, prior["title"], prior.get("advisory"))
             resolved[key] = decision["reason"]

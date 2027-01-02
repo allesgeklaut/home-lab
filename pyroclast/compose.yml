@@ -10,7 +10,7 @@
 services:
   pyroclast-nano:
     build:
-      context: ./build # upstream's Dockerfile plus a patch for more parked chats
+      context: ./build # upstream's Dockerfile plus two patches (see there)
       additional_contexts:
         # 0.7.4. A commit, so that an update is a change to this file.
         source: https://github.com/AlienTekOrigin/Pyroclast.git#cdb2e01b47edb5f8f413a1ab6fe2eaa1f91cfabc

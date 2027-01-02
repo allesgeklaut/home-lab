@@ -352,6 +352,30 @@ class ReceiptRowTests(unittest.TestCase):
         self.assertEqual(joined["name"], "libssl3t64")
         self.assertEqual(joined["queried"], "openssl")
 
+    def test_raspberry_pi_rebuilds_are_queried_as_the_debian_version(self):
+        data = inventory()
+        data["host"] = {
+            "alias": "pi", "distribution": "debian", "release": "13",
+            "packages": [
+                {"name": "libc6:arm64", "version": "2.41-12+rpt2+deb13u6", "source": "glibc"},
+            ],
+        }
+        requests = []
+
+        def fake(url, payload=None, retry=False):
+            if url == watch.OSV:
+                requests.append(payload)
+                return {"results": [{"vulns": []}] * len(payload["queries"])}
+            return {"vulnerabilities": [], "catalogVersion": "test"}
+
+        with patch.object(watch, "request_json", side_effect=fake):
+            checks = watch.advisory_checks(data)
+        self.assertEqual(requests[0]["queries"][0]["version"], "2.41-12+deb13u6")
+        # The receipt keeps the installed version for the join.
+        self.assertEqual(
+            checks["receipts"]["queries"][0]["version"], "2.41-12+rpt2+deb13u6"
+        )
+
     def test_unknown_distro_hosts_fall_back_to_error(self):
         data = inventory()
         data["host"] = {
@@ -383,7 +407,7 @@ class ReceiptRowTests(unittest.TestCase):
 
         fetched = []
 
-        def detail(identifier):
+        def detail(identifier, deadline=None):
             fetched.append(identifier)
             return {"url": "https://osv.dev/vulnerability/" + identifier, "fetched": True}
 
@@ -393,8 +417,53 @@ class ReceiptRowTests(unittest.TestCase):
             checks = watch.advisory_checks(data)
         # Round-robin: the single advisory of the second component must not
         # be starved by the three advisories of the first.
-        self.assertEqual(fetched, ["GHSA-aaaa-0000", "GHSA-bbbb-0001"])
+        self.assertEqual(sorted(fetched), ["GHSA-aaaa-0000", "GHSA-bbbb-0001"])
         self.assertEqual(len(checks["receipts"]["advisory_details"]), 4)
+
+
+class ReleaseFixTests(unittest.TestCase):
+    def test_every_branch_of_one_package_keeps_its_fix(self):
+        def branch(start, fixed):
+            return {"package": {"ecosystem": "PyPI", "name": "mcp"},
+                    "ranges": [{"events": [{"introduced": start}, {"fixed": fixed}]}]}
+
+        releases = watch._releases({"affected": [branch("1.8.0", "1.30.0"), branch("2.0.0", "2.2.0")]})
+        self.assertEqual(releases["PyPI|mcp"]["fixes"], ["1.30.0", "2.2.0"])
+
+    def test_kernel_ranges_are_read_whole_or_not_at_all(self):
+        def record(*events):
+            return {"affected": [{"package": {"ecosystem": "Linux", "name": "Kernel"},
+                                  "ranges": [{"type": "ECOSYSTEM", "events": list(events)}]}]}
+
+        self.assertEqual(
+            watch._kernel_ranges(record({"introduced": "6.13.0"}, {"fixed": "6.18.65"})),
+            [["6.13.0", "6.18.65"]],
+        )
+        self.assertEqual(
+            watch._kernel_ranges(record({"introduced": "6.13.0"}, {"last_affected": "6.18.1"})), []
+        )
+
+    def test_fix_and_priority_are_read_per_release(self):
+        def affected(ecosystem, name, fixed=None, urgency=None):
+            events = [{"introduced": "0"}] + ([{"fixed": fixed}] if fixed else [])
+            entry = {"package": {"ecosystem": ecosystem, "name": name}, "ranges": [{"events": events}]}
+            if urgency:
+                entry["ecosystem_specific"] = {"urgency": urgency}
+            return entry
+
+        record = {"affected": [
+            affected("Debian:12", "openssh", "1:9.2p1-2+deb12u9"),
+            affected("Debian:13", "openssh", urgency="unimportant"),
+            affected("Ubuntu:Pro:24.04:LTS", "openssh", "1:9.6p1-pro"),
+            affected("Ubuntu:24.04:LTS", "openssh"),
+            affected("PyPI", "Foo_Bar", "2.0"),
+        ], "severity": [{"type": "Ubuntu", "score": "medium"}]}
+        with patch.object(watch, "request_json", return_value=record):
+            releases = watch._advisory_detail("X")["releases"]
+        self.assertEqual(releases["Debian:13|openssh"], {"fixed": "", "fixes": [], "priority": "unimportant"})
+        self.assertEqual(releases["Debian:12|openssh"]["fixed"], "1:9.2p1-2+deb12u9")
+        self.assertEqual(releases["Ubuntu:24.04|openssh"], {"fixed": "", "fixes": [], "priority": "medium"})
+        self.assertEqual(releases["PyPI|foo-bar"]["fixed"], "2.0")
 
 
 class DependabotBranchTests(unittest.TestCase):

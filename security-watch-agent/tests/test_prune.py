@@ -7,7 +7,7 @@ import pytest
 
 from security_watch import orchestrate
 from security_watch.models import Inventory
-from security_watch.prune import prune
+from security_watch.prune import _at_least, closure_ids, prune
 
 from .helpers import report_payload
 from .test_orchestrate import CLEAN_INVENTORY, _standing_item, run_once
@@ -78,7 +78,9 @@ def test_uninstalled_host_packages(complete, expected):
     [
         (["DEBIAN-CVE-2026-2000"], "DEBIAN-CVE-2026-1000", ["https://a.test/"], [0]),
         ([], "CVE-2026-1000", [OSV + "DEBIAN-CVE-2026-1000"], [0]),
-        ([], "not stated", [OSV + "DEBIAN-CVE-2026-1000"], [0]),
+        # A "many advisories" item is not settled by the one record it links.
+        ([], "not stated", [OSV + "DEBIAN-CVE-2026-1000"], []),
+        ([], "CVE-2026-1000 (+ 22 Dec kernel batch)", [OSV + "DEBIAN-CVE-2026-1000"], []),
         (["DEBIAN-CVE-2026-1000"], "DEBIAN-CVE-2026-1000", ["https://a.test/"], []),
         # Partly fixed, never a distro record, unclear notice, no usable lookup.
         (["DEBIAN-CVE-2026-1000"], "DEBIAN-CVE-2026-1000 / DEBIAN-CVE-2026-3000", ["x"], []),
@@ -200,3 +202,245 @@ def test_run_reports_and_commits_pruned_items(tmp_path: Path) -> None:
     archive = json.loads((state_dir / "latest.json").read_text())
     assert "no longer installed" in archive["resolved_findings"][0]["resolution"]
     assert json.loads((state_dir / "standing.json").read_text()) == {}
+
+
+KERNEL = [["2.6.15", "6.12.119"], ["6.13.0", "6.18.65"], ["6.19.0", "7.3.6"]]
+
+
+@pytest.mark.parametrize(
+    "version, ranges, expected",
+    [
+        ("1:6.18.65-1+rpt1", KERNEL, [0]),
+        ("7.3.9-76070309-generic", KERNEL, [0]),
+        ("1:6.18.64-1+rpt1", KERNEL, []),
+        ("7.3.5-1", KERNEL, []),
+        ("26.11.10", KERNEL, []),  # A board vendor's own numbering.
+        ("26.11.10-1", KERNEL, []),
+        ("6.18.65-1", [["6.13.0", ""]], []),  # No fix for the branch yet.
+        ("6.18.65-1", [], []),
+    ],
+)
+def test_kernel_items_close_once_past_every_fix(version, ranges, expected):
+    inventory, facts = setup(("pi-linux-image-rpi", "linux-image-rpi", version, "OS"))
+    stored = {"0": item("pi-linux-image-rpi", advisory="CVE-2026-1000")}
+    records = {"CVE-2026-1000": {"releases": {}, "kernel": ranges}}
+    assert closure_ids(stored, inventory, facts) == ["CVE-2026-1000"]
+    _, gone = prune(stored, inventory, facts, ["pi"], True, "now", records)
+    assert [0] * len(gone) == expected
+
+
+@pytest.mark.parametrize(
+    "advisory, fixed, expected",
+    [
+        ("CVE-2026-1000 / CVE-2026-1001", ["1.9-3+deb13u8", "1.9-3+deb13u9"], 1),
+        ("CVE-2026-1000 / CVE-2026-1001", ["1.9-3+deb13u8", "1.9-3+deb13u10"], 0),
+        ("CVE-2026-1000 / CVE-2026-1001", ["1.9-3+deb13u8", ""], 0),
+        ("CVE-2026-1000 / CVE-2026-1001", ["1.9-3+deb13u8"], 0),  # One unread.
+        ("CVE-2026-1000 / USN-9466-1", ["1.9-3+deb13u8"], 0),
+    ],
+)
+def test_package_items_close_only_when_every_record_has_the_fix(advisory, fixed, expected):
+    inventory, facts = setup(SUDO, main__sudo=[])
+    facts["components"]["main-sudo"].update(package="sudo", release="Debian:13")
+    stored = {"0": item("main-sudo", advisory=advisory)}
+    records = {
+        f"DEBIAN-CVE-2026-{1000 + number}": {"releases": {"Debian:13|sudo": {"fixed": value}}}
+        for number, value in enumerate(fixed)
+    }
+    _, gone = prune(stored, inventory, facts, ["main"], True, "now", records)
+    assert len(gone) == expected
+
+
+@pytest.mark.parametrize(
+    "change, listed, expected",
+    [
+        ({}, None, 1),
+        ({"advisory": "CVE-2026-1000 (+ 22 Dec kernel batch)"}, None, 0),
+        ({"title": "Kernel batch fixes"}, None, 0),
+        # Another flaw named only in the text has to be fixed too.
+        ({"impact": "Also CVE-2026-2000."}, None, 0),
+        ({}, ["DEBIAN-CVE-2026-1000"], 0),  # The lookup still lists it.
+    ],
+)
+def test_records_close_only_what_the_item_fully_names(change, listed, expected):
+    inventory, facts = setup(("pi-linux-image-rpi", "linux-image-rpi", "6.18.71-1", "OS"))
+    if listed is not None:
+        facts["components"]["pi-linux-image-rpi"] = {
+            "receipt_status": "affected",
+            "advisories": [{"id": row, "url": OSV + row} for row in listed],
+        }
+    value = item("pi-linux-image-rpi", advisory="CVE-2026-1000")
+    value.update(change)
+    records = {
+        "CVE-2026-1000": {"releases": {}, "kernel": KERNEL},
+        "CVE-2026-2000": {"releases": {}, "kernel": [["6.13.0", ""]]},
+    }
+    _, gone = prune({"0": value}, inventory, facts, ["pi"], True, "now", records)
+    assert len(gone) == expected
+
+
+@pytest.mark.parametrize("listed, expected", [([], 1), (["DEBIAN-CVE-2021-3156"], 0)])
+def test_background_mentions_must_not_be_listed(listed, expected):
+    inventory, facts = setup(SUDO, main__sudo=listed)
+    facts["components"]["main-sudo"].update(package="sudo", release="Debian:13")
+    value = item("main-sudo", advisory="CVE-2026-1000")
+    value["impact"] = "The old CVE-2021-3156 is long patched."
+    records = {
+        "DEBIAN-CVE-2026-1000": {"releases": {"Debian:13|sudo": {"fixed": "1.9-3+deb13u9"}}},
+        "DEBIAN-CVE-2021-3156": {"releases": {}},  # Says nothing about this release.
+    }
+    _, gone = prune({"0": value}, inventory, facts, ["main"], True, "now", records)
+    assert len(gone) == expected
+
+
+@pytest.mark.parametrize(
+    "record, expected",
+    [
+        (None, 0),  # Announced today: no record, and no lookup lists it yet.
+        ({"releases": {"Debian:13|sudo": {"fixed": ""}}}, 0),
+        ({"releases": {"Debian:13|sudo": {"fixed": "1.9-3+deb13u10"}}}, 0),
+        ({"releases": {"Debian:13|sudo": {"fixed": "1.9-3+deb13u9"}}}, 1),
+    ],
+)
+def test_a_mentioned_flaw_needs_a_record_on_both_closing_paths(record, expected):
+    inventory, facts = setup(SUDO, main__sudo=[])
+    facts["components"]["main-sudo"].update(package="sudo", release="Debian:13")
+    # One closes on the lookup (it cites a distro record), one on records.
+    for sources in ([OSV + "DEBIAN-CVE-2026-1000"], ["https://a.test/"]):
+        value = item("main-sudo", advisory="CVE-2026-1000", sources=sources)
+        value["impact"] = "Also CVE-2026-2000."
+        records = {"DEBIAN-CVE-2026-1000": {"releases": {"Debian:13|sudo": {"fixed": "1.9"}}}}
+        if record is not None:
+            records["DEBIAN-CVE-2026-2000"] = record
+        _, gone = prune({"0": value}, inventory, facts, ["main"], True, "now", records)
+        assert len(gone) == expected
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "flagged affected by large set of Debian advisories",
+        "CVE-2026-1000 and +30 more",
+        "CVE-2026-1000 plus dozens of further records",
+    ],
+)
+def test_titles_that_cover_more_than_they_name_stay_open(title):
+    value = item("main-sudo", title, "CVE-2026-1000", [OSV + "DEBIAN-CVE-2026-1000"])
+    assert closed([value], *setup(SUDO, main__sudo=[])) == []
+
+
+@pytest.mark.parametrize(
+    "change, rows, expected",
+    [
+        ({}, [{"quiet": True}], [0]),
+        ({}, [], [0]),
+        ({}, [{"quiet": True}, {}], []),  # Fixable, exploited, serious or unread.
+        ({"status": "confirmed"}, [{"quiet": True}], []),
+        ({"severity": "high"}, [{"quiet": True}], []),
+        ({"title": "sudo flaw"}, [{"quiet": True}], []),
+    ],
+)
+def test_catch_all_entries_close_when_nothing_would_be_lost(change, rows, expected):
+    inventory, facts = setup(SUDO)
+    facts["components"]["main-sudo"] = {
+        "receipt_status": "affected" if rows else "clean",
+        "advisories": [
+            {"id": f"DEBIAN-CVE-2026-{3000 + n}", "url": OSV, **row}
+            for n, row in enumerate(rows)
+        ],
+    }
+    value = item("main-sudo", "flagged by many Debian advisories", status="possible",
+                 severity="low")
+    value.update(change)
+    assert closed([value], inventory, facts) == expected
+
+
+def test_a_catch_all_entry_keeps_a_flaw_no_lookup_lists_yet():
+    value = item("main-sudo", "sudo advisory: CVE-2030-9999, no fix yet",
+                 status="possible", severity="medium")
+    assert closed([value], *setup(SUDO, main__sudo=[])) == []
+
+
+def test_a_catch_all_entry_waits_for_an_item_naming_its_exploited_flaw():
+    inventory, facts = setup(SUDO, main__sudo=["DEBIAN-CVE-2026-3000"])
+    entry = item("main-sudo", "flagged by Debian advisory list", "CVE-2026-3000",
+                 status="unverified", severity="low")
+    assert closed([entry], inventory, facts) == []  # Naming it itself is not enough.
+    narrow = item("main-sudo", "sudo CVE-2026-3000 is exploited", "CVE-2026-3000",
+                  status="possible", severity="low")
+    assert closed([entry, narrow], inventory, facts) == [0]
+
+
+OLD = ("cryptography 1.0 vulnerable to multiple advisories", "not stated")
+NEW = "GHSA-aaaa-aaaa-aaaa / GHSA-bbbb-bbbb-bbbb"
+
+
+@pytest.mark.parametrize(
+    "change, listed, expected",
+    [
+        ({}, ["GHSA-aaaa-aaaa-aaaa", "GHSA-bbbb-bbbb-bbbb"], [0]),
+        # An alias record of a named flaw counts as that flaw.
+        ({"impact": "PYSEC-2026-1"}, ["GHSA-aaaa-aaaa-aaaa", "PYSEC-2026-1"], [0]),
+        # A listed flaw nobody names, a mentioned one, a higher rating.
+        ({}, ["GHSA-aaaa-aaaa-aaaa", "GHSA-cccc-cccc-cccc"], []),
+        ({"impact": "also CVE-2026-7000"}, ["GHSA-aaaa-aaaa-aaaa"], []),
+        ({"severity": "critical"}, ["GHSA-aaaa-aaaa-aaaa"], []),
+        # It names no flaw anywhere, or nothing says what is listed today.
+        ({"sources": ["https://a.test/"]}, ["GHSA-aaaa-aaaa-aaaa"], []),
+        # Anything but advisory records may be about something else.
+        ({"sources": [OSV + "GHSA-aaaa-aaaa-aaaa", "https://a.test/tampered-wheel"]},
+         ["GHSA-aaaa-aaaa-aaaa"], []),
+        ({}, "unchecked", []),
+    ],
+)
+def test_a_package_entry_restated_by_newer_items(change, listed, expected):
+    inventory, facts = setup(("web-lib", "lib", "1.0", "PyPI"), web__lib=listed)
+    for row in facts["components"]["web-lib"]["advisories"]:
+        if row["id"] == "PYSEC-2026-1":
+            row["flaw"] = "GHSA-BBBB-BBBB-BBBB"
+    old = item("web-lib", *OLD, sources=[OSV + "GHSA-aaaa-aaaa-aaaa"])
+    old.update(change)
+    new = item("web-lib", "lib remains below two fixes", NEW)
+    assert closed([old, new], inventory, facts) == expected
+
+
+def test_a_confirmed_entry_is_not_replaced_by_a_possible_one():
+    inventory, facts = setup(("web-lib", "lib", "1.0", "PyPI"),
+                             web__lib=["GHSA-aaaa-aaaa-aaaa"])
+    old = item("web-lib", *OLD, sources=[OSV + "GHSA-aaaa-aaaa-aaaa"])
+    new = item("web-lib", "lib remains below two fixes", NEW, status="possible")
+    assert closed([old, new], inventory, facts) == []
+    old.update(status="possible")
+    assert closed([old, new], inventory, facts) == [0]
+
+
+@pytest.mark.parametrize(
+    "title, advisory, expected",
+    [
+        # About the distribution's list.
+        ("sudo flagged by Debian advisories", "not stated", [0]),
+        ("sudo in CVE-2026-3000 advisory set", "not stated", [0]),
+        ("sudo glibc advisory family remains", "CVE-2026-3000", [0]),
+        # About particular flaws, which may be unrated or not listed yet.
+        ("sudo advisory CVE-2026-3000: use-after-free", "not stated", []),
+        ("sudo use-after-free advisory", "DEBIAN-CVE-2026-3000", []),
+        ("Debian security advisory DSA-6301-1 for sudo", "not stated", []),
+        ("sudo advisory: multiple vulnerabilities", "DSA-6301-1", []),
+        ("Ubuntu advisories for sudo", "USN-9001-1 and USN-9002-1", []),
+        # A notice only mentioned in the title, as already applied.
+        ("sudo: USN-9730-1 applied, newer advisories open", "not stated", [0]),
+    ],
+)
+def test_only_entries_about_the_list_are_catch_alls(title, advisory, expected):
+    inventory, facts = setup(SUDO, main__sudo=["DEBIAN-CVE-2026-3000"])
+    for row in facts["components"]["main-sudo"]["advisories"]:
+        row["quiet"] = True
+    entry = item("main-sudo", title, advisory, status="possible", severity="low")
+    assert closed([entry], inventory, facts) == expected
+
+
+def test_a_raspberry_pi_rebuild_does_not_outrank_a_later_debian_fix():
+    assert not _at_least("2.41-12+rpt2+deb13u6", "2.41-12+deb13u7")
+    assert _at_least("2.41-12+rpt2+deb13u6", "2.41-12+deb13u6")
+    assert _at_least("3.5.10-1~deb13u1+rpt1", "3.5.10-1~deb13u1")
+    assert not _at_least("2.41-12+rpt1.1+deb13u6", "2.41-12+deb13u7")

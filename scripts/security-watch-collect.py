@@ -14,6 +14,7 @@ fixed, read-only collector over SSH.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
 import inspect
@@ -38,7 +39,14 @@ OSV = "https://api.osv.dev/v1/querybatch"
 OSV_VULN = "https://api.osv.dev/v1/vulns/"
 
 
-RECEIPT_DETAIL_CAP = 25  # Distinct advisory detail fetches per run; beyond it receipts carry ids only.
+RECEIPT_DETAIL_CAP = 600  # Distinct advisory detail fetches per run; beyond it receipts carry ids only.
+RECEIPT_DETAIL_WORKERS = 8
+# The daily run shares its time limit with the review: a slow database must not
+# spend it. What is not read by then counts as unread.
+DETAIL_BUDGET_SECONDS = 150
+CLOSURE_BUDGET_SECONDS = 30
+# Short, so that requests already in flight end soon after a budget does.
+DETAIL_TIMEOUT_SECONDS = 10
 
 
 KEV = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
@@ -641,7 +649,117 @@ def _receipt_rows(inventory):
     return rows, skipped
 
 
-def _advisory_detail(identifier):
+def release_key(ecosystem, name):
+    """Join key for one package in one release, spelled as OSV spells PyPI."""
+    if ecosystem == "PyPI":
+        name = re.sub(r"[-_.]+", "-", name).lower()
+    return f"{ecosystem}|{name}"
+
+
+def _releases(advisory):
+    """Fix and priority per package release the collector can ask about.
+
+    "fixed" is empty when the record lists the release without a fix. Ubuntu
+    Pro releases are left out: their fixes are not installable without it.
+    """
+    overall = str((advisory.get("database_specific") or {}).get("severity") or "")
+    ubuntu = next(
+        (str(item.get("score") or "") for item in advisory.get("severity") or []
+         if isinstance(item, dict) and item.get("type") == "Ubuntu"),
+        "",
+    )
+    releases = {}
+    for affected in advisory.get("affected", []):
+        if not isinstance(affected, dict) or not isinstance(affected.get("package"), dict):
+            continue
+        ecosystem = str(affected["package"].get("ecosystem") or "")
+        match = re.match(r"(Debian:\d+|Ubuntu:\d\d\.\d\d|PyPI$|npm$)", ecosystem)
+        if not match:
+            continue
+        fixed = [
+            event["fixed"]
+            # A GIT range names commits, not versions.
+            for event_range in affected.get("ranges", [])
+            if isinstance(event_range, dict) and event_range.get("type") != "GIT"
+            for event in event_range.get("events", [])
+            if isinstance(event, dict) and isinstance(event.get("fixed"), str)
+        ]
+        urgency = str((affected.get("ecosystem_specific") or {}).get("urgency") or "")
+        key = release_key(match[1], str(affected["package"].get("name") or ""))
+        # A package is listed once per release branch: keep every branch's fix.
+        fixes = list(dict.fromkeys(
+            releases.get(key, {}).get("fixes", []) + [value[:120] for value in fixed]
+        ))[:12]
+        releases[key] = {
+            "fixed": fixes[-1] if fixes else "",
+            "fixes": fixes,
+            "priority": (urgency or ubuntu or overall).lower()[:20],
+        }
+    return releases
+
+
+def _kernel_ranges(advisory):
+    """Affected upstream kernel versions as [introduced, fixed] pairs.
+
+    Empty when the record uses anything this cannot read, so nothing is
+    concluded from part of a record.
+    """
+    ranges = []
+    for affected in advisory.get("affected", []):
+        package = affected.get("package") if isinstance(affected, dict) else None
+        if not isinstance(package, dict) or package.get("ecosystem") != "Linux":
+            continue
+        if package.get("name") != "Kernel":
+            continue
+        for event_range in affected.get("ranges", []):
+            if not isinstance(event_range, dict) or event_range.get("type") == "GIT":
+                continue
+            introduced, fixed = None, ""
+            for event in event_range.get("events", []):
+                if not isinstance(event, dict) or set(event) - {"introduced", "fixed"}:
+                    return []
+                if "introduced" in event:
+                    if introduced is not None:
+                        ranges.append([introduced, fixed])
+                    introduced, fixed = str(event["introduced"])[:40], ""
+                else:
+                    fixed = str(event["fixed"])[:40]
+            if introduced is not None:
+                ranges.append([introduced, fixed])
+    return ranges[:60]
+
+
+def closure_records(identifiers):
+    """Where each identifier is fixed, for items that are already open.
+
+    A lookup that no longer lists a flaw proves little, so closing asks the
+    record itself. An identifier whose record cannot be read is left out.
+    """
+    wanted = sorted(set(identifiers))[:RECEIPT_DETAIL_CAP]
+    deadline = time.monotonic() + CLOSURE_BUDGET_SECONDS
+
+    def fetch(identifier):
+        if time.monotonic() > deadline:
+            return identifier, None
+        try:
+            advisory = request_json(
+                OSV_VULN + identifier, retry=True, timeout=DETAIL_TIMEOUT_SECONDS
+            )
+            if not isinstance(advisory, dict):
+                return identifier, None
+        except (WatchError, ValueError, TypeError):
+            return identifier, None
+        return identifier, {
+            "url": "https://osv.dev/vulnerability/" + identifier,
+            "releases": _releases(advisory),
+            "kernel": _kernel_ranges(advisory),
+        }
+
+    with ThreadPoolExecutor(RECEIPT_DETAIL_WORKERS) as pool:
+        return {key: record for key, record in pool.map(fetch, wanted) if record}
+
+
+def _advisory_detail(identifier, deadline=None):
     """One OSV advisory distilled to bounded receipt fields.
 
     A fetch failure returns fetched=False with the canonical URL only: the
@@ -649,8 +767,12 @@ def _advisory_detail(identifier):
     still cite the URL after confirming details with its own searches.
     """
     entry = {"url": "https://osv.dev/vulnerability/" + identifier, "fetched": False}
+    if deadline is not None and time.monotonic() > deadline:
+        return entry
     try:
-        advisory = request_json(OSV_VULN + identifier, retry=True)
+        advisory = request_json(
+            OSV_VULN + identifier, retry=True, timeout=DETAIL_TIMEOUT_SECONDS
+        )
         if not isinstance(advisory, dict):
             raise WatchError("OSV advisory is not an object")
     except (WatchError, ValueError, TypeError):
@@ -694,6 +816,7 @@ def _advisory_detail(identifier):
             break
     entry["affected_versions"] = affected_versions
     entry["fixed_version"] = fixed_version
+    entry["releases"] = _releases(advisory)
     entry["fetched"] = True
     return entry
 
@@ -719,7 +842,9 @@ def advisory_checks(inventory):
         queries = [
             {
                 "package": {"name": (row.get("source") or row["name"]), "ecosystem": row["ecosystem"]},
-                "version": row["version"],
+                # Raspberry Pi rebuilds: with "+rpt2" before "+deb13u6" the
+                # lookup sorts past Debian's later fixes and hides them.
+                "version": re.sub(r"\+rp[ti]\d+(?:\.\d+)*", "", row["version"]),
             }
             for row in rows
         ]
@@ -855,8 +980,12 @@ def advisory_checks(inventory):
                 identifier = per_origin[origin][position]
                 if identifier not in identifiers:
                     identifiers.append(identifier)
-    for identifier in identifiers[:RECEIPT_DETAIL_CAP]:
-        result["receipts"]["advisory_details"][identifier] = _advisory_detail(identifier)
+    wanted = identifiers[:RECEIPT_DETAIL_CAP]
+    deadline = time.monotonic() + DETAIL_BUDGET_SECONDS
+    with ThreadPoolExecutor(RECEIPT_DETAIL_WORKERS) as pool:
+        details = pool.map(lambda identifier: _advisory_detail(identifier, deadline), wanted)
+        for identifier, detail in zip(wanted, details):
+            result["receipts"]["advisory_details"][identifier] = detail
     for identifier in identifiers[RECEIPT_DETAIL_CAP:]:
         result["receipts"]["advisory_details"][identifier] = {
             "url": "https://osv.dev/vulnerability/" + identifier,
@@ -872,9 +1001,11 @@ def advisory_checks(inventory):
             product = re.sub(r"[^a-z0-9]", "", entry["product"].lower())
             if entry["dateAdded"] >= cutoff or (len(product) >= 4 and any(product in p or p in product for p in products if len(p) >= 4)):
                 result["kev_candidates"].append({key: entry[key] for key in ("cveID", "vendorProject", "product", "dateAdded", "knownRansomwareCampaignUse")})
+        result["kev_ids"] = [str(entry["cveID"])[:40] for entry in feed["vulnerabilities"]]
         result["kev_source"] = KEV
         result["kev_catalog_version"] = feed["catalogVersion"]
     except (WatchError, KeyError, TypeError) as error:
+        result["kev_unavailable"] = True
         result["errors"].append(str(error) if isinstance(error, WatchError) else "CISA returned malformed results")
     return result
 

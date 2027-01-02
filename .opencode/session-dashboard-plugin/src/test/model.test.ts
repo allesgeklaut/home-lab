@@ -66,3 +66,18 @@ test("buildModelFromData uses the session location and live timings", () => {
   assert.equal(model?.speed.generation, 100)
   assert.equal(model?.speed.prefill, 5_000)
 })
+
+test("a session on the default model takes the model of its latest reply", () => {
+  const { model: _, ...unselected } = rawSession
+  const replied = [{ ...messages[0], model: { providerID: "local", id: "qwen" } }]
+  const model = buildModelFromData(
+    {
+      ...data,
+      session: { ...data.session, get: () => unselected, message: { list: () => replied } },
+    } as unknown as DashboardDataSource,
+    "ses_1",
+  )
+
+  assert.deepEqual(model?.session.model, { providerID: "local", id: "qwen" })
+  assert.equal(model?.context.limit, 100_000)
+})

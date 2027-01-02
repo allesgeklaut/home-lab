@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -684,6 +685,8 @@ def test_clean_run_writes_daily_artifacts(tmp_path: Path) -> None:
     assert "attention" in archive["coverage"]
     assert len(archive["inventory"]["components"]) == 1
     assert archive["notification"] == {
+        "new_fixes": 0,
+        "newly_urgent": 0,
         "requested": False,
         "alerts": 1,
         "resolved": 0,
@@ -1747,7 +1750,7 @@ def test_runner_inputs_live_in_the_staging_tree(tmp_path: Path) -> None:
     assert len(calls) == 1
     inventory_path, run_dir, kwargs = calls[0]
     assert inventory_path == run_dir / "inventory.json"
-    assert kwargs["facts_path"] == run_dir / "facts.json"
+    assert kwargs["facts_path"] == run_dir / "model-facts.json"
     assert kwargs["standing_path"] == run_dir / "standing.json"
 
 
@@ -2041,3 +2044,125 @@ def test_published_summary_only_reports_verified_resolutions(tmp_path):
             assert "awaiting verification: 1" in latest["summary"]
         dashboard_module()._validate_report(latest)
         dashboard_module()._validate_transport_safe(latest)
+
+
+def test_a_new_fix_is_notified_once(tmp_path: Path) -> None:
+    checks = {
+        "errors": [],
+        "receipts": {
+            "queries": [
+                {
+                    "name": "cryptography",
+                    "queried": "cryptography",
+                    "version": "48.0.1",
+                    "ecosystem": "PyPI",
+                    "origin": "web-app",
+                    "status": "ok",
+                    "advisories": ["GHSA-aaaa-bbbb-cccc"],
+                }
+            ],
+            "advisory_details": {
+                "GHSA-aaaa-bbbb-cccc": {
+                    "releases": {"PyPI|cryptography": {"fixed": "49.0", "priority": "low"}}
+                }
+            },
+        },
+    }
+    code, cfg, state = run_once(tmp_path, notify=True, checks=checks)
+    assert code == 0
+    latest = json.loads((Path(cfg["state_dir"]) / "latest.json").read_text())
+    assert latest["package_updates"][0]["fixed_versions"] == ["49.0"]
+    assert "New fix: cryptography (PyPI)" in state["notify"][-1]["body"]
+    sent = len(state["notify"])
+    run_once(tmp_path, notify=True, checks=checks, notifier=lambda *_: state["notify"].append(_))
+    assert not any("New fix" in str(item) for item in state["notify"][sent:])
+
+
+def test_an_exploited_flaw_is_never_set_aside(tmp_path: Path) -> None:
+    """The product filter misses names; the full list still counts."""
+    checks = {
+        "errors": [],
+        "kev_ids": ["CVE-2026-10000"],
+        "receipts": {
+            "queries": [
+                {
+                    "name": "cryptography", "queried": "cryptography",
+                    "version": "48.0.1", "ecosystem": "PyPI", "origin": "web-app",
+                    "status": "ok", "advisories": ["CVE-2026-10000"],
+                }
+            ],
+            "advisory_details": {
+                "CVE-2026-10000": {
+                    "releases": {"PyPI|cryptography": {"fixed": "", "priority": "low"}}
+                }
+            },
+        },
+    }
+    _, cfg, _ = run_once(tmp_path, checks=checks)
+    run_dir = next((Path(cfg["state_dir"]) / "runs").iterdir())
+    facts = json.loads((run_dir / "facts.json").read_text())
+    rows = [r for e in facts["components"].values() for r in e["advisories"]]
+    assert [(r.get("exploited"), r.get("quiet")) for r in rows] == [(True, None)]
+
+
+def test_only_distribution_flaws_are_quiet(tmp_path: Path) -> None:
+    """A malicious release has neither a fix nor a rating."""
+    unrated = {"releases": {
+        "PyPI|cryptography": {"fixed": "", "priority": ""},
+        "Debian:13|openssl": {"fixed": "", "priority": "not yet assigned"},
+    }}
+    row = {"status": "ok", "advisories": ["MAL-2026-1"]}
+    checks = {
+        "errors": [],
+        "kev_ids": [],
+        "receipts": {
+            "queries": [
+                dict(row, name="cryptography", queried="cryptography", version="48.0.1",
+                     ecosystem="PyPI", origin="web-app"),
+                dict(row, name="openssl", queried="openssl", version="3.0.13",
+                     ecosystem="Debian:13", origin="host:main"),
+            ],
+            "advisory_details": {"MAL-2026-1": unrated},
+        },
+    }
+    _, cfg, _ = run_once(tmp_path, checks=checks)
+    run_dir = next((Path(cfg["state_dir"]) / "runs").iterdir())
+    facts = json.loads((run_dir / "facts.json").read_text())
+    quiet = {
+        component_id: [r.get("quiet") for r in entry["advisories"]]
+        for component_id, entry in facts["components"].items()
+        if entry["advisories"]
+    }
+    assert quiet == {"web-app-cryptography": [None], "main-openssl": [True]}
+
+
+def test_an_incomplete_report_is_announced_and_keeps_the_baseline(tmp_path: Path) -> None:
+    run_once(tmp_path, notify=True)
+    cfg = config(tmp_path)
+    store = Path(cfg["state_dir"])
+    for name in ("inventory.json", "notified.json", "standing.json"):
+        (store / name).unlink()
+    # Back-dated, so that advancing an entry would show.
+    ledger = json.loads((store / "verification.json").read_text())
+    for entry in ledger["instances"].values():
+        entry["last_verified"] = "2026-01-01T00:00:00+00:00"
+    (store / "verification.json").write_text(json.dumps(ledger))
+    collector, state = fake_collector(None, None, None, None)
+    validator = fake_validator()
+    code = orchestrate.run(
+        cfg,
+        True,
+        collector=collector,
+        runner=fake_runner(),
+        validator=lambda *args, **kwargs: replace(validator(*args, **kwargs), incomplete=True),
+        notifier=collector.notify,
+    )
+    latest = json.loads((store / "latest.json").read_text())
+    assert code == 2
+    assert any("ran out of time" in text for text in latest["limitations"])
+    assert "ran out of time" in state["notify"][0]["body"]
+    standing = json.loads((store / "standing.json").read_text())
+    # The instance may be only partly reviewed, so it stays due.
+    assert standing and all(item["review_signature"] is None for item in standing.values())
+    assert not (store / "inventory.json").exists()
+    assert json.loads((store / "verification.json").read_text()) == ledger

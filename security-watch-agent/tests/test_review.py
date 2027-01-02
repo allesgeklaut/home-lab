@@ -204,45 +204,6 @@ def test_collect_all_record_errors(tmp_path):
         assert f"research line {line}" in str(caught.value)
 
 
-def test_fetch_closes_only_matching_standing_item(journal, tmp_path):
-    url = "https://vendor.example.test/notice"
-    ref = next(iter(journal.call("fetch_index", {"url": url})))
-    journal.record({
-        "standing_id": "W1",
-        "disposition": "not_affected",
-        "verified_version": "2.4.1",
-        "evidence_refs": [ref],
-        "reason": "Vendor excludes this build",
-    })
-    path = tmp_path / "events.jsonl"
-
-    def resolve(page, outcome="success"):
-        events = [
-            ("input.started", {"name": "webfetch"}),
-            ("called", {"input": {"url": url}}),
-            (outcome, {"content": page}),
-        ]
-        path.write_text("".join(
-            json.dumps({"type": f"session.tool.{kind}", "data": {"id": "a", **data}}) + "\n"
-            for kind, data in events
-        ))
-        return journal.resolutions(path, inventory())
-
-    page = "Acme Web App 2.4.1 unaffected by CVE-2025-1234"
-    assert not resolve(page, "failed")
-    assert not resolve("Acme API unaffected by CVE-2025-1234")
-    assert not resolve("Acme Web App unaffected by CVE-2025-9999")
-    key = finding_key("web-app", "CVE-2025-1234")
-    decisions = resolve(page)
-    assert decisions == {key: "Vendor excludes this build"}
-    remaining, resolved = orchestrate._reconcile_standing(
-        {key: journal.standing["W1"]}, [], {}, {},
-        orchestrate.Mapped(inventory(), [], [], {}), "2026-12-13", {"web-app"}, decisions,
-    )
-    assert not remaining
-    assert resolved[0]["resolution"] == decisions[key]
-
-
 @pytest.mark.parametrize(
     "snippet, receipt, accepted",
     [
@@ -495,6 +456,11 @@ def test_findings_name_an_identifier_when_a_lookup_can_check_it(journal, tmp_pat
     with pytest.raises(ValueError, match="CVE-2025-9876"):
         journal.submit(unnamed)
     assert journal.submit(dict(unnamed, advisory="CVE-2025-9876")) == "F1"
+    journal.receipts["Rmal"] = ("api-service", "MAL-2026-1", URL1)
+    with pytest.raises(ValueError, match="Name the CVE"):
+        journal.submit(dict(unnamed, title="Bad release", advisory="MAL-2026-2"))
+    assert journal.submit(dict(unnamed, title="Bad release", advisory="MAL-2026-1"))
+    del journal.state["findings"]["F2"]
     web = finding(search(journal, tmp_path))
     journal.receipt_status["web-app"] = "clean"
     with pytest.raises(ValueError, match="record a disclosure"):
@@ -589,3 +555,74 @@ def test_submitted_and_stored_titles_lose_review_numbers(journal, tmp_path):
     }
     items, _, _ = orchestrate._canonicalize_standing(stored)
     assert [row["title"] for row in items.values()] == ["Web App issue"]
+
+
+def cut_off_runner(searched: bool, saved=()):
+    """A runner that saves some work and then runs out of time."""
+
+    def runner(config, inventory_path, run_dir, *, events_log, **_):
+        events = _search("a", "Acme Web App updates", [("CVE-2025-1234", URL1)])
+        lines = "".join(json.dumps(e) + "\n" for e in events) if searched else ""
+        # Killed in the middle of writing an event.
+        events_log.write_text(lines + '{"type": "session.to')
+        journal = Journal(run_dir, events_log.parent, time.time() + 60)
+        if searched:
+            journal.call("search_index", events[-1]["data"])
+        for method, data in saved:
+            assert "error" not in journal.call(method, data)
+        raise orchestrate.RunnerDeadline("Runner exited 4: deadline exceeded")
+
+    return runner
+
+
+def cut_off_run(tmp_path, runner):
+    staging, archive = tmp_path / "staging", tmp_path / "archive"
+    staging.mkdir()
+    archive.mkdir()
+    (archive / "inventory.json").write_text(json.dumps(INVENTORY))
+    facts = {"attention": [], "components": {"api-service": {
+        "receipt_status": "affected",
+        "advisories": [{"id": "CVE-2025-9876", "url": URL2}],
+    }}}
+    pending = [{"component_id": "web-app", "title": "CVE-2025-1234"}]
+    result = orchestrate.review_run(
+        {}, staging, archive, facts, pending, runner, orchestrate.validate_run
+    )
+    return result, archive
+
+
+def test_a_cut_off_review_publishes_what_it_saved(tmp_path):
+    saved = [("submit_findings", {"findings": [finding(reference("S", URL1))]})]
+    (validated, summary, resolutions, _), archive = cut_off_run(
+        tmp_path, cut_off_runner(True, saved)
+    )
+    assert validated.incomplete
+    assert [item.component_id for item in validated.report.findings] == ["web-app"]
+    limitations = " ".join(validated.report.limitations)
+    assert "api-service: Not reviewed: the run ran out of time." in limitations
+    assert not resolutions and isinstance(summary["elapsed_ms"], int)
+    assert (archive / "report.json").is_file()
+
+
+def test_a_cut_off_review_leaves_unfiled_items_undecided(tmp_path):
+    state = {}
+
+    def runner(*args, events_log, **kwargs):
+        sid = json.loads((args[2] / "standing.json").read_text())[0]["standing_id"]
+        source = reference("S", URL1)
+        decided = [("record_review", {
+            "standing_id": sid, "disposition": "still_affected",
+            "reason": "Still open", "evidence_refs": [source],
+        })]
+        state["run"] = events_log.parent
+        cut_off_runner(True, decided)(*args, events_log=events_log, **kwargs)
+
+    (validated, *_), archive = cut_off_run(tmp_path, runner)
+    assert validated.report.findings == []
+    assert validated.report.assessment == "inconclusive"
+    assert json.loads((archive / "review.json").read_text())["decisions"] == {}
+
+
+def test_a_cut_off_review_without_a_search_still_fails(tmp_path):
+    with pytest.raises(orchestrate.OrchestrateError, match="deadline.*no partial report"):
+        cut_off_run(tmp_path, cut_off_runner(False))

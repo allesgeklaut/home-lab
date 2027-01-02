@@ -44,7 +44,21 @@ with alerts, standing findings, and dashboard-compatible publication. The
 The current runner checks the completed submission independently against
 the recorded search events and collector receipts. It can request up to five
 correction turns within the shared deadline. Interrupted runs keep their
-journal for diagnosis. Only a fully validated report can be published.
+journal for diagnosis. Only a validated report can be published.
+
+## Time limit
+
+Every tool reply tells the model the time left, and from 15 minutes on tells it
+to stop researching and save. If the deadline still passes, code finishes the
+report from the journal: saved findings and decisions count, everything else
+stays open and is named as not reviewed. The report passes the same validation,
+says it is incomplete, is announced by notification, and exits 2. The inventory
+baseline is not advanced, so that day's changes count as changes again, the
+instances with findings are reviewed again next run, and no weekly check counts
+as done. A
+partial report needs at least one recorded search (a successful one if it holds
+findings); otherwise the run fails as before. Other runner failures are never
+salvaged.
 
 ## Flow
 
@@ -157,8 +171,7 @@ overlap on the same component, so a re-cited advisory with a drifted ID set
 of resolving the old one and re-alerting. A new item or a changed fingerprint
 alerts through `notified.json`. An open item is cleared
 only after an explicit `fixed` or `not_affected` decision with the exact
-current version, a reason and a search result or successfully fetched page
-attributed to that component.
+current version, a reason and a search result attributed to that component.
 A fix also requires a change from the recorded prior version.
 A known advisory identifier must match the
 evidence. A recorded fix release of the same product (the kernel's installed
@@ -180,10 +193,62 @@ inventory and lookups already settle, so the agent only sees open questions:
 - an unconfirmed Python item that neither names nor links an advisory while the
   lookup is clean;
 - a duplicate of an item that is at least as severe: the same title, or no
-  advisory beyond those that other items on the instance already name.
+  advisory beyond those that other items on the instance already name;
+- a host package or kernel item whose every CVE is fixed at or before the
+  installed version according to that CVE's own public record (the Ubuntu or
+  Debian record for the release, the upstream stable branch for kernels), and
+  that no lookup still lists. This needs an advisory field of CVE ids only and
+  a title that does not point at more ("batch", "large set", "+30 more"); for
+  kernels every CVE mentioned anywhere in the item must be fixed too, and for
+  packages each other mentioned CVE needs a record that, where it lists the
+  release, shows the fix installed.
+
+The same "names only ids" rule applies to closing on a distro lookup.
+
+- a catch-all package entry (its title is about "advisories" or a "tracker", it
+  is not confirmed or rated high) once every listed flaw on the instance is
+  either quiet (see below) or named by a narrower open item. It is no catch-all
+  if its advisory field names a DSA or USN, or if it names a CVE or GHSA and
+  its title does not point at more.
+- a package entry that names no advisory in its advisory field or title, and
+  cites nothing but advisory records, once other open items name every flaw its
+  text and sources mention and every flaw today's lookup lists for the
+  instance. A confirmed entry needs a confirmed successor.
 
 New findings must name a CVE or GHSA when a lookup covers the instance.
 Without one, later runs could neither match nor close them.
+
+An item that stays open but that the review did not report is still listed,
+marked "(not rechecked)" with the date it was last confirmed.
+
+The model does not read the full facts. `security_watch/modelview.py` writes
+`model-facts.json` with at most a few advisory lines per instance from a shared
+character budget, keeping those that open items cite or that are exploited; the
+rest are counted and can be looked up with `review_status`. One lookup returns
+at most 40 references. All checks still use the full facts.
+
+## Flaws without a fix, and updates
+
+The collector reads each advisory's fix and priority for the installed release.
+A distribution package flaw with no fix that is not on CISA's list and not rated
+high or critical by the distribution is "quiet": open items that cite it stay
+open and it can still be cited, but it needs no finding and does not put an
+instance on the attention list. PyPI and npm flaws are never quiet. CVSS scores
+are not read: they often sit far above the project's own rating. Debian records
+often have no rating yet, so a serious but new and unfixed flaw there is only
+picked up through the daily news step. Instances of one package in one release
+share one advisory list in `model-facts.json`.
+
+Raspberry Pi rebuilds are looked up and compared without their `+rptN` suffix,
+which would otherwise sort them past later Debian fixes.
+
+Code alone also writes `package_updates` (listed flaws that have a fix, per
+package and release), notifies each new fix and each item that becomes
+`act_now` once, and shows findings with the same flaws, fix and priority as one
+entry, titled by those flaws and naming what differs per instance. A flaw on
+CISA's list is never quiet, and if the list could not be read nothing is. A flaw that
+two databases list under their own ids counts once. The dashboard does not show
+`package_updates`; `latest.md` does.
 
 ## Config
 
@@ -196,7 +261,7 @@ with run state and delivery keys of its own (`state_dir`, `retention_days`,
 (3600, passed to the runner), `max_components` (200),
 `recency_days` (7) and `recency_cap` (8) for the verification ledger.
 The whole run also has an alarm-style bound of
-`deadline_seconds + 300`.
+`deadline_seconds + 900`, leaving room for collection and publishing.
 
 The default state directory is `~/.local/state/security-watch`. The config is
 read at startup; no option overrides the tracked values.
@@ -228,8 +293,7 @@ critical, confirmed high or medium, and possible high findings; otherwise
 `monitor`. Exploited means the model said so or the finding cites a CVE on
 CISA's list. Waiting updates come from each host's local apt cache, which this
 script does not refresh; container libraries never count as installable. An
-item that only becomes `act_now` because an update appeared is not notified
-again. Additive archive keys are retained by the dashboard. The orchestrator test suite imports the dashboard
+item that becomes `act_now` later is notified once. Additive archive keys are retained by the dashboard. The orchestrator test suite imports the dashboard
 validator by absolute path and fails closed if it is missing.
 
 ## Mapping policy

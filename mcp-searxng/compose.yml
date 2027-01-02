@@ -35,6 +35,8 @@ services:
     environment:
       # The SearXNG engine (webui stack), reached over stacks-shared.
       - SEARXNG_URL=http://searxng:8080
+      # Without it a search returns every result, about 20k characters.
+      - SEARXNG_MAX_RESULTS=10
       # Same reason mcpo sets HOME=/tmp: the container is read-only.
       - HOME=/tmp
     # supergateway and the MCP server need no filesystem writes; keep
