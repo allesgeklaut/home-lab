@@ -140,6 +140,10 @@ model_list:
         epoch: Qwen4-35B-A3B
         livebench: qwen4-35b-a3b
         benchlm: qwen4-35b-a3b
+      # Vals has not tested it. Artificial Analysis has (xhigh, also with
+      # mini-swe-agent); value from the Nano and Glimmer model cards, 2027-01-02.
+      benchmark_scores:
+        tb4_vals: {value: 21.2, by: Artificial Analysis}
 
   # >>> PARKED: OpenCode Go (subscription ended 2026-12). To restore, uncomment
   # to the <<< line and follow "Parked providers" in README.md.
