@@ -84,6 +84,13 @@ model_list:
       top_p: 1.0
       allowed_openai_params:
         - reasoning_effort
+    model_info:
+      # Exact names in the dashboard's benchmark sources (dashboard/SETUP.md).
+      benchmark_names:
+        epoch: Mistral 5 Nano Preview
+        livebench: mistral-5-nano
+        benchlm: mistral-5-nano
+        vals: mistral-5-nano
 
   # Generic small/fast "Bolt" slot (Nemotron 3.5 Bolt E4B with its DFlash
   # drafter and vision projector), served by llama-bolt on port 8085.
@@ -98,6 +105,9 @@ model_list:
       # reasoning_effort levels; allow the chat_template_kwargs passthrough.
       allowed_openai_params:
         - chat_template_kwargs
+    model_info:
+      # Nemotron 3.5 Bolt E4B: no source publishes a score.
+      benchmark_names: {}
 
   # Muse Glimmer 1.5 30B on Radiance (`radiance-glimmer`, stack
   # /opt/stacks/radiance): KTQ m335, 208K, about 100 tok/s.
@@ -109,6 +119,12 @@ model_list:
       allowed_openai_params:
         - reasoning_effort
         - chat_template_kwargs
+    model_info:
+      benchmark_names:
+        epoch: Muse Glimmer 1.5
+        livebench: muse-glimmer-1.5
+        benchlm: muse-glimmer-1-5-30b
+        vals: muse-glimmer-1.5-30b
 
   # Qwen4-35B-A3B on Pyroclast (`pyroclast-qwen4`): UD-Q6_K, 256K, four requests
   # in parallel, so the main session and its workers share it.
@@ -119,6 +135,15 @@ model_list:
       api_key: none
       allowed_openai_params:
         - reasoning_effort
+    model_info:
+      benchmark_names:
+        epoch: Qwen4-35B-A3B
+        livebench: qwen4-35b-a3b
+        benchlm: qwen4-35b-a3b
+      # Vals has not tested it. Artificial Analysis has (xhigh, also with
+      # mini-swe-agent); value from the Nano and Glimmer model cards, 2027-01-02.
+      benchmark_scores:
+        tb4_vals: {value: 21.2, by: Artificial Analysis}
 
   # >>> PARKED: OpenCode Go (subscription ended 2026-12). To restore, uncomment
   # to the <<< line and follow "Parked providers" in README.md.
