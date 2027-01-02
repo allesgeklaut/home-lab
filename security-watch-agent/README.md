@@ -208,6 +208,9 @@ The same "names only ids" rule applies to closing on a distro lookup.
 - a catch-all package entry (its title is about "advisories" or a "tracker", it
   is not confirmed or rated high) once every listed flaw on the instance is
   either quiet (see below) or named by a narrower open item.
+- a package entry that names no advisory in its advisory field or title, once
+  other open items name every flaw its text and sources mention and every flaw
+  today's lookup lists for the instance.
 
 New findings must name a CVE or GHSA when a lookup covers the instance.
 Without one, later runs could neither match nor close them.

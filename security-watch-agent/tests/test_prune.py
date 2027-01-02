@@ -369,3 +369,33 @@ def test_a_catch_all_entry_waits_for_an_item_naming_its_exploited_flaw():
     narrow = item("main-sudo", "sudo CVE-2026-3000 is exploited", "CVE-2026-3000",
                   status="possible", severity="low")
     assert closed([entry, narrow], inventory, facts) == [0]
+
+
+OLD = ("cryptography 1.0 vulnerable to multiple advisories", "not stated")
+NEW = "GHSA-aaaa-aaaa-aaaa / GHSA-bbbb-bbbb-bbbb"
+
+
+@pytest.mark.parametrize(
+    "change, listed, expected",
+    [
+        ({}, ["GHSA-aaaa-aaaa-aaaa", "GHSA-bbbb-bbbb-bbbb"], [0]),
+        # An alias record of a named flaw counts as that flaw.
+        ({"impact": "PYSEC-2026-1"}, ["GHSA-aaaa-aaaa-aaaa", "PYSEC-2026-1"], [0]),
+        # A listed flaw nobody names, a mentioned one, a higher rating.
+        ({}, ["GHSA-aaaa-aaaa-aaaa", "GHSA-cccc-cccc-cccc"], []),
+        ({"impact": "also CVE-2026-7000"}, ["GHSA-aaaa-aaaa-aaaa"], []),
+        ({"severity": "critical"}, ["GHSA-aaaa-aaaa-aaaa"], []),
+        # It names no flaw anywhere, or nothing says what is listed today.
+        ({"sources": ["https://a.test/"]}, ["GHSA-aaaa-aaaa-aaaa"], []),
+        ({}, "unchecked", []),
+    ],
+)
+def test_a_package_entry_restated_by_newer_items(change, listed, expected):
+    inventory, facts = setup(("web-lib", "lib", "1.0", "PyPI"), web__lib=listed)
+    for row in facts["components"]["web-lib"]["advisories"]:
+        if row["id"] == "PYSEC-2026-1":
+            row["flaw"] = "GHSA-BBBB-BBBB-BBBB"
+    old = item("web-lib", *OLD, sources=[OSV + "GHSA-aaaa-aaaa-aaaa"])
+    old.update(change)
+    new = item("web-lib", "lib remains below two fixes", NEW)
+    assert closed([old, new], inventory, facts) == expected

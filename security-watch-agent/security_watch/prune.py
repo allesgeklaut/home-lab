@@ -16,6 +16,7 @@ from .identity import advisory_ids
 
 DISTRO_RECORD = re.compile(r"\b(?:UBUNTU|DEBIAN)-CVE-\d{4}-\d{4,}\b", re.IGNORECASE)
 CHECKED = {"affected", "clean"}
+PYSEC = re.compile(r"\bPYSEC-\d{4}-\d+\b", re.IGNORECASE)
 # An advisory field that is identifiers and nothing else.
 ONLY_IDS = re.compile(
     r"(?:(?:(?:UBUNTU|DEBIAN)-)?CVE-\d{4}-\d{4,}|[\s,;/&+|]|\band\b)+", re.IGNORECASE
@@ -250,10 +251,22 @@ class _Lookups:
     def __init__(self, inventory, facts):
         self.inventory = inventory
         self.rows = {}
+        self.aliases = {}
         for component in inventory.components:
             entry = facts["components"].get(component.id) or {}
             if entry.get("receipt_status") in CHECKED:
                 self.rows[component.id] = [a["id"] for a in entry["advisories"]]
+                self.aliases[component.id] = {
+                    a["id"].upper(): (a.get("flaw") or a["id"]).upper()
+                    for a in entry["advisories"]
+                }
+
+    def flaws(self, component_id: str) -> dict[str, str]:
+        """Listed advisory id -> the flaw it is a record of."""
+        package = runtime_package(
+            self.inventory, self.inventory.get_component(component_id)
+        )
+        return self.aliases.get(package.id if package else component_id, {})
 
     def advisories(self, component_id: str) -> list[str] | None:
         """Listed advisories, or None when no lookup speaks for the instance."""
@@ -348,6 +361,35 @@ def _unlisted(item, component, lookups, entry, records):
     )
 
 
+def _restated(item, others, flaws):
+    """A package item without identifiers of its own that others now cover.
+
+    It names its flaws only in its text and sources, so matching by advisory
+    and title never pairs it with the item that took them over. It is redundant
+    once the others name every flaw it mentions and every flaw today's lookup
+    lists for the instance.
+    """
+
+    def named(*texts):
+        found = advisory_ids(*texts)
+        found |= {m.upper() for text in texts for m in PYSEC.findall(text or "")}
+        return {flaws.get(identifier, identifier) for identifier in found}
+
+    keepers = [o for o in others if advisory_ids(o.get("advisory"), o["title"])]
+    covered = set()
+    for other in keepers:
+        covered |= named(other.get("advisory"), other["title"])
+    mentioned = named(
+        item["title"],
+        item.get("impact"),
+        item.get("recommendation"),
+        *item.get("sources", []),
+    )
+    if mentioned and mentioned | set(flaws.values()) <= covered:
+        return keepers[0]
+    return None
+
+
 def _superseded(item, others, component, lookups):
     """The same open problem under another item of at least equal severity."""
     others = [
@@ -364,7 +406,11 @@ def _superseded(item, others, component, lookups):
     if not ids and same_title:
         return same_title[0]
     listed = lookups.advisories(component.id)
-    if component.ecosystem != "OS" or not listed or not comparable(listed):
+    if not listed:
+        return None
+    if component.ecosystem != "OS":
+        return None if ids else _restated(item, others, lookups.flaws(component.id))
+    if not comparable(listed):
         return None
     current = advisory_ids(*listed)
     if not ids:
